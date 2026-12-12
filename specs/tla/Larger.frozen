@@ -1,0 +1,16 @@
+# model-check-design freeze: spec=Stage.tla config=Larger.cfg at 2026-12-12T03:51Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 41e2cd9d5ace556d7e59fd42d96c508f2a79089b7d5263e7b3c4126d1c25bc75 StageLimit
+inv ead5a0b540dcdbceb74cde218002397e84dd892f5427d295f40710094d6f470f JobLimit
+inv 85565f4928437d400c2cf9e2f43f27383b0483cffb0ee2e06d2deb80ee92e13a NoLateLaunch
+inv cfa572e60500423d6f6cf555ed0805220fc26ed800f5331deab111262e5e9dbf FailureSticks
+const Width 4
+const Limit 4
+const Cap 3
+size Jobs 2
+action Done
+action Launch
+action Post
+action Process
+action Receive
+deadlock on

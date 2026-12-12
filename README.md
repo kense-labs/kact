@@ -73,3 +73,7 @@ make integration
 The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel workflow and matrix cases. Additional upstream cases under `tests/e2e_harness.py` can require other images, network access and external actions. Compatibility with every hosted runner feature is unverified.
 
 The upstream checkout is only used for testing. See [third-party notices](THIRD_PARTY_NOTICES) for the embedded schemas and adapted tests.
+
+## Formal verification
+
+Run `make verify` to check matrix scheduling with TLC and the compiler-generated signature comparison with CBMC. See the [verification report](verification/README.md) for tool versions, model assumptions, input bounds and mutation results.

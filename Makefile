@@ -2,8 +2,11 @@ K ?= k
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k)
 
-.PHONY: all test integration
+.PHONY: all test integration verify
 all: build/kact
+
+verify:
+	$(PYTHON) verification/verify.py
 
 build:
 	mkdir -p build

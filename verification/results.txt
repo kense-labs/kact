@@ -1,0 +1,80 @@
+d1006e14b02b3aa8ea2c4e7532eeeb6db1b41ede
+6.11.0 (cbmc-6.11.0)
+k v0.2.2-1-gad64ed9-dirty (runtime 2f7840622c2e)
+== java
+ok: Java 21 (/opt/homebrew/opt/openjdk@21/bin/java)
+== tla2tools.jar v1.7.4
+ok: build/tla2tools.jar (SHA-256 matches)
+READY
+sync commit: 5fcfe40d33a0fcf40f9ac35cde7609fd0a0f0fed
+ok       variable state: src/runner.k:2141  state: i32 = 0, // 0=pending, 1=running, 2=done, 3=cancelled
+ok       variable queue: src/runner.k:2130  qput(WorkerResult { task_idx: task_idx, job_id: orig_job_id, result_code: rcode,
+ok       variable taken: src/runner.k:2209  let wr = qget<WorkerResult>();
+ok       variable result: src/runner.k:2232  if wr.result_code == 1 {
+ok       variable failed: model-only — monotone history of processed failure messages
+ok       variable late: model-only — records any launch after its job's fail-fast failure
+ok       action Launch: src/runner.k:2186  if !is_cancelled() {
+ok       action Post: src/runner.k:2116  let jerr = exec_job_ctx(p, ms, cfg, lg, rs, ctx_id);
+ok       action Receive: src/runner.k:2206  if in_flight == 0 { break; }
+ok       action Process: src/runner.k:2232  if wr.result_code == 1 {
+ok       action Done: src/runner.k:2206  if in_flight == 0 { break; }
+ANCHORS OK
+ok       invariant StageLimit
+ok       invariant JobLimit
+ok       invariant NoLateLaunch
+ok       invariant FailureSticks
+FROZEN OK
+spec: specs/tla/Stage.tla
+config: specs/tla/Stage.cfg
+checks: StageLimit JobLimit NoLateLaunch FailureSticks
+deadlock check: on
+time limit: 600s
+states: 28590 generated, 9712 distinct, 0 left on queue, depth 25
+actions (times enabled): Done=20 Launch=1316 Post=7678 Process=15660 Receive=3915
+VERDICT: PASS
+reason: 9712 distinct states, every action enabled, checks hold: StageLimit JobLimit NoLateLaunch FailureSticks
+ok       invariant StageLimit
+ok       invariant JobLimit
+ok       invariant NoLateLaunch
+ok       invariant FailureSticks
+FROZEN OK
+spec: specs/tla/Stage.tla
+config: specs/tla/Larger.cfg
+checks: StageLimit JobLimit NoLateLaunch FailureSticks
+deadlock check: on
+time limit: 600s
+states: 568700 generated, 175155 distinct, 0 left on queue, depth 33
+actions (times enabled): Done=20 Launch=17320 Post=163384 Process=310380 Receive=77595
+VERDICT: PASS
+reason: 175155 distinct states, every action enabled, checks hold: StageLimit JobLimit NoLateLaunch FailureSticks
+mutated line 28: CanLaunch == Cardinality(Active) <= Limit /\ Eligible # {}
+reason: Invariant StageLimit is violated.
+mutant: Stage.tla:28 '< Limit' -> '<= Limit' : VIOLATION
+ABLE TO FAIL
+mutated line 27: Eligible == {t \in Tasks : state[t] = "pending" /\ Count(Job(t)) <= Cap}
+reason: Invariant JobLimit is violated.
+mutant: Stage.tla:27 '< Cap' -> '<= Cap' : VIOLATION
+ABLE TO FAIL
+mutated line 65: THEN "pending" ELSE state[t]]
+reason: Invariant NoLateLaunch is violated.
+mutant: Stage.tla:65 'THEN "cancelled"' -> 'THEN "pending"' : VIOLATION
+ABLE TO FAIL
+mutated line 61: IF @ = "missing" THEN @
+reason: Invariant FailureSticks is violated.
+mutant: Stage.tla:61 '"failure"' -> '"missing"' : VIOLATION
+ABLE TO FAIL
+escape hatches: 0
+FROZEN  verification/bmc-rules.md  c45ab3e10d5c2da7834eec9b8d75558592ec0942da624b0a5540df0c6fbe79d9
+compiling the runtime for clang 21.0.0
+built .bmc/probe
++ cbmc -I.bmc bmc/comparison.c --function harness --unwind 33
+checker exit 10 (Kani exits 1 on any failure; the verdict below is what counts), 44.8s, log: .bmc/comparison.log
+VERIFIED       harness (covers 5/5 reached)
+planted: .bmc/compare.h:20
+        diff_g = (uint8_t)((uint8_t)((uint8_t)(diff_g)) ^ (uint8_t)((uint8_t)((uint8_t)((uint8_t)(t4[K_IDX((int64_t)(i_g), a_g.len, k_file10, 183)])) ^ (uint8_t)(t5[K_IDX((int64_t)(i_g), b_g.len, k_file10, 183)]))));
++ cbmc -I.bmc bmc/comparison.c --function harness --unwind 33
+checker exit 10 (Kani exits 1 on any failure; the verdict below is what counts), 41.6s, log: .bmc/mutant.log
+FAILED         harness (covers 5/5 reached)
+               failed: [harness.assertion.6] line 34 R1: exact signature equality
+mutant: .bmc/compare.h:20 ' | ' -> ' ^ '  CAUGHT
+0 new escape hatch(es) since 5fcfe40d33a0fcf40f9ac35cde7609fd0a0f0fed
