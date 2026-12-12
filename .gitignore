@@ -1,0 +1,13 @@
+upstream-act/
+build/
+kact
+kact.dSYM/
+*.o
+*.tmp
+.DS_Store
+__pycache__/
+.env
+.secrets
+.vars
+.input
+.actrc

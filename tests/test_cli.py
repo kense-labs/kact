@@ -1,0 +1,112 @@
+"""Black-box checks that require only a local kact build, Git and a POSIX shell."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+
+BIN = Path(__file__).resolve().parents[1] / "build" / "kact"
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.wd = self.root / "repo"
+        self.wd.mkdir()
+        self.env = dict(os.environ, HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="")
+        self.workflow = self.wd / "workflow.yml"
+        self.write_job("echo ready")
+        self.args = [str(BIN), "push", "-C", str(self.wd), "-W", self.workflow.name,
+                     "-P", "self-hosted=-self-hosted", "--no-cache-server", "-s", "GITHUB_TOKEN="]
+
+    def write_job(self, command, job="inspect"):
+        self.workflow.write_text(f"on: push\njobs:\n  {job}:\n    runs-on: self-hosted\n"
+                                 f"    steps:\n      - run: {command}\n")
+
+    def invoke(self, *args, success=True):
+        result = subprocess.run(self.args + list(args), cwd=self.root, env=self.env,
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
+        return result.stdout if success else result.stderr
+
+    def test_options(self):
+        options = json.loads(self.invoke("--list-options"))
+        help_text = self.invoke("--help")
+        manual = self.invoke("--man-page").replace("\\-", "-")
+        names = {item["name"] for item in options}
+        self.assertEqual(len(names), len(options))
+        self.assertTrue({"validate", "watch", "concurrent-jobs", "strict"} <= names)
+        for name in names:
+            self.assertIn("--" + name, help_text)
+            self.assertIn("--" + name, manual)
+
+    def test_invalid_flags(self):
+        for arg in ("--matrix=oops", "--platform=label", "--local-repository=repo",
+                    "--concurrent-jobs=0", "--cache-server-port=-1", "--privileged=oops",
+                    "--artifact-server-port=65536", "--secret-file=missing",
+                    "--env-file=missing", "--input-file=missing", "--var-file=missing"):
+            with self.subTest(arg=arg):
+                self.assertIn(arg.split("=")[0], self.invoke(arg, "-l", success=False))
+
+    def test_config_precedence(self):
+        config = self.root / "home/.config/act/actrc"
+        config.parent.mkdir(parents=True)
+        config.write_text("--env FROM_CONFIG=loaded\n")
+        self.write_job("echo result-$FROM_CONFIG")
+        self.assertIn("result-loaded", self.invoke())
+        self.assertIn("result-override", self.invoke("--env", "FROM_CONFIG=override"))
+
+    def test_trust_is_a_flag_only(self):
+        (self.root / ".actrc").write_text("--secret-file=/missing-from-project\n")
+        self.invoke("-a", "--trust-project-actrc", "-l")
+        self.invoke("-l", "--", "--trust-project-actrc")
+        self.assertIn("missing-from-project", self.invoke("--trust-project-actrc", "-l", success=False))
+
+    def test_repository_and_event(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.wd, check=True)
+        subprocess.run(["git", "remote", "add", "custom", "git@github.com:123team/example.git"],
+                       cwd=self.wd, check=True)
+        self.write_job("echo ${{ github.repository }}-${{ github.event.action }}")
+        event = self.wd / "event.json"
+        event.write_text('{"action":"opened"}')
+        self.assertIn("123team/example-opened", self.invoke("-e", event.name, "--remote-name", "custom"))
+        for invalid in ("{", "[]"):
+            event.write_text(invalid)
+            self.assertIn("invalid event JSON", self.invoke("-e", event.name, success=False))
+
+    def test_watch_reloads_after_parse_error(self):
+        log = self.root / "watch.log"
+
+        def wait_for(marker):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if marker in log.read_text():
+                    return
+                time.sleep(0.05)
+            self.fail(log.read_text())
+
+        with log.open("w") as output, subprocess.Popen(
+            self.args + ["--watch"], cwd=self.root, env=self.env,
+            stdout=output, stderr=subprocess.STDOUT,
+        ) as proc:
+            try:
+                wait_for("ready")
+                self.workflow.write_text("jobs: [\n")
+                wait_for("Error:")
+                (self.wd / ".env").write_text("CHECK=fresh\n")
+                self.write_job("echo reloaded-$CHECK", "replacement")
+                wait_for("reloaded-fresh")
+                proc.send_signal(signal.SIGINT)
+                self.assertEqual(proc.wait(timeout=5), 130)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+if __name__ == "__main__":
+    unittest.main()

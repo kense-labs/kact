@@ -1,0 +1,83 @@
+import std;
+import os;
+import src.val;
+import src.http;
+import src.docker;
+import src.git_repo;
+
+fn main() {
+    print("Running Phase 4 tests (Docker REST API + Git repo)...");
+
+    // 1. Git repo test against upstream-act
+    let ref_s, rok = git_repo::find_git_ref("upstream-act");
+    let sha_s, sok = git_repo::find_git_sha("upstream-act");
+    let slug, gok = git_repo::find_github_repo("upstream-act", "github.com", "origin");
+    print("  git: ref=", ref_s, " sha=", sha_s, " slug=", slug);
+    assert(rok && sok && gok);
+    assert(slug == "nektos/act");
+    assert(sha_s.len == 40);
+
+    // 2. Docker Engine REST API test
+    let ep, ok = docker::detect_endpoint("");
+    assert(ok);
+    print("  docker endpoint: ", ep.raw_uri);
+    assert(docker::ping(ep));
+
+    var p = val::Pool { .. };
+    let inf = docker::info(ep, p);
+    assert(inf >= 0);
+    print("  docker server: os=", val::obj_get_str(p, inf, "OSType"),
+          " arch=", val::obj_get_str(p, inf, "Architecture"),
+          " ver=", val::obj_get_str(p, inf, "ServerVersion"));
+
+    // Create container with ubuntu:24.04 (already local)
+    let img = "ubuntu:24.04";
+    assert(docker::image_exists(ep, img, ""));
+
+    let cfg = val::new_obj(p);
+    val::obj_set_str(p, cfg, "Image", img);
+    let cmd = val::new_arr(p);
+    val::arr_push(p, cmd, val::new_str(p, "sleep"));
+    val::arr_push(p, cmd, val::new_str(p, "60"));
+    val::obj_set(p, cfg, "Cmd", cmd);
+    var cfg_j: u8[>..] = [];
+    val::to_json(p, cfg, cfg_j, 0, false);
+
+    let cid, cerr = docker::container_create(ep, "", cfg_j, "");
+    if cerr.len > 0 { print("create err: ", cerr); }
+    assert(cerr.len == 0 && cid.len > 0);
+    defer docker::container_remove(ep, cid, true, true);
+
+    let serr = docker::container_start(ep, cid);
+    assert(serr.len == 0);
+
+    // Put file into container
+    let perr = docker::copy_file_to_container(ep, cid, "/tmp", "kact_hello.txt", 420, "Hello from pure-K Docker client!\n");
+    if perr.len > 0 { print("put archive err: ", perr); }
+    assert(perr.len == 0);
+
+    // Exec inside container
+    let ecmd = val::new_arr(p);
+    val::arr_push(p, ecmd, val::new_str(p, "/bin/sh"));
+    val::arr_push(p, ecmd, val::new_str(p, "-c"));
+    val::arr_push(p, ecmd, val::new_str(p, "cat /tmp/kact_hello.txt; echo $MY_VAR; echo ERR_MSG >&2"));
+    let eenv = val::new_arr(p);
+    val::arr_push(p, eenv, val::new_str(p, "MY_VAR=k_works"));
+
+    var sout: u8[>..] = [];
+    var serr_out: u8[>..] = [];
+    let rc, eerr = docker::exec_run(ep, cid, ecmd, eenv, p, "/tmp", "", sout, serr_out);
+    if eerr.len > 0 { print("exec err: ", eerr); }
+    print("  exec rc=", rc, " out=[", trim(sout), "] err=[", trim(serr_out), "]");
+    assert(eerr.len == 0 && rc == 0);
+    assert(find(sout, "Hello from pure-K Docker client!") >= 0);
+    assert(find(sout, "k_works") >= 0);
+    assert(trim(serr_out) == "ERR_MSG");
+
+    // Get archive back from container
+    var back: u8[>..] = [];
+    assert(docker::read_file_from_container(ep, cid, "/tmp/kact_hello.txt", back));
+    assert(back == "Hello from pure-K Docker client!\n");
+
+    print("PHASE 4 ALL PASSED");
+}
