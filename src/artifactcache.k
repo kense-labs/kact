@@ -1,6 +1,5 @@
 // Pure K GitHub Actions Cache Server with disk-backed index, chunked out-of-order uploads,
 // HTTP Range downloads, and automatic / on-demand garbage collection.
-// Mirrors upstream-act/pkg/artifactcache/{handler.go,storage.go}.
 namespace artifactcache;
 
 import std;

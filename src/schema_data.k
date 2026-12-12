@@ -1,4 +1,4 @@
-// Generated from upstream-act/pkg/schema/{workflow_schema.json,action_schema.json}.
+// Generated from workflow_schema.json and action_schema.json.
 namespace schema_data;
 
 fn workflow_schema_json() -> u8[>..] {

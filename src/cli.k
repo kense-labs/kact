@@ -150,7 +150,6 @@ fn read_actrc_file(p: val::Pool&, path: const u8[:], expand_env: bool, out_arr: 
 }
 
 // Check if `path` lexically inside `workdir` resolves via symlinks to a location outside `workdir`
-// (exact parity with upstream-act/cmd/project_files.go escapesWorkdir).
 fn escapes_workdir(workdir: const u8[:], path: const u8[:]) -> bool {
     if path.len == 0 { return false; }
     let abs_wd = val::path_abs(workdir);
@@ -175,7 +174,7 @@ fn read_project_dotenv_file(p: val::Pool&, workdir: const u8[:], path: const u8[
     return read_dotenv_file(p, path, target_obj, uppercase_keys);
 }
 
-// Short flag classification matching nektos/act Cobra/pflag definitions.
+// Short flag classification.
 fn is_short_bool_flag(c: u8) -> bool {
     return c == 'l' || c == 'g' || c == 'h' || c == 'b' || c == 'r' ||
            c == 'p' || c == 'n' || c == 'v' || c == 'q' || c == 'w';
@@ -453,10 +452,10 @@ fn compute_workspace_fingerprint(workdir: const u8[:], use_gitignore: bool) -> u
     return hex;
 }
 
-// Interactive first-run default image prompt (matching upstream-act/cmd/root.go:753).
+// Interactive first-run default image prompt.
 fn prompt_default_image_if_needed(p: val::Pool&, cfg: runner_env::Config&, actrc_path: const u8[:]) {
     if !is_tty(0) || actrc_path.len == 0 { return; }
-    write_stdout("? Please choose the default image you want to use with act:\n");
+    write_stdout("Choose a default image for kact\n");
     write_stdout("  1) Micro  - node:16-buster-slim (~200MB)\n");
     write_stdout("  2) Medium - catthehacker/ubuntu:act-latest (~500MB) [default]\n");
     write_stdout("  3) Large  - catthehacker/ubuntu:full-latest (~17GB)\n");
@@ -486,7 +485,7 @@ fn print_man_page() {
     m.append(".TH KACT 1 \"\" \"kact ");
     m.append(VERSION);
     m.append("\" \"User Commands\"\n");
-    m.append(".SH NAME\nkact \\- Run GitHub Actions locally (pure K implementation of nektos/act)\n");
+    m.append(".SH NAME\nkact \\- Run GitHub Actions locally\n");
     m.append(".SH SYNOPSIS\n.B kact\n[\\fIEVENT\\fR] [\\fIFLAGS\\fR]\n");
     m.append(".SH DESCRIPTION\nRun GitHub Actions locally by specifying the event name (e.g. \\fBpush\\fR) or a job filter with \\fB\\-j\\fR.\n");
     m.append(".SH OPTIONS\n");
@@ -546,7 +545,7 @@ fn option(out: u8[>..]&, mode: const u8[:], short: const u8[:], name: const u8[:
 fn print_options(out: u8[>..]&, mode: const u8[:]) {
     option(out, mode, "", "action-cache-path", "string", "", "Directory for downloaded actions");
     option(out, mode, "", "action-offline-mode", "bool", "false", "Prefer cached actions and images");
-    option(out, mode, "-a", "actor", "string", "nektos/act", "user that triggered the event");
+    option(out, mode, "-a", "actor", "string", runner_env::DEFAULT_ACTOR, "user that triggered the event");
     option(out, mode, "", "artifact-server-addr", "string", "", "Address for the artifact server");
     option(out, mode, "", "artifact-server-path", "string", "", "Enable artifact storage in this directory");
     option(out, mode, "", "artifact-server-port", "int", "34567", "Port for the artifact server");
@@ -731,7 +730,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
     var cfg = runner_env::Config { .. };
     runner_env::init_config(p, cfg);
 
-    // Defaults matching nektos/act CLI
+    // Defaults for local runs
     cfg.force_pull = true;
     cfg.force_rebuild = true;
     cfg.auto_remove = false;
@@ -1115,7 +1114,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
     for i in val::arr_len(p, cli_vars) { parse_kv_arg(p, cfg.vars_obj, val::as_str(p, val::arr_get(p, cli_vars, i)), true, false); }
     for i in val::arr_len(p, cli_inputs) { parse_kv_arg(p, cfg.inputs_obj, val::as_str(p, val::arr_get(p, cli_inputs, i)), false, false); }
 
-    // Fallback GITHUB_TOKEN via `gh auth token` when running real workflows (matching upstream cmd/root.go:437)
+    // Fallback GITHUB_TOKEN via `gh auth token` when running real workflows
     if !val::obj_has(p, cfg.secrets_obj, "GITHUB_TOKEN") && !flag_list && !flag_graph && !flag_validate && !cfg.dryrun {
         let ght, ok_gh = docker_auth::get_gh_cli_token(abs_wd);
         if ok_gh && ght.len > 0 {

@@ -1,0 +1,6 @@
+name: Check the action reference
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: test "$GITHUB_ACTION_REF" = main

@@ -1,0 +1,4 @@
+name: Container metadata
+runs:
+  using: docker
+  image: Dockerfile

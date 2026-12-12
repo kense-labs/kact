@@ -1,0 +1,15 @@
+name: docker-url
+description: testing
+inputs:
+  who-to-greet:
+    description: who to greet
+    required: true
+    default: World
+runs:
+  using: docker
+  image: docker://node:24-bookworm-slim
+  entrypoint: /bin/sh -c
+  env:
+    TEST: enabled
+  args:
+    - env

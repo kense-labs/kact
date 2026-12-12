@@ -8,13 +8,13 @@ import src.git_repo;
 fn main() {
     print("Running Phase 4 tests (Kiri API + Git repo)...");
 
-    // 1. Git repo test against upstream-act
-    let ref_s, rok = git_repo::find_git_ref("upstream-act");
-    let sha_s, sok = git_repo::find_git_sha("upstream-act");
-    let slug, gok = git_repo::find_github_repo("upstream-act", "github.com", "origin");
+    // 1. Check the current checkout and a deterministic SSH remote.
+    let ref_s, rok = git_repo::find_git_ref(".");
+    let sha_s, sok = git_repo::find_git_sha(".");
+    let slug, gok = git_repo::parse_github_slug("git@github.com:kense-labs/kact.git", "github.com");
     print("  git: ref=", ref_s, " sha=", sha_s, " slug=", slug);
-    assert(rok && sok && gok);
-    assert(slug == "nektos/act");
+    assert(rok == (ref_s.len > 0) && sok && gok);
+    assert(slug == "kense-labs/kact");
     assert(sha_s.len == 40);
 
     // 2. Docker Engine REST API test

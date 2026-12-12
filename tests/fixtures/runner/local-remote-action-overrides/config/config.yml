@@ -1,0 +1,3 @@
+local-repositories:
+  https://github.com/kact-fixtures/test-override@a: actions/node20
+  kact-fixtures/test-override@b: actions/node16

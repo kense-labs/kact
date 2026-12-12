@@ -115,7 +115,7 @@ fn test_yaml() {
             parsed += 1;
         }
     }
-    print("  [ok] yaml (parsed ", parsed, " real upstream-act YAML files, failed=", failed, ")");
+    print("  [ok] yaml (parsed ", parsed, " YAML files, failed=", failed, ")");
     assert(failed == 0);
 }
 

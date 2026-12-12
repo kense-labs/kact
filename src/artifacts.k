@@ -24,7 +24,7 @@ fn new_auth_key() -> u8[32] {
     return k;
 }
 
-// Create ACTIONS_RUNTIME_TOKEN HS256 JWT matching nektos/act pkg/common/auth.go.
+// Create ACTIONS_RUNTIME_TOKEN HS256 JWT.
 fn create_auth_token(key: const u8[:], task_id: i64, run_id: i64, job_id: i64) -> u8[>..] {
     let now = time_ns() / 1000000000;
     let exp = now + 86400;

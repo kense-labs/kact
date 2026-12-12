@@ -1,0 +1,11 @@
+name: Nested action defaults
+inputs:
+  in: {required: true}
+runs:
+  using: composite
+  steps:
+    - uses: kact-fixtures/defaults@main
+    - uses: kact-fixtures/defaults@main
+      with:
+        pre: "true"
+        in: ${{ inputs.in }}

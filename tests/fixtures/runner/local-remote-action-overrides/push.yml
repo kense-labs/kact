@@ -1,0 +1,9 @@
+name: basic
+on: push
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: kact-fixtures/test-override@a
+      - uses: kact-fixtures/test-override@b

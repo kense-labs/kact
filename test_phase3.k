@@ -11,7 +11,7 @@ fn test_expr() {
     let root = val::new_obj(p);
     let gh = val::new_obj(p);
     val::obj_set_str(p, gh, "event_name", "push");
-    val::obj_set_str(p, gh, "actor", "nektos/act");
+    val::obj_set_str(p, gh, "actor", "kact");
     val::obj_set(p, root, "github", gh);
 
     let env_obj = val::new_obj(p);
@@ -108,9 +108,9 @@ fn test_matrix_and_planner() {
     let _, berr = model::expand_matrix(p, bad_m);
     assert(berr.len > 0);
 
-    // Planner on upstream-act/pkg/runner/testdata/basic
+    // Planner on tests/fixtures/runner/basic
     var st = model::Store { .. };
-    let wfs, lerr = planner::load_workflows_from_path(p, st, "upstream-act/pkg/runner/testdata/basic", true, false);
+    let wfs, lerr = planner::load_workflows_from_path(p, st, "tests/fixtures/runner/basic", true, false);
     assert(lerr.len == 0 && wfs.len == 1);
     var pl = planner::Plan { .. };
     let perr = planner::plan_event(p, st, wfs[..], "push", pl);
@@ -122,7 +122,7 @@ fn test_matrix_and_planner() {
 
     // Planner on issue-1595/missing.yml -> dependency graph error
     var st2 = model::Store { .. };
-    let wfs2, lerr2 = planner::load_workflows_from_path(p, st2, "upstream-act/pkg/runner/testdata/issue-1595/missing.yml", true, false);
+    let wfs2, lerr2 = planner::load_workflows_from_path(p, st2, "tests/fixtures/runner/issue-1595/missing.yml", true, false);
     assert(lerr2.len == 0);
     var pl2 = planner::Plan { .. };
     let perr2 = planner::plan_event(p, st2, wfs2[..], "push", pl2);

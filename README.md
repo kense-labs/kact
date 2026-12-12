@@ -1,6 +1,6 @@
 # kact
 
-Run GitHub Actions workflows locally with a native CLI written in [K](https://github.com/kense-labs/klang). kact follows the [nektos/act](https://github.com/nektos/act) command line and workflow model.
+Run GitHub Actions workflows locally with a native CLI written in [K](https://github.com/kense-labs/klang).
 
 ## Build
 
@@ -56,23 +56,23 @@ Only execute workflows and actions you trust. Host jobs execute directly on your
 
 kact loads `.env`, `.secrets`, `.vars` and `.input` from the project. CLI values override file entries. Use `-s NAME` to read a secret from your environment. For real runs kact can use the signed-in GitHub CLI token when no `GITHUB_TOKEN` secret was supplied. Pass `-s GITHUB_TOKEN=` to disable that fallback. Log masking cannot prevent a workflow from reading credentials.
 
+The default actor is `kact`. When Git metadata and `GITHUB_REPOSITORY` are unavailable, the repository defaults to `kense-labs/kact`.
+
 User options come from `$XDG_CONFIG_HOME/act/actrc` (default `~/.config/act/actrc`) and `~/.actrc`. The invocation directory's `.actrc` accepts a limited set of options unless explicitly trusted. CLI flags have final precedence.
 
 ## Tests
 
-`make test` runs local K tests, loopback artifact and cache server tests, and Python CLI regressions. It needs Git, Python 3 and a POSIX shell. For the integration suite, prepare the upstream fixtures and Kiri images once from the checkout root.
+`make test` runs local K tests, loopback artifact and cache server tests, and Python CLI regressions. It needs Git, Python 3 and a POSIX shell. For the integration suite, use the bundled workflow fixtures and pull the Kiri images once.
 
 ```sh
-git clone --depth 1 --branch v0.2.99 https://github.com/nektos/act.git upstream-act
-git -C upstream-act switch -c fixtures
 kiri pull ubuntu:24.04
 kiri pull node:24-bookworm-slim
 make integration
 ```
 
-The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel workflow and matrix cases. Additional upstream cases under `tests/e2e_harness.py` can require other images, network access and external actions. Compatibility with every hosted runner feature is unverified.
+The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel workflow and matrix cases. Additional cases under `tests/e2e_harness.py` can require other images, network access and external actions. Compatibility with every hosted runner feature is unverified.
 
-The upstream checkout is only used for testing. See [third-party notices](THIRD_PARTY_NOTICES) for the embedded schemas and adapted tests.
+See [third-party notices](THIRD_PARTY_NOTICES) for the embedded schemas and adapted tests.
 
 ## Formal verification
 

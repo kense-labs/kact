@@ -1,0 +1,9 @@
+name: Check inputs across phases
+inputs:
+  pre: {default: "false"}
+  in: {default: "nix"}
+runs:
+  using: node20
+  pre: pre.js
+  pre-if: inputs.pre == 'true'
+  main: main.js

@@ -69,6 +69,13 @@ class CliTests(unittest.TestCase):
         self.assertIn("missing KiriVersion", err)
         self.assertEqual([line.split()[1] for line in calls], [b"/version"])
 
+    def test_default_identity(self):
+        self.write_job("echo identity=$GITHUB_ACTOR,$GITHUB_REPOSITORY")
+        self.assertIn("identity=kact,kense-labs/kact", self.invoke())
+        self.assertIn("identity=local-user,kense-labs/kact", self.invoke("-a", "local-user"))
+        options = {item["name"]: item for item in json.loads(self.invoke("--list-options"))}
+        self.assertEqual(options["actor"]["default"], "kact")
+
     def test_options(self):
         options = json.loads(self.invoke("--list-options"))
         help_text = self.invoke("--help")

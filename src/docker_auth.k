@@ -1,6 +1,5 @@
 // Pure K Docker Registry Credential Store (`~/.docker/config.json`, `auths`, `credsStore`, `credHelpers`)
 // + GitHub CLI (`gh auth token`) token lookup.
-// Mirrors upstream-act/pkg/container/docker_auth.go & pkg/gh/gh.go.
 namespace docker_auth;
 
 import std;
@@ -175,7 +174,7 @@ fn load_docker_auth_config(image: const u8[:]) -> AuthConfig, bool {
     return load_auth_from_config_json(data, image, true);
 }
 
-// Mirror upstream-act/pkg/gh/gh.go: GetToken via `gh auth token` (optional fallback).
+// Get a token via `gh auth token` (optional fallback).
 fn get_gh_cli_token(workdir: const u8[:]) -> u8[>..], bool {
     var argv: u8[>..] = [];
     argv.append("gh"); argv.push(0);

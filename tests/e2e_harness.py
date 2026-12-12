@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""
-Full nektos/act E2E Benchmark Harness for kact (Pure K implementation of act).
-Mirrors upstream-act/pkg/runner/runner_test.go, pkg/artifacts/server_test.go, and cmd/*_test.go.
-"""
+"""End-to-end workflow and CLI tests for kact."""
 
 import argparse
 import json
@@ -18,11 +15,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KACT_BIN = ROOT / "build" / "kact"
-UPSTREAM = ROOT / "upstream-act"
-RUNNER_TESTDATA = UPSTREAM / "pkg" / "runner" / "testdata"
-MODEL_TESTDATA = UPSTREAM / "pkg" / "model" / "testdata"
-ARTIFACTS_TESTDATA = UPSTREAM / "pkg" / "artifacts" / "testdata"
-CMD_TESTDATA = UPSTREAM / "cmd" / "testdata"
+FIXTURES = ROOT / "tests" / "fixtures"
+RUNNER_TESTDATA = FIXTURES / "runner"
+MODEL_TESTDATA = FIXTURES / "model"
+ARTIFACTS_TESTDATA = FIXTURES / "artifacts"
 
 BASE_IMAGE = os.environ.get("ACT_TEST_IMAGE", "node:24-bookworm-slim")
 BOOKWORM_CURL = "act-ci/bookworm-curl:latest"
@@ -30,7 +26,7 @@ ARTIFACT_IMAGE = "catthehacker/ubuntu:act-latest"  # includes node + curl + git
 
 DEFAULT_PLATFORMS = {
     "ubuntu-latest": BASE_IMAGE,
-    "ubuntu-18.04": BASE_IMAGE,  # Legacy matrix label in upstream fixtures
+    "ubuntu-18.04": BASE_IMAGE,  # Legacy matrix label in workflow fixtures
     "self-hosted": "-self-hosted",
 }
 
@@ -60,7 +56,7 @@ def run_kact(args, cwd=None, env_extra=None, timeout=180):
 
 
 def parse_local_repos_yaml(config_yml_path: Path):
-    """Parse upstream testdata/<case>/config/config.yml `local-repositories:` map."""
+    """Parse fixtures/runner/<case>/config/config.yml `local-repositories:` map."""
     if not config_yml_path.is_file():
         return {}
     repos = {}
@@ -125,12 +121,20 @@ def build_workflow_args(
     if matrix_filters:
         for mf in matrix_filters:
             args.extend(["--matrix", mf])
+    for name, directory in {
+        "actions": ".",
+        "script": "script",
+        "lifecycle": "js-with-pre-and-post-step",
+        "defaults": "composite-js-pre-with-defaults/js",
+        "metadata": "actions-environment-and-context-tests/js",
+    }.items():
+        args.extend(["--local-repository", f"kact-fixtures/{name}@main={RUNNER_TESTDATA / directory}"])
     if local_repos:
         for k, v in local_repos.items():
-            # Upstream config.yml uses paths relative to pkg/runner (e.g. testdata/actions/node20)
+            # Resolve overrides relative to the workflow workspace.
             p = Path(v)
             if not p.is_absolute():
-                p = (UPSTREAM / "pkg" / "runner" / v).resolve()
+                p = (RUNNER_TESTDATA / v).resolve()
             args.extend(["--local-repository", f"{k}={p}"])
     if extra_args:
         args.extend(extra_args)
@@ -138,7 +142,6 @@ def build_workflow_args(
 
 
 def get_run_event_cases():
-    """Exact table from upstream-act/pkg/runner/runner_test.go TestRunEvent (lines 238-343)."""
     p_def = DEFAULT_PLATFORMS
     p_pwsh = {"ubuntu-latest": "catthehacker/ubuntu:pwsh-latest", "self-hosted": "-self-hosted"}
     p_py = {"ubuntu-latest": "python:3.13-slim-bookworm", "self-hosted": "-self-hosted"}
@@ -168,7 +171,7 @@ def get_run_event_cases():
         ("uses-workflow", RUNNER_TESTDATA, "push", "", p_def, sec_wf),
         ("uses-workflow", RUNNER_TESTDATA, "pull_request", "", p_def, sec_wf),
         ("uses-docker-url", RUNNER_TESTDATA, "push", "", p_def, None),
-        ("act-composite-env-test", RUNNER_TESTDATA, "push", "", p_def, None),
+        ("composite-env-test", RUNNER_TESTDATA, "push", "", p_def, None),
         # Eval
         ("evalmatrix", RUNNER_TESTDATA, "push", "", p_def, None),
         ("evalmatrixneeds", RUNNER_TESTDATA, "push", "", p_def, None),
@@ -375,8 +378,8 @@ def run_special_runner_tests():
     args = build_workflow_args(
         RUNNER_TESTDATA, "secrets", "push", DEFAULT_PLATFORMS,
         extra_args=[
-            "--env-file", str(RUNNER_TESTDATA / "secrets" / ".env"),
-            "--secret-file", str(RUNNER_TESTDATA / "secrets" / ".secrets"),
+            "--env-file", str(RUNNER_TESTDATA / "secrets" / ".env.example"),
+            "--secret-file", str(RUNNER_TESTDATA / "secrets" / ".secrets.example"),
         ],
     )
     rc, out, err, dt = run_kact(args, timeout=120)
@@ -481,7 +484,6 @@ def run_special_runner_tests():
 
 
 def run_artifact_flow_suite():
-    """TestArtifactFlow from upstream-act/pkg/artifacts/server_test.go."""
     results = []
     for case_name in ["upload-and-download", "GHSL-2023-004", "v4"]:
         name = f"TestArtifactFlow/{case_name}"
@@ -498,7 +500,6 @@ def run_artifact_flow_suite():
 
 
 def run_cmd_and_planner_suite():
-    """Tests from upstream-act/cmd/*_test.go and planner tests in runner_test.go."""
     results = []
 
     # --help exits 0
@@ -1002,7 +1003,7 @@ def main():
         sys.exit(2)
 
     if args.suite != "advanced" and not RUNNER_TESTDATA.is_dir():
-        ap.error("Missing upstream-act fixtures. See README.md for setup.")
+        ap.error("Missing tests/fixtures/runner directory.")
 
     all_results = []
     t_start = time.monotonic()

@@ -1,0 +1,14 @@
+name: Copy input to output
+inputs:
+  input: {required: true}
+outputs:
+  output:
+    value: ${{ steps.copy.outputs.value }}
+runs:
+  using: composite
+  steps:
+    - id: copy
+      shell: bash
+      env:
+        VALUE: ${{ inputs.input }}
+      run: echo "value=$VALUE" >> "$GITHUB_OUTPUT"

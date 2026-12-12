@@ -1,4 +1,4 @@
-// Comprehensive pure K unit test suite mirroring upstream-act's package tests:
+// Comprehensive pure K unit test suite:
 // schema, docker_policy, docker_auth, Kiri endpoint (incl. Windows npipe),
 // artifacts v4 binary Protobuf wire protocol, artifactcache (out-of-order chunks, Range 206,
 // restart persistence, GC), exprparser, model/anchors, commands, logger, glob.
@@ -40,7 +40,6 @@ fn check(cond: bool, msg: const u8[:]) {
 }
 
 fn test_schema_suite() {
-    // Mirrors upstream-act/pkg/schema/schema_test.go
     let wf1 = "on: push\njobs:\n  job-with-condition:\n    runs-on: self-hosted\n    if: success() || success('joba', 'jobb') || failure() || failure('joba', 'jobb') || always() || cancelled()\n    steps:\n    - run: exit 0\n";
     let e1 = schema::validate_workflow_yaml(wf1, true);
     check(e1.len == 0, str("schema TestAdditionalFunctions: ", e1));
@@ -78,7 +77,6 @@ fn test_schema_suite() {
 }
 
 fn test_docker_policy_suite() {
-    // Mirrors upstream-act/pkg/container/docker_options_policy_test.go
     let r1, pe1 = docker_policy::should_restrict("auto", "-");
     check(r1 && pe1.len == 0, "policy auto with socket '-' restricts");
     let r2, pe2 = docker_policy::should_restrict("auto", "/var/run/docker.sock");
@@ -138,7 +136,7 @@ fn test_docker_policy_suite() {
 fn test_docker_auth_and_endpoints() {
     // Registry host extraction & normalization
     check(docker_auth::image_registry_host("ubuntu:latest") == "index.docker.io", "auth default docker hub");
-    check(docker_auth::image_registry_host("ghcr.io/nektos/act:latest") == "ghcr.io", "auth ghcr.io");
+    check(docker_auth::image_registry_host("ghcr.io/kense-labs/kact:latest") == "ghcr.io", "auth ghcr.io");
     check(docker_auth::image_registry_host("localhost:5000/myimg") == "localhost:5000", "auth localhost:5000");
 
     // Parse Docker config.json auths (base64 user:pass + identitytoken)

@@ -387,7 +387,7 @@ recursive fn parse_primary(p: val::Pool&, src: const u8[:], ep: ExprParser&) -> 
     return p_err(p, ep, "unexpected token in expression");
 }
 
-// ---- Value coercion & comparison (exact GitHub Actions / nektos/act semantics) ----
+// ---- Value coercion & comparison ----
 
 fn is_nan(x: f64) -> bool { return x != x; }
 fn is_pos_inf(x: f64) -> bool { return x > 1.7976931348623157e308; }
@@ -627,7 +627,7 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
     }
     if patterns_text.len == 0 { return val::new_str(p, ""); }
 
-    // Container-side hashFiles when executing inside an active Kiri container (mirrors upstream expression.go)
+    // Container-side hashFiles when executing inside an active Kiri container
     if ctx.container_id.len > 0 {
         let cid = str(val::sget(p, ctx.container_id));
         let wd = str(workdir);
@@ -767,8 +767,7 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
 
     if match_off.len == 0 { return val::new_str(p, ""); }
 
-    // Sort indices by relative path (GitHub Actions hashes each file's sha256 digest into outer sha256,
-    // while nektos/act pkg/exprparser/functions.go hashes concatenated file bytes in filepath.Walk lexical order!)
+    // Sort matching files by relative path before hashing.
     var order: i64[>..] = [];
     for i in match_off.len { order.push(i); }
     sort(order) { a, b =>
@@ -1138,8 +1137,7 @@ fn is_insert_directive(s: const u8[:]) -> bool {
     return inner == "insert";
 }
 
-// Evaluate a ValPool node recursively (supporting `${{ insert }}` map merge and sequence splicing,
-// matching nektos/act EvaluateYamlNode). Returns the new ValId (or -1 on error, storing error in ctx).
+// Evaluate a ValPool node recursively (supporting `${{ insert }}` map merge and sequence splicing). Returns the new ValId (or -1 on error, storing error in ctx).
 recursive fn eval_val_node(p: val::Pool&, ctx: EvalContext&, id: i64) -> i64 {
     if id < 0 || id >= p.vals.len || ctx.has_err { return -1; }
     let v = p.vals[id];

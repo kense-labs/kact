@@ -488,7 +488,7 @@ fn is_node_using(uk: i32) -> bool {
     return uk == USING_NODE12 || uk == USING_NODE16 || uk == USING_NODE20 || uk == USING_NODE24;
 }
 
-// ---- Matrix Cartesian product + include/exclude (exact nektos/act GetMatrixes) ----
+// ---- Matrix Cartesian product + include/exclude ----
 
 fn matrix_common_match(p: const val::Pool&, a: i64, b: i64) -> bool {
     var cur = p.vals[a].first;

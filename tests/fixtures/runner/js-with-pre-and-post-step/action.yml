@@ -1,0 +1,11 @@
+name: Record lifecycle order
+inputs:
+  pre: {default: "false"}
+  post: {default: "false"}
+runs:
+  using: node20
+  pre: pre.js
+  pre-if: inputs.pre == 'true'
+  main: main.js
+  post: post.js
+  post-if: inputs.post == 'true'

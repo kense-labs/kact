@@ -1,5 +1,4 @@
 // Pure K Docker Container Options Security Policy & Workflow Volume Restrictions.
-// Mirrors upstream-act/pkg/container/docker_options_policy.go & run_context.go.
 namespace docker_policy;
 
 import std;

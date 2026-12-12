@@ -1,0 +1,5 @@
+name: Invalid step
+runs:
+  using: composite
+  steps:
+    - name: missing run or uses

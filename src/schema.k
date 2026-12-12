@@ -1,5 +1,4 @@
 // Pure K GitHub Actions Workflow & Action Schema Validator.
-// Mirrors upstream-act/pkg/schema/schema.go driven by workflow_schema.json & action_schema.json.
 namespace schema;
 
 import std;

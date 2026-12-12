@@ -19,6 +19,7 @@ import .artifacts;
 
 let LINUX_ACT_PATH = "/var/run/act";
 let LINUX_TOOLCACHE = "/opt/hostedtoolcache";
+let DEFAULT_ACTOR = "kact";
 let LINUX_DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 root struct Config {
@@ -168,7 +169,7 @@ fn init_config(p: val::Pool&, cfg: Config&) {
     cfg.cap_drop_arr = val::new_arr(p);
     cfg.replace_ghe_arr = val::new_arr(p);
     cfg.github_instance.append("github.com");
-    cfg.actor.append("nektos/act");
+    cfg.actor.append(DEFAULT_ACTOR);
     cfg.remote_name.append("origin");
     cfg.event_name.append("push");
     cfg.use_gitignore = true;
@@ -369,7 +370,7 @@ fn build_github_ctx(p: val::Pool&, ms: const model::Store&, cfg: const Config&, 
     let ret_days = str(if val::obj_get_str(p, cfg.env_obj, "GITHUB_RETENTION_DAYS").len > 0 { val::obj_get_str(p, cfg.env_obj, "GITHUB_RETENTION_DAYS") } else { "0" });
     let perflog = str(if val::obj_get_str(p, cfg.env_obj, "RUNNER_PERFLOG").len > 0 { val::obj_get_str(p, cfg.env_obj, "RUNNER_PERFLOG") } else { "/dev/null" });
     let track_id = str(val::obj_get_str(p, cfg.env_obj, "RUNNER_TRACKING_ID"));
-    let actor = if cfg.actor.len > 0 { cfg.actor[..] } else { "nektos/act" };
+    let actor = if cfg.actor.len > 0 { cfg.actor[..] } else { DEFAULT_ACTOR };
 
     // Workspace & event_path
     var ws = str(val::obj_get_str(p, cfg.env_obj, "GITHUB_WORKSPACE"));
@@ -406,7 +407,7 @@ fn build_github_ctx(p: val::Pool&, ms: const model::Store&, cfg: const Config&, 
         if rs.cached_git_repo.len > 0 {
             repo = str(rs.cached_git_repo);
         } else {
-            repo = str("nektos/act");
+            repo = str("kense-labs/kact");
         }
     }
     var owner = str(val::obj_get_str(p, cfg.env_obj, "GITHUB_REPOSITORY_OWNER"));
@@ -656,7 +657,7 @@ fn build_runner_ctx(p: val::Pool&, rs: const RunnerState&, ctx_id: i64) -> i64 {
     return r;
 }
 
-// Compute workflow/step `inputs` context matching nektos/act getEvaluatorInputs.
+// Compute workflow/step `inputs` context.
 fn build_inputs_ctx(p: val::Pool&, ms: const model::Store&, cfg: const Config&, rs: RunnerState&, ctx_id: i64,
                     gh_obj: i64, env_obj: i64, include_step_inputs: bool) -> i64 {
     let inputs = val::new_obj(p);
