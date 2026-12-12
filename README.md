@@ -1,5 +1,7 @@
 # kact
 
+English | [简体中文](README.zh-CN.md)
+
 Run GitHub Actions workflows locally with a native CLI written in [K](https://github.com/kense-labs/klang).
 
 ## Build
@@ -72,8 +74,10 @@ make integration
 
 The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel workflow and matrix cases. Additional cases under `tests/e2e_harness.py` can require other images, network access and external actions. Compatibility with every hosted runner feature is unverified.
 
-See [third-party notices](THIRD_PARTY_NOTICES) for the embedded schemas and adapted tests.
-
 ## Formal verification
 
 Run `make verify` to check matrix scheduling with TLC and the compiler-generated signature comparison with CBMC. See the [verification report](verification/README.md) for tool versions, model assumptions, input bounds and mutation results.
+
+## License
+
+kact is released under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES) for the embedded schemas, adapted tests and workflow fixtures.
