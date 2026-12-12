@@ -1,4 +1,4 @@
-namespace docker;
+namespace kiri;
 
 import std;
 import os;
@@ -8,7 +8,6 @@ import .val;
 import .http;
 import .tar;
 import .docker_auth;
-import .docker_policy;
 
 struct Endpoint {
     is_unix: bool = true,
@@ -25,7 +24,7 @@ fn parse_endpoint(uri: const u8[:]) -> Endpoint, bool {
     if uri.len <= 512 { ep.raw_uri.append(uri); }
     if starts_with(uri, "npipe://") {
         var p = uri[8..];
-        // Normalize npipe:////./pipe/docker_engine -> \\.\pipe\docker_engine
+        // Normalize npipe:////./pipe/kiri -> \\.\pipe\kiri
         var np: u8[>..] = [];
         for c in p {
             if c == '/' { np.push('\\'); } else { np.push(c); }
@@ -45,7 +44,7 @@ fn parse_endpoint(uri: const u8[:]) -> Endpoint, bool {
     }
     if starts_with(uri, "unix://") {
         let p = uri[7..];
-        if p.len == 0 || p.len > 512 { return ep, false; }
+        if p.len == 0 || p[0] != '/' || p.len > 512 { return ep, false; }
         ep.is_unix = true;
         ep.is_pipe = false;
         ep.unix_path.append(p);
@@ -58,13 +57,13 @@ fn parse_endpoint(uri: const u8[:]) -> Endpoint, bool {
         if colon > 0 {
             let host = rest[..colon];
             let port, ok = parse_int(rest[colon + 1..], 10);
-            if !ok || host.len > 256 { return ep, false; }
+            if !ok || port < 1 || port > 65535 || host.len > 256 { return ep, false; }
             ep.is_unix = false;
             ep.tcp_host.append(host);
             ep.tcp_port = port as! i32;
             return ep, true;
         }
-        if rest.len > 256 { return ep, false; }
+        if rest.len == 0 || rest.len > 256 { return ep, false; }
         ep.is_unix = false;
         ep.tcp_host.append(rest);
         ep.tcp_port = 2375;
@@ -84,51 +83,48 @@ fn parse_endpoint(uri: const u8[:]) -> Endpoint, bool {
     return ep, false;
 }
 
-// Detect active Docker daemon socket (override -> DOCKER_HOST -> standard macOS/Linux paths).
+// Kiri implements the Engine HTTP protocol. Never inherit another
+// runtime from DOCKER_HOST, a Docker context or a global socket alias.
 fn detect_endpoint(override_uri: const u8[:]) -> Endpoint, bool {
-    if override_uri.len > 0 && override_uri != "-" {
-        let ep, ok = parse_endpoint(override_uri);
-        if ok { return ep, true; }
+    if override_uri.len > 0 && override_uri != "-" { return parse_endpoint(override_uri); }
+    var socket: u8[>..] = [];
+    if env("KIRI_SOCKET", socket) && socket.len > 0 { return parse_endpoint(socket); }
+    var platform: u8[>..] = [];
+    host_os(platform);
+    if platform == "windows" {
+        var pipe: u8[>..] = [];
+        if env("KIRI_PIPE", pipe) && pipe.len > 0 { return parse_endpoint(pipe); }
+        return parse_endpoint("npipe:////./pipe/kiri");
     }
-    var dh: u8[>..] = [];
-    if env("DOCKER_HOST", dh) && dh.len > 0 {
-        let ep, ok = parse_endpoint(dh);
-        if ok { return ep, true; }
-    }
+    let service = "/run/kiri/docker.sock";
+    if platform == "linux" && stat_kind(service, false) != 0 { return parse_endpoint(service); }
     var home: u8[>..] = [];
-    let has_home = env("HOME", home);
-    var xdg: u8[>..] = [];
-    let has_xdg = env("XDG_RUNTIME_DIR", xdg);
-
-    // Check candidate Unix sockets in order
-    if stat_kind("/var/run/docker.sock", false) != 0 {
-        return parse_endpoint("unix:///var/run/docker.sock");
+    if env("HOME", home) && home.len > 0 {
+        let user_socket = val::path_join(home, ".kiri/run/docker.sock");
+        if platform != "linux" || stat_kind(user_socket, false) != 0 {
+            return parse_endpoint(user_socket);
+        }
     }
-    if has_home {
-        let orb = str(home, "/.orbstack/run/docker.sock");
-        if stat_kind(orb, false) != 0 { return parse_endpoint(str("unix://", orb)); }
-        let ddesk = str(home, "/.docker/run/docker.sock");
-        if stat_kind(ddesk, false) != 0 { return parse_endpoint(str("unix://", ddesk)); }
-        let col = str(home, "/.colima/docker.sock");
-        if stat_kind(col, false) != 0 { return parse_endpoint(str("unix://", col)); }
-        let col_def = str(home, "/.colima/default/docker.sock");
-        if stat_kind(col_def, false) != 0 { return parse_endpoint(str("unix://", col_def)); }
-    }
-    if has_xdg {
-        let xd = str(xdg, "/docker.sock");
-        if stat_kind(xd, false) != 0 { return parse_endpoint(str("unix://", xd)); }
-        let xp = str(xdg, "/podman/podman.sock");
-        if stat_kind(xp, false) != 0 { return parse_endpoint(str("unix://", xp)); }
-    }
-    if stat_kind("/run/podman/podman.sock", false) != 0 {
-        return parse_endpoint("unix:///run/podman/podman.sock");
-    }
-    var hos: u8[>..] = [];
-    let _ = host_os(hos);
-    if hos == "windows" {
-        return parse_endpoint("npipe:////./pipe/docker_engine");
-    }
+    if platform == "linux" { return parse_endpoint(service); }
     return Endpoint { .. }, false;
+}
+
+// Verify the runtime before sending registry credentials or workspace files.
+// Kiri's generic Version field reports API compatibility, not its release.
+fn engine_version(ep: const Endpoint&) -> u8[>..], u8[>..] {
+    var headers: u8[>..] = [];
+    var body: u8[>..] = [];
+    let code = api_request(ep, "GET", "/version", "", "", "", headers, body);
+    if code != 200 {
+        return str(""), str("cannot reach Kiri at ", ep.raw_uri[..], ". Start Kiri or set KIRI_SOCKET");
+    }
+    var p = val::Pool { .. };
+    let root, err = val::parse_json(p, body);
+    if err.len == 0 && root >= 0 && p.vals[root].kind == val::KIND_OBJ {
+        let version = val::obj_get_str(p, root, "KiriVersion");
+        if version.len > 0 { return str(version), str(""); }
+    }
+    return str(""), str("expected a Kiri engine at ", ep.raw_uri[..], " (missing KiriVersion)");
 }
 
 fn connect(ep: const Endpoint&) -> i64 {
@@ -147,7 +143,7 @@ fn api_request(ep: const Endpoint&, method: const u8[:], path: const u8[:],
     let sock = connect(ep);
     if sock <= 0 { return -1; }
     defer net::close(sock);
-    let host = if ep.is_unix { "docker" } else { ep.tcp_host[..] };
+    let host = if ep.is_unix || ep.is_pipe { "localhost" } else { ep.tcp_host[..] };
     return http::request_on_sock(sock, method, path, host, content_type, extra_headers, body, resp_headers, resp_body);
 }
 
@@ -304,7 +300,7 @@ fn image_pull(ep: const Endpoint&, image: const u8[:], platform: const u8[:], au
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "POST", path, "", extra, "", rh, rb);
-    if code < 0 { return str("docker pull failed: cannot connect to docker daemon"); }
+    if code < 0 { return str("kiri pull failed: cannot connect to Kiri"); }
     if code >= 400 {
         return str("pull failure (", code, "): ", extract_docker_err_msg(rb));
     }
@@ -323,8 +319,86 @@ fn image_remove(ep: const Endpoint&, image: const u8[:], force: bool) -> bool {
     return code == 200 || code == 404;
 }
 
+// Forge takes an absolute local directory. Stage the exact context returned
+// by the job (which can include generated files), never a stale host checkout.
+// Linked or special files stay in tar form for Kiri's /build endpoint.
+fn stage_context(archive: const u8[:], dir: const u8[:]) -> bool {
+    var p = val::Pool { .. };
+    var entries: tar::TarEntry[>..] = [];
+    if !tar::parse_entries(archive, p, entries) { return false; }
+    for entry in entries {
+        let name = val::sget(p, entry.name);
+        if starts_with(name, "/") || find(name, "\\") >= 0 { return false; }
+        let rel = val::path_clean(name);
+        if rel == ".." || starts_with(rel, "../") { return false; }
+        let path = val::path_join(dir, rel);
+        if entry.typeflag == tar::TYPE_DIR {
+            if !val::mkdir_all(path) { return false; }
+        } else if entry.typeflag == tar::TYPE_REG {
+            if stat_kind(path, false) != 0 || !val::mkdir_all(val::path_dir(path)) { return false; }
+            if !write_file(path, archive[entry.data_off..entry.data_off + entry.data_len]) { return false; }
+            if !chmod(path, entry.mode & 511) { return false; }
+        } else { return false; }
+    }
+    return true;
+}
+
+fn forge_result(body: const u8[:]) -> bool, u8[>..] {
+    var pos: i64 = 0;
+    while pos < body.len {
+        var end = pos;
+        while end < body.len && body[end] != '\n' { end += 1; }
+        let line = trim(body[pos..end]);
+        pos = end + 1;
+        if line.len == 0 { continue; }
+        var p = val::Pool { .. };
+        let obj, err = val::parse_json(p, line);
+        if err.len > 0 { return true, str("invalid Kiri Forge response"); }
+        let msg = val::obj_get_str(p, obj, "error");
+        if msg.len > 0 { return true, str("Kiri Forge build failed: ", msg); }
+        if val::obj_has(p, obj, "fallback") || val::obj_get_str(p, obj, "native") == "off" {
+            return false, str("");
+        }
+        if val::obj_get_str(p, val::obj_get(p, obj, "aux"), "ID").len > 0 { return true, str(""); }
+    }
+    return true, str("Kiri Forge stopped before returning an image ID");
+}
+
+fn forge_build(ep: const Endpoint&, archive: const u8[:], tag: const u8[:],
+               dockerfile: const u8[:], platform: const u8[:]) -> bool, u8[>..] {
+    var tmp: u8[>..] = [];
+    temp_dir(tmp);
+    if !starts_with(tmp, "/") { return false, str(""); }
+    let dir = val::path_join(tmp, str("kact-forge-", getpid(), "-", clock_ns()));
+    if !make_dir(dir) { return false, str(""); }
+    defer val::remove_all(dir);
+    if !chmod(dir, 448) || !stage_context(archive, dir) { return false, str(""); }
+
+    var p = val::Pool { .. };
+    let req = val::new_obj(p);
+    val::obj_set_str(p, req, "context", dir);
+    val::obj_set_str(p, req, "dockerfile", dockerfile);
+    if platform.len > 0 { val::obj_set_str(p, req, "platform", platform); }
+    let tags = val::new_arr(p);
+    val::arr_push(p, tags, val::new_str(p, tag));
+    val::obj_set(p, req, "tags", tags);
+    var body: u8[>..] = [];
+    val::to_json(p, req, body);
+    var headers: u8[>..] = [];
+    var result: u8[>..] = [];
+    let code = api_request(ep, "POST", "/kiri/build", "application/json", "", body, headers, result);
+    if code == 404 { return false, str(""); }
+    if code != 200 { return true, str("Kiri Forge request failed (", code, "): ", extract_docker_err_msg(result)); }
+    return forge_result(result);
+}
+
 fn image_build(ep: const Endpoint&, tar_context: const u8[:], tag: const u8[:],
                dockerfile: const u8[:], platform: const u8[:], pull_parent: bool) -> u8[>..] {
+    // Forge has no forced parent refresh. Preserve --pull via the tar API.
+    if ep.is_unix && !pull_parent {
+        let handled, err = forge_build(ep, tar_context, tag, dockerfile, platform);
+        if handled { return err; }
+    }
     var do_pull = pull_parent;
     for attempt in 2 {
         var path: u8[>..] = [];
@@ -344,8 +418,8 @@ fn image_build(ep: const Endpoint&, tar_context: const u8[:], tag: const u8[:],
         var rh: u8[>..] = [];
         var rb: u8[>..] = [];
         let code = api_request(ep, "POST", path, "application/x-tar", "", tar_context, rh, rb);
-        if code < 0 { return str("docker build failed: cannot connect to daemon"); }
-        if code >= 400 { return str("docker build failed (", code, "): ", extract_docker_err_msg(rb)); }
+        if code < 0 { return str("kiri build failed: cannot connect to daemon"); }
+        if code >= 400 { return str("kiri build failed (", code, "): ", extract_docker_err_msg(rb)); }
         let nderr = check_ndjson_errors(rb);
         if nderr.len == 0 { return str(""); }
         if attempt == 0 && !do_pull && find(nderr, "content digest") >= 0 && find(nderr, "not found") >= 0 {
@@ -353,7 +427,7 @@ fn image_build(ep: const Endpoint&, tar_context: const u8[:], tag: const u8[:],
             do_pull = true;
             continue;
         }
-        return str("docker build failed: ", nderr);
+        return str("kiri build failed: ", nderr);
     }
     return str("");
 }
@@ -381,7 +455,7 @@ fn network_ensure(ep: const Endpoint&, name: const u8[:]) -> u8[>..] {
     rh.clear(); rb.clear();
     let c2 = api_request(ep, "POST", "/networks/create", "application/json", "", body_j, rh, rb);
     if c2 == 201 || c2 == 200 || c2 == 409 { return str(""); }
-    return str("docker network create failed (", c2, "): ", extract_docker_err_msg(rb));
+    return str("Kiri network create failed (", c2, "): ", extract_docker_err_msg(rb));
 }
 
 fn network_remove_if_empty(ep: const Endpoint&, name: const u8[:]) {
@@ -415,7 +489,7 @@ fn volume_create(ep: const Endpoint&, name: const u8[:]) -> u8[>..] {
     var rb: u8[>..] = [];
     let code = api_request(ep, "POST", "/volumes/create", "application/json", "", body_j, rh, rb);
     if code == 201 || code == 200 { return str(""); }
-    return str("docker volume create failed (", code, "): ", extract_docker_err_msg(rb));
+    return str("Kiri volume create failed (", code, "): ", extract_docker_err_msg(rb));
 }
 
 fn volume_remove(ep: const Endpoint&, name: const u8[:]) {
@@ -472,8 +546,8 @@ fn container_create(ep: const Endpoint&, name: const u8[:], cfg_json: const u8[:
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "POST", path, "application/json", "", cfg_json, rh, rb);
-    if code < 0 { return str(""), str("docker container create failed: cannot connect"); }
-    if code >= 400 { return str(""), str("docker container create failed (", code, "): ", extract_docker_err_msg(rb)); }
+    if code < 0 { return str(""), str("Kiri container create failed: cannot connect"); }
+    if code >= 400 { return str(""), str("Kiri container create failed (", code, "): ", extract_docker_err_msg(rb)); }
     var p = val::Pool { .. };
     let root, err = val::parse_json(p, rb);
     if err.len > 0 || root < 0 { return str(""), str("invalid container create response"); }
@@ -485,14 +559,14 @@ fn container_start(ep: const Endpoint&, cid: const u8[:]) -> u8[>..] {
     var rb: u8[>..] = [];
     let code = api_request(ep, "POST", str("/containers/", cid, "/start"), "", "", "", rh, rb);
     if code == 204 || code == 304 || code == 200 { return str(""); }
-    return str("docker container start failed (", code, "): ", extract_docker_err_msg(rb));
+    return str("Kiri container start failed (", code, "): ", extract_docker_err_msg(rb));
 }
 
 fn container_inspect(ep: const Endpoint&, cid: const u8[:], p: val::Pool&) -> i64, u8[>..] {
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "GET", str("/containers/", cid, "/json"), "", "", "", rh, rb);
-    if code != 200 { return -1, str("docker inspect failed (", code, "): ", extract_docker_err_msg(rb)); }
+    if code != 200 { return -1, str("Kiri inspect failed (", code, "): ", extract_docker_err_msg(rb)); }
     let root, err = val::parse_json(p, rb);
     if err.len > 0 { return -1, err; }
     return root, str("");
@@ -502,7 +576,7 @@ fn container_wait(ep: const Endpoint&, cid: const u8[:]) -> i64, u8[>..] {
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "POST", str("/containers/", cid, "/wait"), "", "", "", rh, rb);
-    if code != 200 { return -1, str("docker wait failed (", code, "): ", extract_docker_err_msg(rb)); }
+    if code != 200 { return -1, str("Kiri wait failed (", code, "): ", extract_docker_err_msg(rb)); }
     var p = val::Pool { .. };
     let root, err = val::parse_json(p, rb);
     if err.len > 0 || root < 0 { return -1, str("invalid wait json"); }
@@ -513,7 +587,7 @@ fn container_logs(ep: const Endpoint&, cid: const u8[:], stdout_out: u8[>..]&, s
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "GET", str("/containers/", cid, "/logs?stdout=1&stderr=1"), "", "", "", rh, rb);
-    if code != 200 { return str("docker logs failed (", code, "): ", extract_docker_err_msg(rb)); }
+    if code != 200 { return str("Kiri logs failed (", code, "): ", extract_docker_err_msg(rb)); }
     http::demux_docker_stream(rb, stdout_out, stderr_out);
     return str("");
 }
@@ -539,7 +613,7 @@ fn container_put_archive(ep: const Endpoint&, cid: const u8[:], dest_path: const
     var rb: u8[>..] = [];
     let code = api_request(ep, "PUT", path, "application/x-tar", "", tar_bytes, rh, rb);
     if code == 200 { return str(""); }
-    return str("docker put archive failed (", code, "): ", extract_docker_err_msg(rb));
+    return str("Kiri put archive failed (", code, "): ", extract_docker_err_msg(rb));
 }
 
 fn container_get_archive(ep: const Endpoint&, cid: const u8[:], src_path: const u8[:], tar_out: u8[>..]&) -> u8[>..] {
@@ -549,7 +623,7 @@ fn container_get_archive(ep: const Endpoint&, cid: const u8[:], src_path: const 
     var rh: u8[>..] = [];
     let code = api_request(ep, "GET", path, "", "", "", rh, tar_out);
     if code == 200 { return str(""); }
-    return str("docker get archive failed (", code, ")");
+    return str("Kiri get archive failed (", code, ")");
 }
 
 // Create a Docker exec instance and open a live streaming connection to `/exec/<id>/start`.
@@ -574,7 +648,7 @@ fn exec_open_stream(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env
     var rb: u8[>..] = [];
     let c1 = api_request(ep, "POST", str("/containers/", cid, "/exec"), "application/json", "", req_j, rh, rb);
     if c1 != 201 && c1 != 200 {
-        return str(""), -1, str("docker exec create failed (", c1, "): ", extract_docker_err_msg(rb));
+        return str(""), -1, str("Kiri exec create failed (", c1, "): ", extract_docker_err_msg(rb));
     }
     let resp_obj, jerr = val::parse_json(p, rb);
     if jerr.len > 0 || resp_obj < 0 { return str(""), -1, str("invalid exec create response"); }
@@ -582,14 +656,14 @@ fn exec_open_stream(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env
     if eid.len == 0 { return str(""), -1, str("empty exec id"); }
 
     let sock = connect(ep);
-    if sock <= 0 { return eid, -1, str("docker exec start failed: cannot connect"); }
+    if sock <= 0 { return eid, -1, str("Kiri exec start failed: cannot connect"); }
     let host = if ep.is_unix || ep.is_pipe { "localhost" } else { ep.tcp_host[..] };
     let target = str("/v1.44/exec/", eid, "/start");
     let c2 = http::open_docker_stream(sock, "POST", target, host, "application/json", "",
                                       "{\"Detach\":false,\"Tty\":false}", stream);
     if c2 != 200 && c2 != 101 {
         net::close(sock);
-        return eid, -1, str("docker exec start failed (", c2, ")");
+        return eid, -1, str("Kiri exec start failed (", c2, ")");
     }
     return eid, sock, str("");
 }
@@ -599,7 +673,7 @@ fn exec_inspect_exit_code(ep: const Endpoint&, eid: const u8[:], p: val::Pool&) 
     var rb3: u8[>..] = [];
     let c3 = api_request(ep, "GET", str("/exec/", eid, "/json"), "", "", "", rh3, rb3);
     if c3 != 200 {
-        return -1, str("docker exec inspect failed (", c3, ")");
+        return -1, str("Kiri exec inspect failed (", c3, ")");
     }
     let insp, ierr = val::parse_json(p, rb3);
     if ierr.len > 0 || insp < 0 { return -1, str("invalid exec inspect response"); }
@@ -632,13 +706,13 @@ fn exec_kill_process(ep: const Endpoint&, cid: const u8[:], eid: const u8[:]) {
 // Open a live `follow=1` container logs stream.
 fn container_open_logs_stream(ep: const Endpoint&, cid: const u8[:], stream: http::DockerStream&) -> i64, u8[>..] {
     let sock = connect(ep);
-    if sock <= 0 { return -1, str("docker logs stream failed: cannot connect"); }
+    if sock <= 0 { return -1, str("Kiri logs stream failed: cannot connect"); }
     let host = if ep.is_unix || ep.is_pipe { "localhost" } else { ep.tcp_host[..] };
     let target = str("/v1.44/containers/", cid, "/logs?follow=1&stdout=1&stderr=1");
     let code = http::open_docker_stream(sock, "GET", target, host, "", "", "", stream);
     if code != 200 && code != 101 {
         net::close(sock);
-        return -1, str("docker logs stream failed (", code, ")");
+        return -1, str("Kiri logs stream failed (", code, ")");
     }
     return sock, str("");
 }
@@ -664,7 +738,7 @@ fn exec_run(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env_arr_val
     var rb: u8[>..] = [];
     let c1 = api_request(ep, "POST", str("/containers/", cid, "/exec"), "application/json", "", req_j, rh, rb);
     if c1 != 201 && c1 != 200 {
-        return -1, str("docker exec create failed (", c1, "): ", extract_docker_err_msg(rb));
+        return -1, str("Kiri exec create failed (", c1, "): ", extract_docker_err_msg(rb));
     }
     let resp_obj, jerr = val::parse_json(p, rb);
     if jerr.len > 0 || resp_obj < 0 { return -1, str("invalid exec create response"); }
@@ -677,7 +751,7 @@ fn exec_run(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env_arr_val
     let c2 = api_request(ep, "POST", str("/exec/", eid, "/start"), "application/json", "",
                          "{\"Detach\":false,\"Tty\":false}", rh2, rb2);
     if c2 != 200 && c2 != 101 {
-        return -1, str("docker exec start failed (", c2, "): ", extract_docker_err_msg(rb2));
+        return -1, str("Kiri exec start failed (", c2, "): ", extract_docker_err_msg(rb2));
     }
     http::demux_docker_stream(rb2, stdout_out, stderr_out);
 
@@ -686,7 +760,7 @@ fn exec_run(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env_arr_val
     var rb3: u8[>..] = [];
     let c3 = api_request(ep, "GET", str("/exec/", eid, "/json"), "", "", "", rh3, rb3);
     if c3 != 200 {
-        return -1, str("docker exec inspect failed (", c3, ")");
+        return -1, str("Kiri exec inspect failed (", c3, ")");
     }
     let insp, ierr = val::parse_json(p, rb3);
     if ierr.len > 0 || insp < 0 { return -1, str("invalid exec inspect response"); }

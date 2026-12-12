@@ -9,7 +9,7 @@ import .glob;
 import .model;
 import .planner;
 import .schema;
-import .docker;
+import .kiri;
 import .docker_auth;
 import .logger;
 import .artifacts;
@@ -141,7 +141,7 @@ fn read_actrc_file(p: val::Pool&, path: const u8[:], expand_env: bool, out_arr: 
         } else {
             expanded.append(line);
         }
-        let words = docker::split_shell_words(p, expanded);
+        let words = kiri::split_shell_words(p, expanded);
         let n = val::arr_len(p, words);
         for i in n {
             val::arr_push(p, out_arr, val::arr_get(p, words, i));
@@ -269,7 +269,7 @@ fn read_untrusted_project_actrc(p: val::Pool&, path: const u8[:], out_arr: i64) 
         var line = trim(data[pos..nl]);
         pos = nl + 1;
         if line.len == 0 || line[0] == '#' { continue; }
-        let words = docker::split_shell_words(p, line);
+        let words = kiri::split_shell_words(p, line);
         let wn = val::arr_len(p, words);
         if wn == 0 || wn > 2 { continue; }
         let w0 = str(val::as_str(p, val::arr_get(p, words, 0)));
@@ -491,7 +491,7 @@ fn print_man_page() {
     m.append(".SH DESCRIPTION\nRun GitHub Actions locally by specifying the event name (e.g. \\fBpush\\fR) or a job filter with \\fB\\-j\\fR.\n");
     m.append(".SH OPTIONS\n");
     print_options(m, "man");
-    m.append(".SH SEE ALSO\n.BR docker (1), git (1)\n");
+    m.append(".SH SEE ALSO\n.BR kiri (1), git (1)\n");
     write_stdout(m);
 }
 
@@ -558,11 +558,11 @@ fn print_options(out: u8[>..]&, mode: const u8[:]) {
     option(out, mode, "", "cache-server-port", "int", "0", "Port for the cache server");
     let hw = hardware_threads();
     option(out, mode, "", "concurrent-jobs", "int", str(if hw < 1 { 1 } else if hw > 8 { 8 } else { hw }), "Limit simultaneous jobs and matrix entries");
-    option(out, mode, "", "container-architecture", "string", "", "Docker platform such as linux/amd64");
+    option(out, mode, "", "container-architecture", "string", "", "Image platform such as linux/amd64");
     option(out, mode, "", "container-cap-add", "stringArray", "[]", "Add a container capability");
     option(out, mode, "", "container-cap-drop", "stringArray", "[]", "Drop a container capability");
-    option(out, mode, "", "container-daemon-socket", "string", "", "Docker socket path or - to disable mounting");
-    option(out, mode, "", "container-options", "string", "", "Extra Docker options");
+    option(out, mode, "", "container-daemon-socket", "string", "", "Kiri socket path or - to disable mounting");
+    option(out, mode, "", "container-options", "string", "", "Extra Kiri container options");
     option(out, mode, "", "container-options-policy", "string", "auto", "Workflow container policy (auto, restrict, allow)");
     option(out, mode, "", "defaultbranch", "string", "", "Default Git branch");
     option(out, mode, "", "detect-event", "bool", "false", "Select the first available workflow event");
@@ -585,15 +585,15 @@ fn print_options(out: u8[>..]&, mode: const u8[:]) {
     option(out, mode, "", "log-prefix-job-id", "bool", "false", "Prefix logs with the job ID");
     option(out, mode, "", "man-page", "bool", "false", "Print a generated manual page to stdout");
     option(out, mode, "", "matrix", "stringArray", "[]", "Select matrix entries (KEY:VALUE)");
-    option(out, mode, "", "network", "string", "host", "Sets a docker network name");
+    option(out, mode, "", "network", "string", "host", "Sets a Kiri network name");
     option(out, mode, "", "no-cache-server", "bool", "false", "Disable cache server");
     option(out, mode, "", "no-recurse", "bool", "false", "Disable recursive workflow discovery");
     option(out, mode, "", "no-skip-checkout", "bool", "false", "Use actions/checkout instead of local copy");
     option(out, mode, "-P", "platform", "stringArray", "[]", "Map a runner label to an image (LABEL=IMAGE)");
     option(out, mode, "", "privileged", "bool", "false", "use privileged mode");
-    option(out, mode, "-p", "pull", "bool", "true", "pull docker image(s) even if already present");
+    option(out, mode, "-p", "pull", "bool", "true", "pull container image(s) even if already present");
     option(out, mode, "-q", "quiet", "bool", "false", "disable logging of output from steps");
-    option(out, mode, "", "rebuild", "bool", "true", "rebuild local action docker image(s)");
+    option(out, mode, "", "rebuild", "bool", "true", "rebuild local action container image(s)");
     option(out, mode, "", "remote-name", "string", "origin", "Git remote used to determine the repository");
     option(out, mode, "", "replace-ghe-action-token-with-github-com", "string", "", "Token for replacement actions");
     option(out, mode, "", "replace-ghe-action-with-github-com", "stringArray", "[]", "Fetch this enterprise action from github.com");
@@ -605,7 +605,7 @@ fn print_options(out: u8[>..]&, mode: const u8[:]) {
     option(out, mode, "", "trust-project-actrc", "bool", "false", "Allow all flags from the project .actrc");
     option(out, mode, "", "use-gitignore", "bool", "true", "Respect .gitignore when copying and watching");
     option(out, mode, "", "use-new-action-cache", "bool", "false", "Compatibility flag for the built-in action cache");
-    option(out, mode, "", "userns", "string", "", "Docker user namespace mode");
+    option(out, mode, "", "userns", "string", "", "Container user namespace mode");
     option(out, mode, "", "validate", "bool", "false", "Check workflow schemas and exit");
     option(out, mode, "", "var", "stringArray", "[]", "variable to make available to actions");
     option(out, mode, "", "var-file", "string", ".vars", "file with list of vars");
@@ -615,30 +615,28 @@ fn print_options(out: u8[>..]&, mode: const u8[:]) {
     option(out, mode, "-W", "workflows", "string", "./.github/workflows/", "path to workflow file(s)");
 }
 
-fn print_bug_report(p: val::Pool&) {
+fn print_bug_report(p: val::Pool&, override_uri: const u8[:]) {
     var hos: u8[>..] = [];
     var harch: u8[>..] = [];
     host_os(hos);
     host_arch(harch);
     var out: u8[>..] = [];
-    format(out, "act version:            ", VERSION, "\n");
-    format(out, "GOOS:                   ", hos, "\n");
-    format(out, "GOARCH:                 ", harch, "\n");
-    var dh: u8[>..] = [];
-    if env("DOCKER_HOST", dh) && dh.len > 0 {
-        format(out, "Docker host:            ", dh, "\n");
-    } else {
-        out.append("Docker host:            DOCKER_HOST environment variable is not set\n");
-    }
-    let ep, ok = docker::detect_endpoint("");
+    format(out, "kact version: ", VERSION, "\nHost: ", hos, "/", harch, "\n");
+    let ep, ok = kiri::detect_endpoint(override_uri);
     if ok {
-        let info = docker::info(ep, p);
-        if info >= 0 {
-            out.append("Docker Engine:\n");
-            format(out, "\tEngine version:         ", val::obj_get_str(p, info, "ServerVersion"), "\n");
-            format(out, "\tOS:                     ", val::obj_get_str(p, info, "OperatingSystem"), "\n");
-            format(out, "\tOS arch:                ", val::obj_get_str(p, info, "Architecture"), "\n");
+        format(out, "Kiri endpoint: ", ep.raw_uri[..], "\n");
+        let version, err = kiri::engine_version(ep);
+        if err.len > 0 {
+            format(out, "Kiri error: ", err, "\n");
+        } else {
+            format(out, "Kiri version: ", version, "\n");
+            let info = kiri::info(ep, p);
+            if info >= 0 {
+                format(out, "Guest: ", val::obj_get_str(p, info, "OSType"), "/", val::obj_get_str(p, info, "Architecture"), "\n");
+            }
         }
+    } else {
+        out.append("Invalid Kiri endpoint. Check KIRI_SOCKET or --container-daemon-socket.\n");
     }
     write_stdout(out);
 }
@@ -1067,7 +1065,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
 
     // Immediate info flags
     if flag_list_options { print_list_options(); return 0; }
-    if flag_bug_report { print_bug_report(p); return 0; }
+    if flag_bug_report { print_bug_report(p, cfg.container_daemon_socket); return 0; }
     if flag_man_page { print_man_page(); return 0; }
 
     // Resolve workdir & paths
@@ -1181,7 +1179,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
         var hos: u8[>..] = [];
         host_os(hos);
         var bind_addr = if art_addr_explicit { str(cfg.artifact_server_addr) } else if hos == "darwin" { str("0.0.0.0") } else { str("127.0.0.1") };
-        var container_host = if art_addr_explicit { str(cfg.artifact_server_addr) } else if hos == "darwin" { str("host.docker.internal") } else { str("127.0.0.1") };
+        var container_host = if art_addr_explicit { str(cfg.artifact_server_addr) } else if hos == "darwin" { str("host.kiri.internal") } else { str("127.0.0.1") };
         art_srv = artifacts::start(cfg.artifact_server_path, bind_addr, art_port_i, "");
         if !art_srv.active {
             write_stderr("Error: failed to start artifact server\n");
@@ -1205,7 +1203,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
         if cache_srv.active {
             var ext = str(cache_srv.external_url[..]);
             if hos == "darwin" && cache_ext_url.len == 0 && starts_with(ext, "http://0.0.0.0:") {
-                let fixed_ext = str("http://host.docker.internal:", ext[15..]);
+                let fixed_ext = str("http://host.kiri.internal:", ext[15..]);
                 ext.clear();
                 ext.append(fixed_ext);
             }

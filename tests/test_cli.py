@@ -3,8 +3,10 @@ import json
 import os
 from pathlib import Path
 import signal
+import socketserver
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -33,6 +35,39 @@ class CliTests(unittest.TestCase):
                                 text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
         return result.stdout if success else result.stderr
+
+    def test_kiri_socket_selection(self):
+        self.env.update(KIRI_SOCKET="/missing/kiri.sock", DOCKER_HOST="unix:///other/runtime.sock")
+        report = self.invoke("--bug-report")
+        self.assertIn("Kiri endpoint: unix:///missing/kiri.sock", report)
+        self.assertNotIn("other/runtime", report)
+        report = self.invoke("--bug-report", "--container-daemon-socket=/explicit/kiri.sock")
+        self.assertIn("Kiri endpoint: unix:///explicit/kiri.sock", report)
+        self.assertIn("/missing/kiri.sock", self.invoke("--bug-report", "--container-daemon-socket=-"))
+        self.assertIn("ready", self.invoke())  # A shell job needs no engine.
+
+    def test_reject_other_engine_before_job_setup(self):
+        calls = []
+
+        class Engine(socketserver.StreamRequestHandler):
+            def handle(self):
+                calls.append(self.rfile.readline())
+                while self.rfile.readline().strip():
+                    pass
+                body = b'{"Version":"27.5.1"}'
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+
+        with socketserver.UnixStreamServer(str(self.root / "k.sock"), Engine) as server:
+            self.env["KIRI_SOCKET"] = server.server_address
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                err = self.invoke("-P", "self-hosted=node:24-bookworm-slim", success=False)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertIn("missing KiriVersion", err)
+        self.assertEqual([line.split()[1] for line in calls], [b"/version"])
 
     def test_options(self):
         options = json.loads(self.invoke("--list-options"))

@@ -1,5 +1,5 @@
 // Comprehensive pure K unit test suite mirroring upstream-act's package tests:
-// schema, docker_policy, docker_auth, docker endpoint (incl. Windows npipe),
+// schema, docker_policy, docker_auth, Kiri endpoint (incl. Windows npipe),
 // artifacts v4 binary Protobuf wire protocol, artifactcache (out-of-order chunks, Range 206,
 // restart persistence, GC), exprparser, model/anchors, commands, logger, glob.
 
@@ -17,7 +17,7 @@ import .src.model;
 import .src.planner;
 import .src.schema;
 import .src.http;
-import .src.docker;
+import .src.kiri;
 import .src.docker_policy;
 import .src.docker_auth;
 import .src.logger;
@@ -151,10 +151,24 @@ fn test_docker_auth_and_endpoints() {
     check(ok2 && ac2.identity_token[..] == "tok123", "auth ghcr identitytoken");
 
     // Endpoints including Windows Named Pipe
-    let ep_np, ok_np = docker::parse_endpoint("npipe:////./pipe/docker_engine");
-    check(ok_np && ep_np.is_pipe && ep_np.unix_path[..] == "\\\\.\\pipe\\docker_engine", "docker npipe endpoint");
-    let ep_tcp, ok_tcp = docker::parse_endpoint("tcp://127.0.0.1:2376");
-    check(ok_tcp && !ep_tcp.is_unix && !ep_tcp.is_pipe && ep_tcp.tcp_port == 2376, "docker tcp endpoint");
+    let ep_np, ok_np = kiri::parse_endpoint("npipe:////./pipe/kiri");
+    check(ok_np && ep_np.is_pipe && ep_np.unix_path[..] == "\\\\.\\pipe\\kiri", "Kiri npipe endpoint");
+    let ep_tcp, ok_tcp = kiri::parse_endpoint("tcp://127.0.0.1:2376");
+    check(ok_tcp && !ep_tcp.is_unix && !ep_tcp.is_pipe && ep_tcp.tcp_port == 2376, "Kiri tcp endpoint");
+    let ep_local, ok_local = kiri::parse_endpoint("/run/kiri/docker.sock");
+    check(ok_local && ep_local.raw_uri[..] == "unix:///run/kiri/docker.sock", "Kiri service socket");
+    let _, bad = kiri::parse_endpoint("unix://relative");
+    check(!bad, "reject relative socket URI");
+    let done, msg = kiri::forge_result("{\"stream\":\"building\"}\n{\"aux\":{\"ID\":\"sha256:abc\"}}\n");
+    check(done && msg.len == 0, "Kiri Forge result");
+    let skip, _ = kiri::forge_result("{\"fallback\":\"remote context\"}");
+    check(!skip, "Kiri Forge requests tar build");
+    let off, _ = kiri::forge_result("{\"native\":\"off\"}");
+    check(!off, "Kiri Forge disabled");
+    let failed, why = kiri::forge_result("{\"error\":\"bad instruction\"}");
+    check(failed && find(why, "bad instruction") >= 0, "surface Forge errors");
+    let complete, truncated = kiri::forge_result("{\"stream\":\"building\"}");
+    check(complete && truncated.len > 0, "truncated Forge build must fail");
 }
 
 fn test_artifacts_v4_protobuf() {
@@ -521,11 +535,11 @@ fn test_actrc_and_project_files() {
 }
 
 fn test_full_container_options() {
-    let b1, ok1 = docker::parse_byte_size("512m");
+    let b1, ok1 = kiri::parse_byte_size("512m");
     check(ok1 && b1 == 536870912, "parse_byte_size 512m");
-    let b2, ok2 = docker::parse_byte_size("1.5g");
+    let b2, ok2 = kiri::parse_byte_size("1.5g");
     check(ok2 && b2 == 1610612736, "parse_byte_size 1.5g");
-    let b3, ok3 = docker::parse_byte_size("64kb");
+    let b3, ok3 = kiri::parse_byte_size("64kb");
     check(ok3 && b3 == 65536, "parse_byte_size 64kb");
 
     var p = val::Pool { .. };
@@ -535,7 +549,7 @@ fn test_full_container_options() {
     let binds_a = val::new_arr(p);
     let mounts_a = val::new_arr(p);
     let opts = "--cpus 1.5 --memory 512m --memory-swap -1 --shm-size 64m --pids-limit 256 --ulimit nofile=1024:2048 --device /dev/null:/dev/null:r --gpus all --mount type=bind,source=/a,target=/b,readonly --pid host --ipc shareable --uts host --cgroupns private --dns 8.8.8.8 --dns-search example.local --dns-opt ndots:2 --label app=kact -l tier=test --read-only --tmpfs /tmp:rw,size=32m --group-add wheel --domainname localdomain --stop-signal SIGTERM --oom-kill-disable --volumes-from data1";
-    docker::apply_container_options(p, cfg, hc, env_a, binds_a, opts, mounts_a);
+    kiri::apply_container_options(p, cfg, hc, env_a, binds_a, opts, mounts_a);
 
     check(val::obj_get_int(p, hc, "NanoCpus", 0) == 1500000000, "NanoCpus 1.5");
     check(val::obj_get_int(p, hc, "Memory", 0) == 536870912, "Memory 512m");

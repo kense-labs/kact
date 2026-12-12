@@ -5,7 +5,7 @@ import os;
 import .val;
 import .crypto;
 import .glob;
-import .docker;
+import .kiri;
 import .tar;
 
 let STATUS_NONE: i32      = 0;
@@ -70,9 +70,9 @@ struct EvalContext {
     needs_all_success: bool = true,
     needs_any_failure: bool = false,
     workdir: val::Str = val::Str { .. },
-    docker_cid: val::Str = val::Str { .. },
-    docker_node: val::Str = val::Str { .. },
-    docker_ep: docker::Endpoint = docker::Endpoint { .. },
+    container_id: val::Str = val::Str { .. },
+    container_node: val::Str = val::Str { .. },
+    kiri_ep: kiri::Endpoint = kiri::Endpoint { .. },
     has_err: bool = false,
     err_msg: val::Str = val::Str { .. },
 }
@@ -627,11 +627,11 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
     }
     if patterns_text.len == 0 { return val::new_str(p, ""); }
 
-    // Container-side hashFiles when executing inside an active Docker container (mirrors upstream expression.go)
-    if ctx.docker_cid.len > 0 {
-        let cid = str(val::sget(p, ctx.docker_cid));
+    // Container-side hashFiles when executing inside an active Kiri container (mirrors upstream expression.go)
+    if ctx.container_id.len > 0 {
+        let cid = str(val::sget(p, ctx.container_id));
         let wd = str(workdir);
-        let node_bin = if ctx.docker_node.len > 0 { str(val::sget(p, ctx.docker_node)) } else { str("node") };
+        let node_bin = if ctx.container_node.len > 0 { str(val::sget(p, ctx.container_node)) } else { str("node") };
         var script: u8[>..] = [];
         script.append("const fs=require('fs'),path=require('path'),crypto=require('crypto');");
         script.append("const pats=(process.env.patterns||'').split('\\n').map(s=>s.trim()).filter(Boolean);");
@@ -660,7 +660,7 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
         val::arr_push(tp, env_arr, val::new_str(tp, str("followSymbolicLinks=", if follow_symlinks { "true" } else { "false" })));
         var so: u8[>..] = [];
         var se: u8[>..] = [];
-        let ec, xerr = docker::exec_run(ctx.docker_ep, cid, cmd_arr, env_arr, tp, wd, "", so, se);
+        let ec, xerr = kiri::exec_run(ctx.kiri_ep, cid, cmd_arr, env_arr, tp, wd, "", so, se);
         if xerr.len == 0 && ec == 0 {
             let marker = "__OUTPUT__";
             let i1 = find(so, marker);
@@ -672,9 +672,9 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
                 }
             }
         }
-        // Pure-K fallback when container lacks `node`: inspect workspace tar archive from Docker!
+        // Pure-K fallback when container lacks `node`: inspect workspace tar archive from Kiri.
         var archive: u8[>..] = [];
-        let aerr = docker::container_get_archive(ctx.docker_ep, cid, wd, archive);
+        let aerr = kiri::container_get_archive(ctx.kiri_ep, cid, wd, archive);
         if aerr.len == 0 && archive.len > 0 {
             var ap = val::Pool { .. };
             var entries: tar::TarEntry[>..] = [];
