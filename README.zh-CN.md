@@ -1,8 +1,26 @@
 # kact
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
 kact 是用 [K](https://github.com/kense-labs/klang) 编写的命令行工具，可在本地校验和运行 GitHub Actions 工作流。你可以直接在本机执行 Shell 步骤，也可以通过 [Kiri](https://github.com/kense-labs/kiri) 在容器中运行作业。
+
+## 下载发行版
+
+从 [Releases](https://github.com/kense-labs/kact/releases/latest) 下载适合系统的压缩包和同一版本的 `SHA256SUMS`。macOS 的 Apple 芯片选择 `macos-arm64`，Linux 按架构选择 `linux-x64` 或 `linux-arm64`。Linux x64 需要 glibc 2.34 或更高版本，Linux ARM64 需要 glibc 2.38 或更高版本，macOS 需要 13.3 或更高版本。以下示例在下载目录运行，可根据实际文件名修改第一行。
+
+```sh
+(
+  set -e
+  bundle=kact-v0.2.85-macos-arm64
+  grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
+  tar -xzf "$bundle.tar.gz"
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "$bundle/kact" "$HOME/.local/bin/kact"
+  "$HOME/.local/bin/kact" --version
+)
+```
+
+Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$HOME/.local/bin/kact`。容器作业需要另外安装并启动 Kiri。
 
 ## 构建
 
@@ -98,6 +116,10 @@ make integration
 ## 形式化验证
 
 运行 `make verify`，用 TLC 检查矩阵作业的调度规则，用 CBMC 检查编译器生成的签名比较代码。工具版本、模型假设、输入边界和变异测试结果见[验证报告](verification/README.md)。
+
+## 发布流程
+
+在 GitHub Actions 的 **Release** 工作流中，默认手动运行只构建并测试三个平台的压缩包。发布前先更新 `src/cli.k` 中的版本号，合入 `main`，再从 `main` 运行工作流并勾选 `publish`。也可以推送与程序版本一致的 `vX.Y.Z` 标签。三个平台全部通过后，工作流会上传压缩包和 `SHA256SUMS` 并公开发行版。
 
 ## 许可证
 

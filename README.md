@@ -1,8 +1,26 @@
 # kact
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
 Run GitHub Actions workflows locally with a native CLI written in [K](https://github.com/kense-labs/klang).
+
+## Install a release
+
+Download an archive and its matching `SHA256SUMS` from [Releases](https://github.com/kense-labs/kact/releases/latest). Choose `macos-arm64` for Apple silicon or `linux-x64` or `linux-arm64` for Linux. Linux x64 requires glibc 2.34+, Linux ARM64 requires glibc 2.38+, and macOS requires 13.3 or later. Run the following in the download directory, adjusting the first line to match the archive.
+
+```sh
+(
+  set -e
+  bundle=kact-v0.2.85-macos-arm64
+  grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
+  tar -xzf "$bundle.tar.gz"
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "$bundle/kact" "$HOME/.local/bin/kact"
+  "$HOME/.local/bin/kact" --version
+)
+```
+
+On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a separate running Kiri service.
 
 ## Build
 
@@ -77,6 +95,10 @@ The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel
 ## Formal verification
 
 Run `make verify` to check matrix scheduling with TLC and the compiler-generated signature comparison with CBMC. See the [verification report](verification/README.md) for tool versions, model assumptions, input bounds and mutation results.
+
+## Publishing
+
+A manual run of the **Release** workflow builds and tests all three archives by default. To publish, update the version in `src/cli.k`, merge to `main`, then run the workflow on `main` with `publish` enabled. Pushing a matching `vX.Y.Z` tag also triggers publication. Once all three builds pass, the workflow uploads the archives and `SHA256SUMS` and publishes the release.
 
 ## License
 
