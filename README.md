@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-Run Kubernetes & local multi-service dev loops (**`kact.kcl`**, declarative KCL replacing Tilt with Kiri Live Update, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes & `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary (**1.7 MiB**, 0 `.c`/`.h` files, 0 OpenSSL) built on **KBoot 4-Layer DDD**.
+Run Kubernetes & local multi-service dev loops (**`kact.kcl`**, declarative KCL replacing Tilt with Kiri Live Update, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes & `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary (**1.4 MiB** native / **~780 KB** `.tar.gz`, 0 `.c`/`.h` files, 0 OpenSSL) built on **KBoot 4-Layer DDD**.
 
 ## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Kiri Live Update)
 
@@ -82,7 +82,7 @@ build/kact down                        # Gracefully stop session, serve_cmd proc
 
 ### Verification Gates & Quantitative Proof Matrix
 
-- `make lock audit test`: KBoot 4-layer DDD dependency audit (`src/domain/` zero I/O, **0 `.c`/`.h` files**, single `1.7 MiB` binary linking only `libSystem.B.dylib`) + `test_kcl_domain` + `test_dev_engine` + original 147 GitHub Actions unit tests + 9/9 Python CLI regressions + `e2e_harness.py` (`dryrun` 9/9, `host` 6/6).
+- `make lock audit test`: KBoot 4-layer DDD dependency audit (`src/domain/` zero I/O, **0 `.c`/`.h` files**, single `1.4 MiB` release binary linking only `libSystem.B.dylib` on macOS) + `test_kcl_domain` + `test_dev_engine` + original 147 GitHub Actions unit tests + 9/9 Python CLI regressions + `e2e_harness.py` (`dryrun` 9/9, `host` 6/6).
 - `make e2e-k3s` (`tests/run_k3s_dev_e2e.sh`, log in `tests/e2e_k3s_runs.txt`): **14-stage × 3 consecutive isolated live runs = 42/42 PASS (0% flake)** against real pure-K `../k3s/build/k3s` (TLS 1.3), `kubectl v1.37.0`, and Kiri/container runtime:
   - Stages 1–7: Pure-K `./k3s` boot -> multi-file `kact.kcl` (`include` + `args` + `ignore` + multi-doc YAML + `serve_cmd` + DAG) -> `allow_k8s_contexts` security rejection -> `kact doctor` -> `kact up` + `kact wait` -> `:10350` Web Dashboard / `/healthz` / `v1alpha1` APIs / `get -o json` / `describe` / `dump` -> Pure-K TCP Port-Forward & live `serve_cmd` traffic.
   - Stages 8–14: Millisecond in-place Live Update (**210–407 ms**, same Pod, `kact shell` verified) -> ignored glob (`**/*_test.go`) 0 spurious builds -> `fall_back_on` (`Dockerfile`) full rebuild & rolling update -> remote `args` hot-reload, `trigger --force`, `logs`, `disable` (Port-Forward closed) -> `enable` (Port-Forward restored) -> `docker-prune` -> `kact ci` positive (`exit 0`) & negative (`exit 1`) -> `kact down` (**0 remaining pods, 0 orphan `k3s_*` containers, 0 lingering `serve_cmd` procs**).
@@ -119,6 +119,8 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```
 
 On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a separate running Kiri service.
+
+> **Using K3s?** `kact v0.3.0` is also bundled as an independent companion binary inside [`kense-labs/k3s` `v1.37.4`](https://github.com/kense-labs/k3s/releases/tag/v1.37.4) — run either `kact up` directly or `k3s kact up` transparently.
 
 ## Build
 
@@ -192,7 +194,8 @@ The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel
 
 ## Formal verification
 
-Run `make verify` to check matrix scheduling with TLC and the compiler-generated signature comparison with CBMC. See the [verification report](verification/README.md) for tool versions, model assumptions, input bounds and mutation results.
+- Run `make verify-dev` to run the 5-stage fail-closed TLA+ verification pipeline (`DevReconcileLoop.tla`, `ResourceDagAndDisable.tla`, `ControlPlaneCasAndCleanup.tla` — 11/11 invariants, 11/11 planted mutants killed, 0 escape hatches; full report in [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)).
+- Run `make verify` to check GitHub Actions matrix scheduling (`Stage.tla`) with TLC and the compiler-generated signature comparison (`src/crypto.k`) with CBMC. See the [verification report](verification/README.md) for details.
 
 ## Publishing
 

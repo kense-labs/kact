@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文 · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL、单二进制 `1.7 MiB`）**编写的一体化命令行工具，同时支持：
+kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL、发行二进制仅 `1.4 MiB` / 压缩包 `~780 KB`）**编写的一体化命令行工具，同时支持：
 1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（全面替代 Tilt）**：原生适配纯 K `./k3s`、任意 Kubernetes 集群与纯本地多服务开发栈（`local_resource` `serve_cmd` + HTTP `readiness_url` 探针），内置文件监听、毫秒级 Live Update 热更新（`sync` + `run` + `fall_back_on`）、纯 K TCP Port-Forward、`:10350` 控制面 API 与内嵌单文件 Web Dashboard，完整提供 `up` / `ci` / `down` / `trigger` / `logs` / `get` / `describe` / `enable` / `disable` / `wait` / `shell` / `args` / `docker-prune` / `doctor` / `dump` 共 15 个子命令。
 2. **完整的本地 GitHub Actions 运行器**：100% 保留原有本机 Shell 与 Kiri 容器工作流校验与执行能力。
 
@@ -84,7 +84,7 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 
 ### 验证门禁与量化证明矩阵
 
-- `make lock audit test`：KBoot 四层 DDD 依赖审计（`src/domain/` 零 I/O、**0 个 `.c`/`.h` 文件**、`1.7 MiB` 单二进制仅链接 `libSystem.B.dylib`）+ `test_kcl_domain` + `test_dev_engine` + 原有 147 项 GitHub Actions 单元测试 + 9/9 Python CLI 回归 + `e2e_harness.py`（`dryrun` 9/9、`host` 6/6）。
+- `make lock audit test`：KBoot 四层 DDD 依赖审计（`src/domain/` 零 I/O、**0 个 `.c`/`.h` 文件**、`1.4 MiB` 单二进制在 macOS 仅链接 `libSystem.B.dylib`）+ `test_kcl_domain` + `test_dev_engine` + 原有 147 项 GitHub Actions 单元测试 + 9/9 Python CLI 回归 + `e2e_harness.py`（`dryrun` 9/9、`host` 6/6）。
 - `make e2e-k3s`（`tests/run_k3s_dev_e2e.sh`，完整日志见 `tests/e2e_k3s_runs.txt`）：直连真机纯 K `../k3s/build/k3s`（TLS 1.3）+ `kubectl v1.37.0` + Kiri/容器运行时的 **14 阶段 × 连续 3 轮隔离运行 = 42/42 全通过（0 抖动）**：
   - 阶段 1–7：纯 K `./k3s` 启动 -> 多文件 `kact.kcl`（`include` + `args` + `ignore` + 多文档 YAML + `serve_cmd` + DAG）-> `allow_k8s_contexts` 安全拦截负向测试 -> `kact doctor` -> `kact up` + `kact wait` -> `:10350` Web Dashboard / `/healthz` / `v1alpha1` API / `get -o json` / `describe` / `dump` -> 纯 K TCP Port-Forward 与本地 `serve_cmd` 实流量验证。
   - 阶段 8–14：同 Pod 毫秒级 Live Update（**210–407 ms**，`kact shell` 验证同步结果）-> 忽略规则（`**/*_test.go`）0 误触发 -> `fall_back_on`（`Dockerfile`）全量重建与滚动更新 -> 远程 `args` 热重载、`trigger --force`、`logs`、`disable`（验证端口转发立即关闭）-> `enable`（验证端口转发自动恢复）-> `docker-prune` -> `kact ci` 正向（`exit 0`）与负向（`exit 1`）-> `kact down`（**0 残留 Pod、0 孤儿 `k3s_*` 容器、0 残留 `serve_cmd` 进程**）。
@@ -121,6 +121,8 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 ```
 
 Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$HOME/.local/bin/kact`。容器作业需要另外安装并启动 Kiri。
+
+> **搭配 K3s 使用？** `kact v0.3.0` 已作为独立伴生命令同捆在 [`kense-labs/k3s` `v1.37.4`](https://github.com/kense-labs/k3s/releases/tag/v1.37.4) 发行包中 —— 既可直接执行 `kact up` / `kact down`，也可通过 `k3s kact ...` 透传调用。
 
 ## 构建
 
@@ -215,7 +217,8 @@ make integration
 
 ## 形式化验证
 
-运行 `make verify`，用 TLC 检查矩阵作业的调度规则，用 CBMC 检查编译器生成的签名比较代码。工具版本、模型假设、输入边界和变异测试结果见[验证报告](verification/README.md)。
+- 运行 `make verify-dev`，执行 Dev 引擎 5 阶段 Fail-Closed TLA+ 验证流水线（`DevReconcileLoop.tla`、`ResourceDagAndDisable.tla`、`ControlPlaneCasAndCleanup.tla` —— 11/11 不变量、11/11 变异体击杀、0 逃生舱口，完整报告见 [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)）。
+- 运行 `make verify`，用 TLC 检查 GitHub Actions 矩阵调度规则（`Stage.tla`），用 CBMC 检查编译器生成的签名比较代码（`src/crypto.k`），详见[验证报告](verification/README.md)。
 
 ## 发布流程
 
