@@ -109,7 +109,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.3.1-macos-arm64
+  bundle=kact-v0.3.2-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"

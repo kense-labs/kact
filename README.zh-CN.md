@@ -111,7 +111,7 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 ```sh
 (
   set -e
-  bundle=kact-v0.3.1-macos-arm64
+  bundle=kact-v0.3.2-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
