@@ -345,7 +345,17 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
             while ac >= 0 {
                 let aname = kcl_ctx::node_key(doc, ac);
                 var ad = ArgDef { name: kboot_ddd::clip(aname, 63), .. };
-                if doc.nodes[ac].kind == kcl_ctx::KCL_MAP {
+                if doc.nodes[ac].kind == kcl_ctx::KCL_STR {
+                    ad.default_val = kboot_ddd::clip(kcl_ctx::node_str(doc, ac), 255);
+                } else if doc.nodes[ac].kind == kcl_ctx::KCL_BOOL {
+                    ad.arg_type = "bool";
+                    ad.default_val = if doc.nodes[ac].bool_val { "true" } else { "false" };
+                } else if doc.nodes[ac].kind == kcl_ctx::KCL_INT {
+                    ad.arg_type = "int";
+                    var nb: u8[>..] = [];
+                    format(nb, doc.nodes[ac].int_val);
+                    ad.default_val = kboot_ddd::clip(nb[..], 255);
+                } else if doc.nodes[ac].kind == kcl_ctx::KCL_MAP {
                     let tn = kcl_ctx::find_child(doc, ac, "type");
                     if tn >= 0 && doc.nodes[tn].kind == kcl_ctx::KCL_STR {
                         ad.arg_type = kboot_ddd::clip(kcl_ctx::node_str(doc, tn), 15);

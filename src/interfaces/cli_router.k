@@ -181,9 +181,15 @@ fn dispatch_dev(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     if cmd == CMD_UP { return run_up_or_ci(app, inv, "up"); }
     if cmd == CMD_CI { return run_up_or_ci(app, inv, "ci"); }
     if cmd == CMD_DOWN {
-        // Notify running up session if reachable, and delete K8s manifests cleanly
+        // Notify running up session if reachable, wait for graceful process teardown, then clean up K8s manifests
         var dummy: u8[>..] = [];
-        let _ = remote_client::http_call(host, port, "POST", "/api/control/down", "{}", dummy);
+        let down_sc = remote_client::http_call(host, port, "POST", "/api/control/down", "{}", dummy);
+        if down_sc == 200 {
+            for _ in 40 {
+                sleep_ms(150);
+                if remote_client::http_call(host, port, "GET", "/healthz", "", dummy) < 0 { break; }
+            }
+        }
         let opts = build_opts(app, inv, "down");
         return dev_engine_service::run_down(opts);
     }

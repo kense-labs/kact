@@ -177,7 +177,7 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
             var rp = local_process::RunningProc { .. };
             if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp) {
                 procs.push(rp);
-                states[idx].runtime_status = session_ctx::RT_OK;
+                states[idx].runtime_status = if r.readiness_url.len > 0 { session_ctx::RT_PENDING } else { session_ctx::RT_OK };
                 emit_log(db, stream, r.name[..], "ok", str("started serve_cmd: ", r.serve_cmd[..])[..]);
             } else {
                 ok = false;
@@ -305,6 +305,15 @@ fn poll_runtime_status(db: const kboot_orm::Db&, stream: bool,
                 let _ = state_store::upsert_resource(db, states[ri]);
                 emit_log(db, stream, procs[j].resource_name[..], "error", "serve_cmd exited unexpectedly");
             }
+        } else {
+            let ri = workspace_ctx::find_resource_idx(ws, procs[j].resource_name[..]);
+            if ri >= 0 && !states[ri].disabled && states[ri].runtime_status == session_ctx::RT_PENDING && ws.resources[ri].readiness_url.len > 0 {
+                if local_process::probe_http_ready(ws.resources[ri].readiness_url[..]) {
+                    states[ri].runtime_status = session_ctx::RT_OK;
+                    let _ = state_store::upsert_resource(db, states[ri]);
+                    emit_log(db, stream, procs[j].resource_name[..], "ok", str("readiness probe OK: ", ws.resources[ri].readiness_url[..])[..]);
+                }
+            }
         }
     }
 
@@ -370,23 +379,29 @@ fn run_down(opts: const EngineOptions&) -> i32 {
         return 1;
     }
     let base_dir = kcl_loader::path_dirname(kcl_path[..]);
-    var kubectl_bin: u8[>..] = [];
-    if !k8s_adapter::discover_kubectl(kubectl_bin) {
-        write_stderr("kact down: kubectl not found on PATH\n");
-        return 1;
-    }
-    var kubeconfig: u8[>..] = [];
-    let _ = kcl_loader::resolve_kubeconfig(ws, base_dir, kubeconfig);
-    var raw_yaml: u8[>..] = [];
-    let rerr = k8s_adapter::render_k8s_sources(kubectl_bin[..], ws, base_dir, raw_yaml);
-    if !kboot_ddd::is_err(rerr) && raw_yaml.len > 0 {
-        var dlog: u8[>..] = [];
-        k8s_adapter::delete_manifests(kubectl_bin[..], kubeconfig[..], raw_yaml[..], dlog);
-        if dlog.len > 0 { write_stdout(dlog[..]); }
-    }
+    var has_k8s = ws.k8s_sources.len > 0;
     for i in ws.resources.len {
-        if ws.resources[i].kind == workspace_ctx::RES_K8S {
-            k8s_adapter::delete_workload(kubectl_bin[..], kubeconfig[..], ws.resources[i].ns[..], ws.resources[i].workload[..]);
+        if ws.resources[i].kind == workspace_ctx::RES_K8S { has_k8s = true; break; }
+    }
+    if has_k8s {
+        var kubectl_bin: u8[>..] = [];
+        if !k8s_adapter::discover_kubectl(kubectl_bin) {
+            write_stderr("kact down: kubectl not found on PATH\n");
+            return 1;
+        }
+        var kubeconfig: u8[>..] = [];
+        let _ = kcl_loader::resolve_kubeconfig(ws, base_dir, kubeconfig);
+        var raw_yaml: u8[>..] = [];
+        let rerr = k8s_adapter::render_k8s_sources(kubectl_bin[..], ws, base_dir, raw_yaml);
+        if !kboot_ddd::is_err(rerr) && raw_yaml.len > 0 {
+            var dlog: u8[>..] = [];
+            k8s_adapter::delete_manifests(kubectl_bin[..], kubeconfig[..], raw_yaml[..], dlog);
+            if dlog.len > 0 { write_stdout(dlog[..]); }
+        }
+        for i in ws.resources.len {
+            if ws.resources[i].kind == workspace_ctx::RES_K8S {
+                k8s_adapter::delete_workload(kubectl_bin[..], kubeconfig[..], ws.resources[i].ns[..], ws.resources[i].workload[..]);
+            }
         }
     }
     write_stdout(str("kact down: cleaned up workspace '", ws.name[..], "'\n"));

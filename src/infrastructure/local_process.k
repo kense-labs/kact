@@ -4,6 +4,7 @@ namespace local_process;
 
 import std;
 import os;
+import net;
 import kboot_ddd;
 
 struct RunningProc {
@@ -36,7 +37,7 @@ fn run_shell_sync(cmd: const u8[:], cwd_dir: const u8[:], extra_env_nul: const u
         let _ = proc_read_out(h, out_buf, 16384);
         let _ = proc_read_err(h, out_buf, 16384);
         let st = proc_poll(h, 50);
-        if st != 0 { break; }
+        if st < 0 || (st & 4) != 0 { break; }
         if is_cancelled() {
             let _ = proc_kill(h, 15);
             break;
@@ -73,7 +74,7 @@ fn poll_background(rp: RunningProc&, out_buf: u8[>..]&) -> bool {
     let _ = proc_read_out(rp.handle, out_buf, 8192);
     let _ = proc_read_err(rp.handle, out_buf, 8192);
     let st = proc_poll(rp.handle, 0);
-    if st != 0 {
+    if st < 0 || (st & 4) != 0 {
         let _ = proc_read_out(rp.handle, out_buf, 32768);
         let _ = proc_read_err(rp.handle, out_buf, 32768);
         let _ = proc_wait(rp.handle);
@@ -88,10 +89,55 @@ fn poll_background(rp: RunningProc&, out_buf: u8[>..]&) -> bool {
 fn stop_background(rp: RunningProc&) {
     if !rp.active || rp.handle < 0 { return; }
     let _ = proc_kill(rp.handle, 15);
-    let _ = proc_poll(rp.handle, 200);
-    let _ = proc_kill(rp.handle, 9);
+    var drain: u8[>..] = [];
+    var exited = false;
+    for _ in 60 {
+        drain.clear();
+        let _ = proc_read_out(rp.handle, drain, 8192);
+        let _ = proc_read_err(rp.handle, drain, 8192);
+        let st = proc_poll(rp.handle, 50);
+        if st < 0 || (st & 4) != 0 { exited = true; break; }
+    }
+    if !exited {
+        let _ = proc_kill(rp.handle, 9);
+    }
     let _ = proc_wait(rp.handle);
     proc_close(rp.handle);
     rp.handle = -1;
     rp.active = false;
+}
+
+// Pure-K HTTP GET readiness probe for `local_resource.readiness_url` (e.g. http://127.0.0.1:8800/healthz)
+fn probe_http_ready(url: const u8[:]) -> bool {
+    var rest = url;
+    if starts_with(rest, "http://") { rest = rest[7..]; }
+    else { return false; }
+    let slash = find(rest, "/");
+    let authority = if slash >= 0 { rest[..slash] } else { rest };
+    let path = if slash >= 0 { rest[slash..] } else { "/" };
+    let colon = find(authority, ":");
+    let host = if colon >= 0 { authority[..colon] } else { authority };
+    var port: i32 = 80;
+    if colon >= 0 {
+        let pv, ok = parse_int(authority[colon + 1..]);
+        if !ok || pv < 1 || pv > 65535 { return false; }
+        port = pv as! i32;
+    }
+    let eff_h = if host.len == 0 || host == "0.0.0.0" { "127.0.0.1" } else { host };
+    let fd = net::connect_tcp(eff_h, port, 500);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, 1000, 1000);
+    var req: u8[>..] = [];
+    format(req, "GET ", path, " HTTP/1.1\r\nHost: ", eff_h, ":", port, "\r\nConnection: close\r\n\r\n");
+    if net::write(fd, req[..]) <= 0 { return false; }
+    var resp: u8[>..] = [];
+    let n = net::read(fd, resp, 512);
+    if n <= 0 { return false; }
+    let sp = find(resp[..], " ");
+    if sp > 0 && sp + 4 <= resp.len {
+        let sc, ok = parse_int(resp[sp + 1..sp + 4]);
+        if ok && sc >= 200 && sc < 400 { return true; }
+    }
+    return false;
 }

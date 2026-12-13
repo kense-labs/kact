@@ -86,7 +86,8 @@ fn run_kubectl(kubectl_bin: const u8[:], kubeconfig: const u8[:], extra_args: co
     while true {
         let _ = proc_read_out(h, stdout_out, 32768);
         let _ = proc_read_err(h, stderr_out, 16384);
-        if proc_poll(h, 50) != 0 { break; }
+        let st = proc_poll(h, 50);
+        if st < 0 || (st & 4) != 0 { break; }
         if is_cancelled() { let _ = proc_kill(h, 15); break; }
         if timeout_ms > 0 && (kboot_ddd::now_ms() - start) >= timeout_ms {
             let _ = proc_kill(h, 9);
@@ -146,9 +147,11 @@ fn render_k8s_sources(kubectl_bin: const u8[:], ws: const workspace_ctx::DevWork
             let h = proc_spawn_ex(argv[..], base_dir, "", true, "", true, true);
             if h < 0 { return kboot_ddd::err_infra("helm", "failed spawning helm"); }
             var hout: u8[>..] = []; var herr: u8[>..] = [];
-            while proc_poll(h, 50) == 0 {
+            while true {
                 let _ = proc_read_out(h, hout, 32768);
                 let _ = proc_read_err(h, herr, 16384);
+                let hst = proc_poll(h, 50);
+                if hst < 0 || (hst & 4) != 0 { break; }
             }
             let _ = proc_read_out(h, hout, 131072);
             let _ = proc_read_err(h, herr, 65536);
