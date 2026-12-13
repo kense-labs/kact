@@ -2,7 +2,66 @@
 
 English | [简体中文](README.zh-CN.md) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-Run GitHub Actions workflows locally with a native CLI written in [K](https://github.com/kense-labs/klang).
+Run Kubernetes local dev loops (**`kact.kcl`**, replacing Tilt with declarative KCL + Kiri Live Update + `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary built on **KBoot 4-Layer DDD**.
+
+## Kubernetes Dev Loop (`kact.kcl` + `./k3s` + Kiri Live Update)
+
+Define your dev workspace declaratively in `kact.kcl` (zero Starlark, zero C files, zero OpenSSL):
+
+```kcl
+workspace {
+    name = "demo-dev"
+    kubeconfig = "./k3s-data/kubeconfig.yaml"
+    allow_k8s_contexts = ["k3s-context", "default"]
+    ignore = [".git", ".kact"]
+}
+
+image "web" {
+    ref = "demo/web"
+    context = "./app"
+    dockerfile = "./app/Dockerfile"
+    live_update {
+        fall_back_on = ["app/Dockerfile"]
+        sync = [{ src = "./app/static", dst = "/app/static" }]
+        run  = [{ cmd = "pkill -HUP app || true", triggers = ["./app/static"] }]
+    }
+}
+
+k8s_source "manifests" { yaml = ["./deploy/web.yaml"] }
+
+k8s_resource "web" {
+    workload = "web"
+    image = "demo/web"
+    port_forwards = ["8080:8080"]
+    labels = ["app"]
+}
+```
+
+Run and control the live cluster (first-class support for pure-K `./k3s` and any `kubectl`-accessible cluster):
+
+```sh
+build/kact doctor                      # Verify kact.kcl, Kiri socket, kubectl & ./k3s kubeconfig
+build/kact up                          # Watch files, Kiri build/Live Update, deploy, TCP port-forward & :10350 Web UI
+build/kact wait                        # Block until all resources reach Ready
+build/kact get                         # List UIResources (or `-o json`)
+build/kact logs web -F                 # Stream logs from Control API
+build/kact trigger web --force         # Manual trigger / full rebuild
+build/kact disable web && build/kact enable web
+build/kact shell web -c "ls -la /app"  # Exec directly inside running Kiri container
+build/kact ci --timeout 120            # One-shot CI convergence (exit 0 on Ready, 1 on error, 124 on timeout)
+build/kact down                        # Stop session, port-forwards & delete K8s manifests
+```
+
+### Verification Gates
+- `make lock audit test`: KBoot 4-layer DDD dependency audit (`src/domain/` zero I/O) + KCL domain tests + Control API/SQLite integration tests + original 147 GitHub Actions unit tests + CLI regressions.
+- `make e2e-k3s`: 10-stage live E2E against pure-K `../k3s` (Kiri image build, Deploy, pure-K TCP Port-Forward, in-place Live Update without Pod restart, `fall_back_on` rolling update, remote `trigger`/`logs`/`disable`/`enable`/`shell`, `kact ci`, `kact down` 0 remaining pods).
+- `make verify-dev` & `make verify`: Exhaustive TLC formal verification of `DevReconcileLoop.tla`, `ResourceDagAndDisable.tla` (7/7 planted mutants killed), plus original `Stage.tla` & CBMC `crypto.k`.
+
+---
+
+## GitHub Actions Runner Mode
+
+All original `kact` GitHub Actions commands (`push`, `pull_request`, `-l`, `-j`, `-W`, `-P`, `--validate`, `--watch`) remain 100% supported.
 
 ## Install a release
 

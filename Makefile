@@ -1,20 +1,38 @@
-K ?= k
+K ?= /Volumes/GXF-Q-8T/kense/kcl/build/k
 PYTHON ?= python3
-SOURCES := $(wildcard src/*.k)
+SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
-.PHONY: all test integration verify
-all: build/kact
+.PHONY: all lock audit test test-dev e2e-k3s integration verify verify-dev
+all: lock audit build/kact
+
+lock:
+	$(K) lock
+
+audit:
+	$(K) audit
 
 verify:
 	$(PYTHON) verification/verify.py
+
+verify-dev:
+	bash tests/verify_dev_tla.sh
 
 build:
 	mkdir -p build
 
 build/%: %.k $(SOURCES) | build
-	$(K) build $< -o $@
+	$(K) build $< -O2 -o $@
 
-test: build/kact build/test_phase2 build/test_phase5_servers build/test_unit_full
+test-dev: lock audit build/kact
+	$(K) build tests/test_kcl_domain.k -o build/test_kcl_domain
+	build/test_kcl_domain
+	$(K) build tests/test_dev_engine.k -o build/test_dev_engine
+	build/test_dev_engine
+
+e2e-k3s: build/kact
+	bash tests/run_k3s_dev_e2e.sh
+
+test: test-dev build/test_phase2 build/test_phase5_servers build/test_unit_full
 	build/test_phase2
 	build/test_phase5_servers
 	build/test_unit_full

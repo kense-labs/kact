@@ -1,0 +1,250 @@
+// Infrastructure Layer: SQLite WAL State Store powered by KBoot ORM (`kboot_orm`).
+// Persists v1alpha1-equivalent DevSession, DevResources (optimistic CAS), ring-buffered Logs,
+// and ACID Control Command Queue (`trigger` / `enable` / `disable` / `args` / `down`).
+
+namespace state_store;
+
+import std;
+import os;
+import kboot_ddd;
+import kboot_orm;
+import src.domain.session_ctx;
+
+struct LogEntry {
+    seq: i64 = 0,
+    resource_name: u8[..63] = "",
+    ts_ms: i64 = 0,
+    level: u8[..15] = "info",
+    line: u8[..511] = "",
+}
+
+struct ControlCommand {
+    id: i64 = 0,
+    kind: u8[..31] = "",     // trigger | enable | disable | args | down
+    target: u8[..63] = "",
+    payload: u8[..511] = "",
+}
+
+fn ensure_parent_dir(db_path: const u8[:]) {
+    let sl = rfind(db_path, "/");
+    if sl <= 0 { return; }
+    let dir = db_path[..sl];
+    var cur: u8[>..] = [];
+    for i in dir.len {
+        let ch = dir[i];
+        cur.push(ch);
+        if ch == '/' && i > 0 { let _ = make_dir(cur[..]); }
+    }
+    let _ = make_dir(cur[..]);
+}
+
+fn open_and_migrate(db_path: const u8[:]) -> kboot_orm::Db, kboot_ddd::DomainError {
+    if db_path != ":memory:" {
+        ensure_parent_dir(db_path);
+    }
+    var db, err = kboot_orm::db_open_sqlite(db_path);
+    if kboot_ddd::is_err(err) { return db, err; }
+
+    var ddl: u8[>..] = [];
+    ddl.append("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+    ddl.append("CREATE TABLE IF NOT EXISTS dev_session (id INTEGER PRIMARY KEY CHECK (id = 1), workspace_name TEXT NOT NULL, mode TEXT NOT NULL, kcl_path TEXT NOT NULL, kcl_error TEXT NOT NULL DEFAULT '', started_at_ms INTEGER NOT NULL, global_gen INTEGER NOT NULL DEFAULT 0, shutting_down INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS dev_resources (name TEXT PRIMARY KEY, kind INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1, update_status INTEGER NOT NULL DEFAULT 0, runtime_status INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, has_initialized INTEGER NOT NULL DEFAULT 0, pending_gen INTEGER NOT NULL DEFAULT 0, active_gen INTEGER NOT NULL DEFAULT 0, completed_gen INTEGER NOT NULL DEFAULT 0, force_full_rebuild INTEGER NOT NULL DEFAULT 0, build_count INTEGER NOT NULL DEFAULT 0, live_update_count INTEGER NOT NULL DEFAULT 0, last_build_mode TEXT NOT NULL DEFAULT 'none', last_image_tag TEXT NOT NULL DEFAULT '', last_container_id TEXT NOT NULL DEFAULT '', last_pod_name TEXT NOT NULL DEFAULT '', last_pod_ip TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '', hold_reason TEXT NOT NULL DEFAULT '', last_start_ms INTEGER NOT NULL DEFAULT 0, last_finish_ms INTEGER NOT NULL DEFAULT 0, last_duration_ms INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS dev_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, resource_name TEXT NOT NULL, ts_ms INTEGER NOT NULL, level TEXT NOT NULL, line TEXT NOT NULL);");
+    ddl.append("CREATE INDEX IF NOT EXISTS idx_dev_logs_res ON dev_logs(resource_name, seq);");
+    ddl.append("CREATE TABLE IF NOT EXISTS dev_commands (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL DEFAULT '', processed INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL DEFAULT 0);");
+    let merr = kboot_orm::db_exec(db, ddl[..]);
+    if kboot_ddd::is_err(merr) {
+        kboot_orm::db_close(db);
+        return db, merr;
+    }
+    return db, kboot_ddd::ok_err();
+}
+
+fn save_session(db: const kboot_orm::Db&, s: const session_ctx::SessionState&) -> kboot_ddd::DomainError {
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO dev_session(id, workspace_name, mode, kcl_path, kcl_error, started_at_ms, global_gen, shutting_down) VALUES(1, ?, ?, ?, ?, ?, ?, ?)");
+    if kboot_ddd::is_err(err) { return err; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, s.workspace_name[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, s.mode[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, s.kcl_path[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, s.kcl_error[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 5, s.started_at_ms);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, s.global_gen);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, if s.shutting_down { 1 } else { 0 });
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("db", "failed saving dev_session"); }
+    return kboot_ddd::ok_err();
+}
+
+fn load_session(db: const kboot_orm::Db&, s: session_ctx::SessionState&) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT workspace_name, mode, kcl_path, kcl_error, started_at_ms, global_gen, shutting_down FROM dev_session WHERE id = 1");
+    if kboot_ddd::is_err(err) { return false; }
+    var ok = false;
+    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var b1: u8[>..] = []; var b2: u8[>..] = []; var b3: u8[>..] = []; var b4: u8[>..] = [];
+        let _ = kboot_orm::sqlite_col_text(stmt, 0, b1);
+        let _ = kboot_orm::sqlite_col_text(stmt, 1, b2);
+        let _ = kboot_orm::sqlite_col_text(stmt, 2, b3);
+        let _ = kboot_orm::sqlite_col_text(stmt, 3, b4);
+        s.workspace_name = kboot_ddd::clip(b1[..], 63);
+        s.mode = kboot_ddd::clip(b2[..], 15);
+        s.kcl_path = kboot_ddd::clip(b3[..], 255);
+        s.kcl_error = kboot_ddd::clip(b4[..], 255);
+        s.started_at_ms = kboot_orm::sqlite_col_int(stmt, 4);
+        s.global_gen = kboot_orm::sqlite_col_int(stmt, 5);
+        s.shutting_down = kboot_orm::sqlite_col_int(stmt, 6) != 0;
+        ok = true;
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    return ok;
+}
+
+fn upsert_resource(db: const kboot_orm::Db&, r: const session_ctx::ResourceState&) -> kboot_ddd::DomainError {
+    let sql = "INSERT OR REPLACE INTO dev_resources(name, kind, version, update_status, runtime_status, disabled, has_initialized, pending_gen, active_gen, completed_gen, force_full_rebuild, build_count, live_update_count, last_build_mode, last_image_tag, last_container_id, last_pod_name, last_pod_ip, last_error, hold_reason, last_start_ms, last_finish_ms, last_duration_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    let stmt, err = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(err) { return err; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, r.name[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, r.kind);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 3, r.version);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 4, r.update_status);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 5, r.runtime_status);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, if r.disabled { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, if r.has_initialized { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(stmt, 8, r.pending_gen);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 9, r.active_gen);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 10, r.completed_gen);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 11, if r.force_full_rebuild { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(stmt, 12, r.build_count);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 13, r.live_update_count);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 14, r.last_build_mode[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 15, r.last_image_tag[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 16, r.last_container_id[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 17, r.last_pod_name[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 18, r.last_pod_ip[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 19, r.last_error[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 20, r.hold_reason[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 21, r.last_start_ms);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 22, r.last_finish_ms);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 23, r.last_duration_ms);
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("db", "failed upserting dev_resource"); }
+    return kboot_ddd::ok_err();
+}
+
+fn list_resources(db: const kboot_orm::Db&, out: session_ctx::ResourceState[>..]&) {
+    out.clear();
+    let sql = "SELECT name, kind, version, update_status, runtime_status, disabled, has_initialized, pending_gen, active_gen, completed_gen, force_full_rebuild, build_count, live_update_count, last_build_mode, last_image_tag, last_container_id, last_pod_name, last_pod_ip, last_error, hold_reason, last_start_ms, last_finish_ms, last_duration_ms FROM dev_resources ORDER BY rowid ASC";
+    let stmt, err = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(err) { return; }
+    var b: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var r = session_ctx::ResourceState { .. };
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 0, b); r.name = kboot_ddd::clip(b[..], 63);
+        r.kind = kboot_orm::sqlite_col_int(stmt, 1) as! i32;
+        r.version = kboot_orm::sqlite_col_int(stmt, 2);
+        r.update_status = kboot_orm::sqlite_col_int(stmt, 3) as! i32;
+        r.runtime_status = kboot_orm::sqlite_col_int(stmt, 4) as! i32;
+        r.disabled = kboot_orm::sqlite_col_int(stmt, 5) != 0;
+        r.has_initialized = kboot_orm::sqlite_col_int(stmt, 6) != 0;
+        r.pending_gen = kboot_orm::sqlite_col_int(stmt, 7);
+        r.active_gen = kboot_orm::sqlite_col_int(stmt, 8);
+        r.completed_gen = kboot_orm::sqlite_col_int(stmt, 9);
+        r.force_full_rebuild = kboot_orm::sqlite_col_int(stmt, 10) != 0;
+        r.build_count = kboot_orm::sqlite_col_int(stmt, 11);
+        r.live_update_count = kboot_orm::sqlite_col_int(stmt, 12);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 13, b); r.last_build_mode = kboot_ddd::clip(b[..], 31);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 14, b); r.last_image_tag = kboot_ddd::clip(b[..], 255);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 15, b); r.last_container_id = kboot_ddd::clip(b[..], 127);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 16, b); r.last_pod_name = kboot_ddd::clip(b[..], 127);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 17, b); r.last_pod_ip = kboot_ddd::clip(b[..], 63);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 18, b); r.last_error = kboot_ddd::clip(b[..], 255);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 19, b); r.hold_reason = kboot_ddd::clip(b[..], 127);
+        r.last_start_ms = kboot_orm::sqlite_col_int(stmt, 20);
+        r.last_finish_ms = kboot_orm::sqlite_col_int(stmt, 21);
+        r.last_duration_ms = kboot_orm::sqlite_col_int(stmt, 22);
+        out.push(r);
+    }
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+fn append_log(db: const kboot_orm::Db&, resource: const u8[:], level: const u8[:], line: const u8[:]) {
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO dev_logs(resource_name, ts_ms, level, line) VALUES(?, ?, ?, ?)");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, kboot_ddd::clip(resource, 63)[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, kboot_ddd::clip(level, 15)[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, kboot_ddd::clip(line, 511)[..]);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    // Keep ring buffer bounded to last 2000 rows
+    let _ = kboot_orm::db_exec(db, "DELETE FROM dev_logs WHERE seq < (SELECT MAX(seq) - 2000 FROM dev_logs)");
+}
+
+fn query_logs(db: const kboot_orm::Db&, resource_filter: const u8[:], after_seq: i64, limit: i32, out: LogEntry[>..]&) {
+    out.clear();
+    let has_f = resource_filter.len > 0;
+    let sql = if has_f {
+        "SELECT seq, resource_name, ts_ms, level, line FROM dev_logs WHERE resource_name = ? AND seq > ? ORDER BY seq ASC LIMIT ?"
+    } else {
+        "SELECT seq, resource_name, ts_ms, level, line FROM dev_logs WHERE seq > ? ORDER BY seq ASC LIMIT ?"
+    };
+    let stmt, err = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(err) { return; }
+    if has_f {
+        let _ = kboot_orm::sqlite_bind_text(stmt, 1, resource_filter);
+        let _ = kboot_orm::sqlite_bind_int(stmt, 2, after_seq);
+        let _ = kboot_orm::sqlite_bind_int(stmt, 3, limit);
+    } else {
+        let _ = kboot_orm::sqlite_bind_int(stmt, 1, after_seq);
+        let _ = kboot_orm::sqlite_bind_int(stmt, 2, limit);
+    }
+    var b: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var e = LogEntry { .. };
+        e.seq = kboot_orm::sqlite_col_int(stmt, 0);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 1, b); e.resource_name = kboot_ddd::clip(b[..], 63);
+        e.ts_ms = kboot_orm::sqlite_col_int(stmt, 2);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); e.level = kboot_ddd::clip(b[..], 15);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); e.line = kboot_ddd::clip(b[..], 511);
+        out.push(e);
+    }
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+fn enqueue_command(db: const kboot_orm::Db&, kind: const u8[:], target: const u8[:], payload: const u8[:]) -> kboot_ddd::DomainError {
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO dev_commands(kind, target, payload, processed, created_at_ms) VALUES(?, ?, ?, 0, ?)");
+    if kboot_ddd::is_err(err) { return err; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, kboot_ddd::clip(kind, 31)[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, kboot_ddd::clip(target, 63)[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, kboot_ddd::clip(payload, 511)[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 4, kboot_ddd::now_ms());
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("db", "failed enqueuing control command"); }
+    return kboot_ddd::ok_err();
+}
+
+fn drain_commands(db: const kboot_orm::Db&, out: ControlCommand[>..]&) {
+    out.clear();
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, kind, target, payload FROM dev_commands WHERE processed = 0 ORDER BY id ASC LIMIT 32");
+    if kboot_ddd::is_err(err) { return; }
+    var b: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var cmd = ControlCommand { .. };
+        cmd.id = kboot_orm::sqlite_col_int(stmt, 0);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 1, b); cmd.kind = kboot_ddd::clip(b[..], 31);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 2, b); cmd.target = kboot_ddd::clip(b[..], 63);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); cmd.payload = kboot_ddd::clip(b[..], 511);
+        out.push(cmd);
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    for i in out.len {
+        let up, uerr = kboot_orm::db_prepare(db, "UPDATE dev_commands SET processed = 1 WHERE id = ?");
+        if !kboot_ddd::is_err(uerr) {
+            let _ = kboot_orm::sqlite_bind_int(up, 1, out[i].id);
+            let _ = kboot_orm::sqlite_step(up);
+            kboot_orm::sqlite_finalize(up);
+        }
+    }
+}

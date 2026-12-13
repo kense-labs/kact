@@ -2,7 +2,68 @@
 
 [English](README.md) | 简体中文 · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-kact 是用 [K](https://github.com/kense-labs/klang) 编写的命令行工具，可在本地校验和运行 GitHub Actions 工作流。你可以直接在本机执行 Shell 步骤，也可以通过 [Kiri](https://github.com/kense-labs/kiri) 在容器中运行作业。
+kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 C 文件、0 OpenSSL）**编写的一体化单文件命令行工具，同时支持：
+1. **声明式 KCL（`kact.kcl`）Kubernetes 本地开发闭环（全面替代 Tilt）**：原生适配纯 K `./k3s` 与 Kiri 容器运行时，内置文件监听、毫秒级 Live Update 热更新（`sync` + `run` + `fall_back_on`）、纯 K TCP Port-Forward、`:10350` 控制面 API 与内嵌单文件 Web Dashboard，以及全套 `up` / `ci` / `down` / `trigger` / `logs` / `get` / `describe` / `enable` / `disable` / `wait` / `shell` / `args` / `docker-prune` / `doctor` / `dump` 子命令。
+2. **完整的本地 GitHub Actions 运行器**：100% 保留原有本机 Shell 与 Kiri 容器工作流校验与执行能力。
+
+## Kubernetes 本地开发模式（`kact.kcl` + `./k3s` + Kiri Live Update）
+
+在项目根目录创建 `kact.kcl`：
+
+```kcl
+workspace {
+    name = "demo-dev"
+    kubeconfig = "./k3s-data/kubeconfig.yaml"
+    allow_k8s_contexts = ["k3s-context", "default"]
+    ignore = [".git", ".kact"]
+}
+
+image "web" {
+    ref = "demo/web"
+    context = "./app"
+    dockerfile = "./app/Dockerfile"
+    live_update {
+        fall_back_on = ["app/Dockerfile"]
+        sync = [{ src = "./app/static", dst = "/app/static" }]
+        run  = [{ cmd = "pkill -HUP app || true", triggers = ["./app/static"] }]
+    }
+}
+
+k8s_source "manifests" { yaml = ["./deploy/web.yaml"] }
+
+k8s_resource "web" {
+    workload = "web"
+    image = "demo/web"
+    port_forwards = ["8080:8080"]
+    labels = ["app"]
+}
+```
+
+常用开发与远程控制命令（Web Dashboard 默认运行在 `http://127.0.0.1:10350/`）：
+
+```sh
+build/kact doctor                      # 检测 kact.kcl、Kiri 套接字、kubectl 与本地 ./k3s
+build/kact up                          # 启动持续开发闭环（文件监听 + Kiri 热更新 + TCP 端口转发 + Web UI）
+build/kact wait                        # 等待全部（或指定）资源就绪
+build/kact get                         # 查看资源状态表（支持 -o json）
+build/kact logs web -F                 # 实时跟踪资源日志
+build/kact trigger web --force         # 手动触发更新或强制全量重建
+build/kact disable web && build/kact enable web
+build/kact shell web -c "ls -la /app"  # 直接在运行中的 Kiri 容器内执行命令
+build/kact ci --timeout 120            # 单次收敛运行（就绪返回 0，错误返回 1，超时返回 124）
+build/kact down                        # 停止会话、端口转发并清理 K8s 资源
+```
+
+### 验证门禁
+- `make lock audit test`：KBoot 四层 DDD 依赖审计（`src/domain/` 零 I/O）+ KCL 领域测试 + 控制面 API/SQLite 集成测试 + 原有 147 项 GitHub Actions 单元测试与 CLI 回归。
+- `make e2e-k3s`：直连纯 K `../k3s` 的 10 阶段真机端到端测试（Kiri 构建、部署、纯 K TCP 端口转发、同 Pod 毫秒级 Live Update、`fall_back_on` 滚动更新、远程 `trigger`/`logs`/`disable`/`enable`/`shell`、`kact ci`、`kact down` 0 残留 Pod）。
+- `make verify-dev` 与 `make verify`：`DevReconcileLoop.tla`、`ResourceDagAndDisable.tla`（7/7 变异体击杀）+ 原有 `Stage.tla` 与 CBMC 形式化证明。
+
+---
+
+## GitHub Actions 本地运行器模式
+
+原有全部工作流命令（`push`、`pull_request`、`-l`、`-j`、`-W`、`-P`、`--validate`、`--watch` 等）保持 100% 兼容。
 
 ## 下载发行版
 

@@ -1,0 +1,620 @@
+// Application Layer (CQRS): Tilt-Equivalent Dev Engine Reconciler (`up`, `ci`, `down`, `doctor`)
+// Coordinates: KCL loader -> FileWatcher -> LiveUpdate / FullRebuild via Kiri -> ./k3s & kubectl Deploy ->
+// Pure-K TCP Port-Forward -> LocalProcess -> SQLite WAL State Store (shared with :10350 Control API & Web UI).
+
+namespace dev_engine_service;
+
+import std;
+import os;
+import kboot_ddd;
+import kboot_orm;
+import src.kiri;
+import src.domain.workspace_ctx;
+import src.domain.session_ctx;
+import src.domain.scheduler_ctx;
+import src.infrastructure.kcl_loader;
+import src.infrastructure.state_store;
+import src.infrastructure.file_watcher;
+import src.infrastructure.kiri_builder;
+import src.infrastructure.k8s_adapter;
+import src.infrastructure.local_process;
+
+struct EngineOptions {
+    kcl_file: u8[..255] = "",
+    work_dir: u8[..255] = ".",
+    kiri_socket: u8[..255] = "",
+    db_path: u8[..255] = "",
+    host: u8[..63] = "127.0.0.1",
+    port: i32 = 10350,
+    mode: u8[..15] = "up", // up | ci
+    stream: bool = true,
+    poll_ms: i32 = 300,
+    timeout_sec: i32 = 0, // 0 = use settings.ci_timeout_sec
+    arg_keys: u8[..63][..16] = [],
+    arg_vals: u8[..255][..16] = [],
+}
+
+struct PendingChanges {
+    paths: u8[..255][..64] = [],
+}
+
+fn emit_log(db: const kboot_orm::Db&, stream: bool, res_name: const u8[:], level: const u8[:], msg: const u8[:]) {
+    state_store::append_log(db, res_name, level, msg);
+    if !stream { return; }
+    var line: u8[>..] = [];
+    if level == "error" {
+        format(line, "\x1b[31m[", res_name, "]\x1b[0m ", msg, "\n");
+    } else if level == "ok" {
+        format(line, "\x1b[32m[", res_name, "]\x1b[0m ", msg, "\n");
+    } else if level == "live" {
+        format(line, "\x1b[36m[", res_name, "]\x1b[0m ", msg, "\n");
+    } else {
+        format(line, "\x1b[33m[", res_name, "]\x1b[0m ", msg, "\n");
+    }
+    write_stdout(line[..]);
+    flush_stdout();
+}
+
+fn emit_multiline_logs(db: const kboot_orm::Db&, stream: bool, res_name: const u8[:], level: const u8[:], text: const u8[:]) {
+    var pos: i64 = 0;
+    while pos < text.len {
+        var end = pos;
+        while end < text.len && text[end] != '\n' { end += 1; }
+        let ln = trim(text[pos..end]);
+        if ln.len > 0 {
+            emit_log(db, stream, res_name, level, ln);
+        }
+        pos = end + 1;
+    }
+}
+
+fn parse_kv_args_str(raw: const u8[:], keys: u8[..63][..16]&, vals: u8[..255][..16]&) {
+    keys.clear();
+    vals.clear();
+    var pos: i64 = 0;
+    while pos < raw.len && keys.len < 16 {
+        while pos < raw.len && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ',') { pos += 1; }
+        var end = pos;
+        while end < raw.len && raw[end] != ' ' && raw[end] != '\t' && raw[end] != ',' { end += 1; }
+        let tok = raw[pos..end];
+        let eq = find(tok, "=");
+        if eq > 0 {
+            keys.push(kboot_ddd::clip(tok[..eq], 63));
+            vals.push(kboot_ddd::clip(tok[eq + 1..], 255));
+        }
+        pos = end;
+    }
+}
+
+fn sync_all_states_to_db(db: const kboot_orm::Db&, sess: const session_ctx::SessionState&,
+                         states: const session_ctx::ResourceState[:]) {
+    let _ = state_store::save_session(db, sess);
+    for i in states.len {
+        let _ = state_store::upsert_resource(db, states[i]);
+    }
+}
+
+fn ensure_port_forwards(db: const kboot_orm::Db&, stream: bool, r: const workspace_ctx::DevResource&,
+                        pod_ip: const u8[:], forwards: k8s_adapter::RunningForward[>..]&) {
+    if pod_ip.len == 0 || r.port_forwards.len == 0 { return; }
+    for fi in r.port_forwards.len {
+        let pf = r.port_forwards[fi];
+        // Check if already active for same resource+local_port+pod_ip
+        var existing: i64 = -1;
+        for j in forwards.len {
+            if forwards[j].resource_name[..] == r.name[..] && forwards[j].local_port == pf.local_port {
+                existing = j;
+                break;
+            }
+        }
+        if existing >= 0 {
+            if forwards[existing].active && forwards[existing].target_ip[..] == pod_ip {
+                continue;
+            }
+            if k8s_adapter::start_tcp_forward(r.name[..], pf.host[..], pf.local_port, pod_ip, pf.container_port, forwards[existing]) {
+                emit_log(db, stream, r.name[..], "ok", str("port-forward ready: http://", pf.host[..], ":", pf.local_port, " -> ", pod_ip, ":", pf.container_port)[..]);
+            }
+        } else {
+            var rf = k8s_adapter::RunningForward { .. };
+            if k8s_adapter::start_tcp_forward(r.name[..], pf.host[..], pf.local_port, pod_ip, pf.container_port, rf) {
+                forwards.push(rf);
+                emit_log(db, stream, r.name[..], "ok", str("port-forward ready: http://", pf.host[..], ":", pf.local_port, " -> ", pod_ip, ":", pf.container_port)[..]);
+            } else {
+                emit_log(db, stream, r.name[..], "error", str("port-forward bind failed on ", pf.host[..], ":", pf.local_port)[..]);
+            }
+        }
+    }
+}
+
+fn stop_resource_forwards(res_name: const u8[:], forwards: k8s_adapter::RunningForward[>..]&) {
+    for j in forwards.len {
+        if forwards[j].active && forwards[j].resource_name[..] == res_name {
+            k8s_adapter::stop_tcp_forward(forwards[j]);
+        }
+    }
+}
+
+fn stop_resource_proc(res_name: const u8[:], procs: local_process::RunningProc[>..]&) {
+    for j in procs.len {
+        if procs[j].active && procs[j].resource_name[..] == res_name {
+            local_process::stop_background(procs[j]);
+        }
+    }
+}
+
+// Execute a single build/deploy/live_update/local step for resource `idx`
+fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
+                           ws: const workspace_ctx::DevWorkspace&, base_dir: const u8[:],
+                           kubectl_bin: const u8[:], kubeconfig: const u8[:],
+                           has_kiri: bool, kiri_ep: const kiri::Endpoint&,
+                           idx: i32, states: session_ctx::ResourceState[>..]&,
+                           pending: PendingChanges[>..]&,
+                           built_tags: u8[..255][>..]&,
+                           forwards: k8s_adapter::RunningForward[>..]&,
+                           procs: local_process::RunningProc[>..]&) {
+    let r = ws.resources[idx];
+    let now0 = kboot_ddd::now_ms();
+    session_ctx::begin_build(states[idx], now0);
+    let _ = state_store::upsert_resource(db, states[idx]);
+
+    // ---- Case A: Local Resource (`cmd` and/or `serve_cmd`) ----
+    if r.kind == workspace_ctx::RES_LOCAL {
+        let cwd = kcl_loader::path_join_rel(base_dir, r.dir[..]);
+        var ok = true;
+        var err_msg: u8[>..] = [];
+        if r.cmd.len > 0 {
+            emit_log(db, stream, r.name[..], "info", str("running local cmd: ", r.cmd[..])[..]);
+            var out: u8[>..] = [];
+            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", 120000, out);
+            emit_multiline_logs(db, stream, r.name[..], if rc == 0 { "info" } else { "error" }, out[..]);
+            if rc != 0 {
+                ok = false;
+                format(err_msg, "local cmd exited with code ", rc);
+            }
+        }
+        if ok && r.serve_cmd.len > 0 {
+            stop_resource_proc(r.name[..], procs);
+            var rp = local_process::RunningProc { .. };
+            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp) {
+                procs.push(rp);
+                states[idx].runtime_status = session_ctx::RT_OK;
+                emit_log(db, stream, r.name[..], "ok", str("started serve_cmd: ", r.serve_cmd[..])[..]);
+            } else {
+                ok = false;
+                states[idx].runtime_status = session_ctx::RT_ERROR;
+                err_msg.append("failed starting serve_cmd");
+            }
+        } else if ok && r.serve_cmd.len == 0 {
+            states[idx].runtime_status = session_ctx::RT_NOT_APPLICABLE;
+        } else if !ok {
+            states[idx].runtime_status = session_ctx::RT_ERROR;
+        }
+        pending[idx].paths.clear();
+        let _ = session_ctx::finish_build(states[idx], ok, false, err_msg[..], kboot_ddd::now_ms());
+        let done_msg: u8[>..] = if ok { str("local update OK (", states[idx].last_duration_ms, " ms)") } else { str(err_msg[..]) };
+        emit_log(db, stream, r.name[..], if ok { "ok" } else { "error" }, done_msg[..]);
+        let _ = state_store::upsert_resource(db, states[idx]);
+        return;
+    }
+
+    // ---- Case B: Kubernetes Resource (LiveUpdate fast path OR Full Kiri Build + ./k3s Apply) ----
+    var did_live_update = false;
+    var ok = true;
+    var err_msg: u8[>..] = [];
+
+    if r.image_idx >= 0 && r.image_idx < ws.images.len {
+        let img = ws.images[r.image_idx];
+        let pod_running = (states[idx].runtime_status == session_ctx::RT_OK) && (states[idx].last_container_id.len > 0);
+        var dec = scheduler_ctx::UpdateDecision { .. };
+        scheduler_ctx::classify_image_changes(ws, img, pending[idx].paths[..], pod_running,
+                                              states[idx].has_initialized, states[idx].force_full_rebuild, dec);
+
+        if dec.mode == scheduler_ctx::DECISION_LIVE_UPDATE && has_kiri {
+            emit_log(db, stream, r.name[..], "live", str("Live Update -> container ", states[idx].last_container_id[..])[..]);
+            var lu_log: u8[>..] = [];
+            let lu_err = kiri_builder::live_update_container(kiri_ep, base_dir, img, dec, states[idx].last_container_id[..], lu_log);
+            emit_multiline_logs(db, stream, r.name[..], "live", lu_log[..]);
+            if !kboot_ddd::is_err(lu_err) {
+                did_live_update = true;
+            } else {
+                // Automatic safe fallback to full rebuild if live update fails!
+                emit_log(db, stream, r.name[..], "info", str("Live Update fallback to full rebuild: ", lu_err.message[..])[..]);
+            }
+        }
+
+        if !did_live_update {
+            if !has_kiri && img.custom_cmd.len == 0 {
+                ok = false;
+                err_msg.append("Kiri/Docker runtime socket unavailable for image build");
+            } else {
+                emit_log(db, stream, r.name[..], "info", str("building image '", img.ref[..], "' (", dec.reason[..], ")")[..]);
+                var new_tag: u8[>..] = [];
+                var b_log: u8[>..] = [];
+                let berr = kiri_builder::build_image(kiri_ep, ws, base_dir, img, new_tag, b_log);
+                if kboot_ddd::is_err(berr) {
+                    ok = false;
+                    err_msg.append(berr.message[..]);
+                    emit_log(db, stream, r.name[..], "error", berr.message[..]);
+                } else {
+                    built_tags[r.image_idx] = kboot_ddd::clip(new_tag[..], 255);
+                    states[idx].last_image_tag = kboot_ddd::clip(new_tag[..], 255);
+                    emit_log(db, stream, r.name[..], "info", b_log[..]);
+                }
+            }
+        }
+    }
+
+    // Apply K8s manifests on full build / initial deploy (skipped on Live Update fast path!)
+    if ok && !did_live_update {
+        var raw_yaml: u8[>..] = [];
+        let rerr = k8s_adapter::render_k8s_sources(kubectl_bin, ws, base_dir, raw_yaml);
+        if kboot_ddd::is_err(rerr) {
+            ok = false;
+            err_msg.append(rerr.message[..]);
+        } else if raw_yaml.len > 0 {
+            var refs: u8[..255][>..] = [];
+            for ii in ws.images.len { refs.push(ws.images[ii].ref); }
+            var final_yaml: u8[>..] = [];
+            var rw_cnt: i32 = 0;
+            workspace_ctx::rewrite_yaml_images(raw_yaml[..], refs[..], built_tags[..], final_yaml, rw_cnt);
+
+            var a_log: u8[>..] = [];
+            let aerr = k8s_adapter::apply_manifests(kubectl_bin, kubeconfig, final_yaml[..], a_log);
+            emit_multiline_logs(db, stream, r.name[..], if kboot_ddd::is_err(aerr) { "error" } else { "info" }, a_log[..]);
+            if kboot_ddd::is_err(aerr) {
+                ok = false;
+                err_msg.append(aerr.message[..]);
+            } else {
+                states[idx].runtime_status = session_ctx::RT_PENDING;
+            }
+        }
+    }
+
+    pending[idx].paths.clear();
+    let _ = session_ctx::finish_build(states[idx], ok, did_live_update, err_msg[..], kboot_ddd::now_ms());
+    if ok {
+        let mode_lbl = if did_live_update { "Live Update OK" } else { "Deploy OK" };
+        emit_log(db, stream, r.name[..], if did_live_update { "live" } else { "ok" },
+                 str(mode_lbl, " (", states[idx].last_duration_ms, " ms)")[..]);
+    } else {
+        emit_log(db, stream, r.name[..], "error", str("Update FAILED: ", err_msg[..])[..]);
+    }
+    let _ = state_store::upsert_resource(db, states[idx]);
+}
+
+// Refresh live Pod phase, Pod IP, Kiri container ID, and pure-K TCP Port-Forwards for all enabled K8s resources
+fn poll_runtime_status(db: const kboot_orm::Db&, stream: bool,
+                       ws: const workspace_ctx::DevWorkspace&,
+                       kubectl_bin: const u8[:], kubeconfig: const u8[:],
+                       has_kiri: bool, kiri_ep: const kiri::Endpoint&,
+                       states: session_ctx::ResourceState[>..]&,
+                       forwards: k8s_adapter::RunningForward[>..]&,
+                       procs: local_process::RunningProc[>..]&) {
+    // Poll background local processes
+    var pout: u8[>..] = [];
+    for j in procs.len {
+        if !procs[j].active { continue; }
+        pout.clear();
+        let alive = local_process::poll_background(procs[j], pout);
+        if pout.len > 0 { emit_multiline_logs(db, stream, procs[j].resource_name[..], "info", pout[..]); }
+        if !alive {
+            let ri = workspace_ctx::find_resource_idx(ws, procs[j].resource_name[..]);
+            if ri >= 0 && !states[ri].disabled {
+                states[ri].runtime_status = session_ctx::RT_ERROR;
+                states[ri].last_error = "serve_cmd exited unexpectedly";
+                let _ = state_store::upsert_resource(db, states[ri]);
+                emit_log(db, stream, procs[j].resource_name[..], "error", "serve_cmd exited unexpectedly");
+            }
+        }
+    }
+
+    // Poll K8s pods (./k3s or any K8s)
+    if kubectl_bin.len == 0 { return; }
+    var pname: u8[>..] = []; var phase: u8[>..] = []; var pip: u8[>..] = []; var cid: u8[>..] = [];
+    for i in ws.resources.len {
+        let r = ws.resources[i];
+        if r.kind != workspace_ctx::RES_K8S || states[i].disabled || !states[i].has_initialized { continue; }
+        if k8s_adapter::query_workload_pod(kubectl_bin, kubeconfig, r.ns[..], r.workload[..], pname, phase, pip) {
+            var changed = false;
+            if states[i].last_pod_name[..] != pname[..] {
+                states[i].last_pod_name = kboot_ddd::clip(pname[..], 127);
+                changed = true;
+            }
+            if states[i].last_pod_ip[..] != pip[..] {
+                states[i].last_pod_ip = kboot_ddd::clip(pip[..], 63);
+                changed = true;
+            }
+            var new_rt = session_ctx::RT_PENDING;
+            if phase[..] == "Running" || phase[..] == "Succeeded" {
+                new_rt = session_ctx::RT_OK;
+            } else if phase[..] == "Failed" {
+                new_rt = session_ctx::RT_ERROR;
+            }
+            if states[i].runtime_status != new_rt {
+                states[i].runtime_status = new_rt;
+                changed = true;
+                if new_rt == session_ctx::RT_OK {
+                    emit_log(db, stream, r.name[..], "ok", str("Pod ", pname[..], " Ready (IP=", pip[..], ")")[..]);
+                }
+            }
+            if new_rt == session_ctx::RT_OK && has_kiri {
+                if kiri_builder::find_k3s_container(kiri_ep, r.ns[..], pname[..], cid) {
+                    if states[i].last_container_id[..] != cid[..] {
+                        states[i].last_container_id = kboot_ddd::clip(cid[..], 127);
+                        changed = true;
+                    }
+                }
+            }
+            if new_rt == session_ctx::RT_OK && pip.len > 0 {
+                ensure_port_forwards(db, stream, r, pip[..], forwards);
+            }
+            if changed {
+                let _ = state_store::upsert_resource(db, states[i]);
+            }
+        }
+    }
+}
+
+// Run one-shot `kact down`: tear down all K8s manifests from `kact.kcl`
+fn run_down(opts: const EngineOptions&) -> i32 {
+    var kcl_path: u8[>..] = [];
+    if !kcl_loader::resolve_kcl_path(opts.kcl_file[..], opts.work_dir[..], kcl_path) {
+        write_stderr("kact down: kact.kcl not found (pass -f <path>)\n");
+        return 1;
+    }
+    var ws = workspace_ctx::DevWorkspace { .. };
+    var files: u8[..255][>..] = [];
+    let lerr = kcl_loader::load_workspace(kcl_path[..], opts.arg_keys[..], opts.arg_vals[..], ws, files);
+    if kboot_ddd::is_err(lerr) {
+        write_stderr(str("kact down: ", lerr.message[..], "\n"));
+        return 1;
+    }
+    let base_dir = kcl_loader::path_dirname(kcl_path[..]);
+    var kubectl_bin: u8[>..] = [];
+    if !k8s_adapter::discover_kubectl(kubectl_bin) {
+        write_stderr("kact down: kubectl not found on PATH\n");
+        return 1;
+    }
+    var kubeconfig: u8[>..] = [];
+    let _ = kcl_loader::resolve_kubeconfig(ws, base_dir, kubeconfig);
+    var raw_yaml: u8[>..] = [];
+    let rerr = k8s_adapter::render_k8s_sources(kubectl_bin[..], ws, base_dir, raw_yaml);
+    if !kboot_ddd::is_err(rerr) && raw_yaml.len > 0 {
+        var dlog: u8[>..] = [];
+        k8s_adapter::delete_manifests(kubectl_bin[..], kubeconfig[..], raw_yaml[..], dlog);
+        if dlog.len > 0 { write_stdout(dlog[..]); }
+    }
+    for i in ws.resources.len {
+        if ws.resources[i].kind == workspace_ctx::RES_K8S {
+            k8s_adapter::delete_workload(kubectl_bin[..], kubeconfig[..], ws.resources[i].ns[..], ws.resources[i].workload[..]);
+        }
+    }
+    write_stdout(str("kact down: cleaned up workspace '", ws.name[..], "'\n"));
+    return 0;
+}
+
+// Run `kact doctor` (preflight check for kact.kcl, Kiri socket, kubectl, and ./k3s connectivity)
+fn run_doctor(opts: const EngineOptions&) -> i32 {
+    write_stdout("kact doctor — Pure-K Dev & Actions Engine (KBoot 4-Layer DDD)\n");
+    var kcl_path: u8[>..] = [];
+    var ws = workspace_ctx::DevWorkspace { .. };
+    var has_kcl = kcl_loader::resolve_kcl_path(opts.kcl_file[..], opts.work_dir[..], kcl_path);
+    if has_kcl {
+        var files: u8[..255][>..] = [];
+        let lerr = kcl_loader::load_workspace(kcl_path[..], opts.arg_keys[..], opts.arg_vals[..], ws, files);
+        if kboot_ddd::is_err(lerr) {
+            write_stdout(str("  [FAIL] kact.kcl: ", lerr.message[..], "\n"));
+        } else {
+            write_stdout(str("  [OK]   kact.kcl: ", kcl_path[..], " (workspace=", ws.name[..], ", images=", ws.images.len, ", resources=", ws.resources.len, ")\n"));
+        }
+    } else {
+        write_stdout("  [INFO] kact.kcl: not found in current directory\n");
+    }
+
+    var ep = kiri::Endpoint { .. };
+    if kiri_builder::detect_dev_endpoint(opts.kiri_socket[..], ep) {
+        let kv, kerr = kiri::engine_version(ep);
+        if kerr.len == 0 && kv.len > 0 {
+            write_stdout(str("  [OK]   kiri/container socket: ", ep.raw_uri[..], " (kiri=", kv[..], ")\n"));
+        } else {
+            write_stdout(str("  [OK]   kiri/container socket: ", ep.raw_uri[..], " (Docker-compatible Engine API)\n"));
+        }
+    } else {
+        write_stdout("  [WARN] kiri/container socket: not reachable\n");
+    }
+
+    var kubectl_bin: u8[>..] = [];
+    if k8s_adapter::discover_kubectl(kubectl_bin) {
+        write_stdout(str("  [OK]   kubectl: ", kubectl_bin[..], "\n"));
+        let base_dir = if has_kcl { kcl_loader::path_dirname(kcl_path[..]) } else { opts.work_dir[..] };
+        var kc: u8[>..] = [];
+        if kcl_loader::resolve_kubeconfig(ws, base_dir, kc) {
+            var ctx: u8[>..] = [];
+            let _ = k8s_adapter::get_current_context(kubectl_bin[..], kc[..], ctx);
+            write_stdout(str("  [OK]   kubeconfig: ", kc[..], " (context=", ctx[..], ")\n"));
+        } else {
+            write_stdout("  [WARN] kubeconfig: not found (set workspace.kubeconfig or KUBECONFIG)\n");
+        }
+    } else {
+        write_stdout("  [WARN] kubectl: not found\n");
+    }
+    return 0;
+}
+
+// Core Dev Engine loop (drives both `kact up` and `kact ci`; shared SQLite DB lets :10350 Control API serve live state!)
+fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
+                ws_init: workspace_ctx::DevWorkspace&, kcl_path: const u8[:], base_dir: const u8[:],
+                kubectl_bin: const u8[:], kubeconfig: const u8[:],
+                has_kiri: bool, kiri_ep: const kiri::Endpoint&) -> i32 {
+    var ws = ws_init;
+    var sess = session_ctx::SessionState {
+        workspace_name: ws.name,
+        mode: opts.mode,
+        started_at_ms: kboot_ddd::now_ms(),
+        global_gen: 1,
+        kcl_path: kboot_ddd::clip(kcl_path, 255),
+        ..
+    };
+
+    var states: session_ctx::ResourceState[>..] = [];
+    session_ctx::init_resource_states(ws, states);
+    var pending: PendingChanges[>..] = [];
+    for _ in ws.resources.len { pending.push(PendingChanges { .. }); }
+    var built_tags: u8[..255][>..] = [];
+    for ii in ws.images.len { built_tags.push(ws.images[ii].ref); }
+    var forwards: k8s_adapter::RunningForward[>..] = [];
+    var procs: local_process::RunningProc[>..] = [];
+
+    sync_all_states_to_db(db, sess, states[..]);
+    emit_log(db, opts.stream, "kact", "ok",
+             str("started '", ws.name[..], "' (mode=", opts.mode[..], ", resources=", ws.resources.len,
+                 ", control-api=http://", opts.host[..], ":", opts.port, ")")[..]);
+
+    var prev_snaps: file_watcher::FileStamp[>..] = [];
+    var curr_snaps: file_watcher::FileStamp[>..] = [];
+    var changed: u8[..255][>..] = [];
+    file_watcher::scan_dir_iter(base_dir, ws, prev_snaps);
+
+    let ci_mode = (opts.mode[..] == "ci");
+    let timeout_ms: i64 = (if opts.timeout_sec > 0 { opts.timeout_sec } else { ws.settings.ci_timeout_sec }) * 1000;
+    var exit_code: i32 = 0;
+
+    while !is_cancelled() && !sess.shutting_down {
+        // 1. Drain control commands from :10350 API (`trigger` / `enable` / `disable` / `args` / `down`)
+        var cmds: state_store::ControlCommand[>..] = [];
+        state_store::drain_commands(db, cmds);
+        for ci in cmds.len {
+            let cmd = cmds[ci];
+            if cmd.kind[..] == "down" {
+                sess.shutting_down = true;
+                emit_log(db, opts.stream, "kact", "info", "received remote down command");
+                break;
+            }
+            let ridx = workspace_ctx::find_resource_idx(ws, cmd.target[..]);
+            if cmd.kind[..] == "trigger" && ridx >= 0 {
+                sess.global_gen += 1;
+                let force_full = (cmd.payload[..] == "full");
+                let terr = session_ctx::apply_trigger(states[ridx], sess.global_gen, force_full);
+                if kboot_ddd::is_err(terr) {
+                    emit_log(db, opts.stream, cmd.target[..], "error", terr.message[..]);
+                } else {
+                    emit_log(db, opts.stream, cmd.target[..], "info", if force_full { "manual full rebuild triggered" } else { "manual trigger queued" });
+                    let _ = state_store::upsert_resource(db, states[ridx]);
+                }
+            } else if cmd.kind[..] == "disable" && ridx >= 0 {
+                sess.global_gen += 1;
+                session_ctx::apply_disable(states[ridx], true, sess.global_gen);
+                let _ = state_store::upsert_resource(db, states[ridx]);
+                stop_resource_forwards(ws.resources[ridx].name[..], forwards);
+                stop_resource_proc(ws.resources[ridx].name[..], procs);
+                if ws.resources[ridx].kind == workspace_ctx::RES_K8S && kubectl_bin.len > 0 {
+                    k8s_adapter::delete_workload(kubectl_bin, kubeconfig, ws.resources[ridx].ns[..], ws.resources[ridx].workload[..]);
+                }
+                emit_log(db, opts.stream, cmd.target[..], "info", "resource disabled");
+            } else if cmd.kind[..] == "enable" && ridx >= 0 {
+                sess.global_gen += 1;
+                session_ctx::apply_disable(states[ridx], false, sess.global_gen);
+                emit_log(db, opts.stream, cmd.target[..], "ok", "resource enabled & queued");
+                let _ = state_store::upsert_resource(db, states[ridx]);
+            } else if cmd.kind[..] == "args" {
+                var new_ak: u8[..63][..16] = [];
+                var new_av: u8[..255][..16] = [];
+                parse_kv_args_str(cmd.payload[..], new_ak, new_av);
+                var next_ws = workspace_ctx::DevWorkspace { .. };
+                var lfiles: u8[..255][>..] = [];
+                let lerr = kcl_loader::load_workspace(kcl_path, new_ak[..], new_av[..], next_ws, lfiles);
+                if kboot_ddd::is_err(lerr) {
+                    sess.kcl_error = kboot_ddd::clip(lerr.message[..], 255);
+                    emit_log(db, opts.stream, "kact", "error", str("args reload failed: ", lerr.message[..])[..]);
+                } else {
+                    sess.kcl_error = "";
+                    sess.global_gen += 1;
+                    for ri in states.len {
+                        if !states[ri].disabled { session_ctx::mark_dirty(states[ri], sess.global_gen, true); }
+                    }
+                    emit_log(db, opts.stream, "kact", "ok", str("reloaded kact.kcl with args: ", cmd.payload[..])[..]);
+                }
+                let _ = state_store::save_session(db, sess);
+            }
+        }
+        if sess.shutting_down { break; }
+
+        // 2. Scan workspace files for live changes (in `up` mode)
+        if !ci_mode {
+            file_watcher::scan_dir_iter(base_dir, ws, curr_snaps);
+            file_watcher::diff_snapshots(prev_snaps[..], curr_snaps[..], changed);
+            if changed.len > 0 {
+                prev_snaps.clear();
+                for si in curr_snaps.len { prev_snaps.push(curr_snaps[si]); }
+                sess.global_gen += 1;
+
+                for ri in ws.resources.len {
+                    let r = ws.resources[ri];
+                    if states[ri].disabled || r.trigger_mode == workspace_ctx::TRIGGER_MANUAL { continue; }
+                    if r.kind == workspace_ctx::RES_K8S && r.image_idx >= 0 && r.image_idx < ws.images.len {
+                        var dec = scheduler_ctx::UpdateDecision { .. };
+                        scheduler_ctx::classify_image_changes(ws, ws.images[r.image_idx], changed[..], true, true, false, dec);
+                        if dec.mode != scheduler_ctx::DECISION_NONE {
+                            for ci2 in changed.len {
+                                if pending[ri].paths.len < 64 { pending[ri].paths.push(changed[ci2]); }
+                            }
+                            session_ctx::mark_dirty(states[ri], sess.global_gen, dec.mode == scheduler_ctx::DECISION_FULL_REBUILD);
+                            let _ = state_store::upsert_resource(db, states[ri]);
+                            emit_log(db, opts.stream, r.name[..], "info", str("file change detected (", dec.reason[..], ")")[..]);
+                        }
+                    } else if r.kind == workspace_ctx::RES_LOCAL {
+                        if scheduler_ctx::local_resource_affected(ws, r, changed[..]) {
+                            session_ctx::mark_dirty(states[ri], sess.global_gen, false);
+                            let _ = state_store::upsert_resource(db, states[ri]);
+                            emit_log(db, opts.stream, r.name[..], "info", "file change detected -> re-running local resource");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Poll live runtime status (./k3s Pods, Kiri container IDs, TCP Port-Forwards, Local Procs)
+        poll_runtime_status(db, opts.stream, ws, kubectl_bin, kubeconfig, has_kiri, kiri_ep, states, forwards, procs);
+
+        // 4. Launch eligible pending resources in topological DAG order
+        var hold: u8[>..] = [];
+        for ri in ws.resources.len {
+            if is_cancelled() { break; }
+            if scheduler_ctx::check_resource_runnable(ws, states[..], ri as! i32, 0, hold) {
+                execute_resource_update(db, opts.stream, ws, base_dir, kubectl_bin, kubeconfig,
+                                        has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs);
+            } else if hold.len > 0 && states[ri].hold_reason[..] != hold[..] {
+                states[ri].hold_reason = kboot_ddd::clip(hold[..], 127);
+                let _ = state_store::upsert_resource(db, states[ri]);
+            }
+        }
+
+        // 5. Evaluate `kact ci` terminal verdict
+        if ci_mode {
+            let elapsed = kboot_ddd::now_ms() - sess.started_at_ms;
+            let v = session_ctx::evaluate_ci_verdict(ws, states[..], elapsed, timeout_ms);
+            if v == session_ctx::CI_PASS {
+                emit_log(db, opts.stream, "kact", "ok", str("CI PASSED: all resources ready in ", elapsed, " ms")[..]);
+                exit_code = 0;
+                break;
+            } else if v == session_ctx::CI_FAIL {
+                emit_log(db, opts.stream, "kact", "error", "CI FAILED: one or more resources entered error state");
+                exit_code = 1;
+                break;
+            } else if v == session_ctx::CI_TIMEOUT {
+                emit_log(db, opts.stream, "kact", "error", str("CI TIMED OUT after ", elapsed, " ms")[..]);
+                exit_code = 124;
+                break;
+            }
+        }
+
+        sleep_ms(if opts.poll_ms > 50 { opts.poll_ms } else { 250 });
+    }
+
+    // 6. Clean teardown of all TCP port-forwards & local background processes (zero orphans!)
+    sess.shutting_down = true;
+    let _ = state_store::save_session(db, sess);
+    for j in forwards.len { k8s_adapter::stop_tcp_forward(forwards[j]); }
+    for j in procs.len { local_process::stop_background(procs[j]); }
+    return exit_code;
+}

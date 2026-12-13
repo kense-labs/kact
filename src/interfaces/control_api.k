@@ -1,0 +1,371 @@
+// Interfaces Layer: Local Control Plane HTTP API (:10350) powered by Pure-K HTTP + SQLite WAL
+// Runs in a dedicated background OS thread sharing the ACID WAL state store with dev_engine_service.
+// Exposes:
+//   - GET  /                         (Embedded single-file Web Dashboard)
+//   - GET  /healthz                  (Liveness check)
+//   - GET  /api/v1alpha1/view        (Session + UIResources + incremental Logs snapshot)
+//   - GET  /api/v1alpha1/uisessions  (Tilt v1alpha1-style UISessionList)
+//   - GET  /api/v1alpha1/uiresources (Tilt v1alpha1-style UIResourceList)
+//   - GET  /api/control/logs         (JSON or SSE log query)
+//   - POST /api/control/trigger | enable | disable | args | down
+
+namespace control_api;
+
+import std;
+import os;
+import net;
+import json;
+import kboot_ddd;
+import kboot_orm;
+import src.domain.workspace_ctx;
+import src.domain.session_ctx;
+import src.infrastructure.state_store;
+import .web_dashboard;
+
+struct ControlServerCfg {
+    host: u8[..63] = "127.0.0.1",
+    port: i32 = 10350,
+    db_path: u8[..255] = "",
+    cancel_slot: i64 = -1,
+}
+
+struct RunningControlApi {
+    host: u8[..63] = "127.0.0.1",
+    port: i32 = 10350,
+    listen_fd: i64 = -1,
+    cancel_slot: i64 = -1,
+    thread_id: i64 = -1,
+    active: bool = false,
+}
+
+fn json_esc(out: u8[>..]&, s: const u8[:]) {
+    json::format_string(out, s);
+}
+
+fn format_resource_json(r: const session_ctx::ResourceState&, out: u8[>..]&) {
+    out.append("{\"name\":"); json_esc(out, r.name[..]);
+    out.append(",\"kind\":"); json_esc(out, if r.kind == workspace_ctx::RES_K8S { "k8s" } else { "local" });
+    format(out, ",\"version\":", r.version);
+    out.append(",\"updateStatus\":"); json_esc(out, session_ctx::update_status_str(r.update_status));
+    out.append(",\"runtimeStatus\":"); json_esc(out, session_ctx::runtime_status_str(r.runtime_status));
+    format(out, ",\"disabled\":", if r.disabled { "true" } else { "false" });
+    format(out, ",\"hasInitialized\":", if r.has_initialized { "true" } else { "false" });
+    format(out, ",\"pendingGen\":", r.pending_gen, ",\"completedGen\":", r.completed_gen);
+    format(out, ",\"buildCount\":", r.build_count, ",\"liveUpdateCount\":", r.live_update_count);
+    out.append(",\"lastBuildMode\":"); json_esc(out, r.last_build_mode[..]);
+    out.append(",\"imageTag\":"); json_esc(out, r.last_image_tag[..]);
+    out.append(",\"containerId\":"); json_esc(out, r.last_container_id[..]);
+    out.append(",\"podName\":"); json_esc(out, r.last_pod_name[..]);
+    out.append(",\"podIP\":"); json_esc(out, r.last_pod_ip[..]);
+    out.append(",\"lastError\":"); json_esc(out, r.last_error[..]);
+    out.append(",\"holdReason\":"); json_esc(out, r.hold_reason[..]);
+    format(out, ",\"lastDurationMs\":", r.last_duration_ms, "}");
+}
+
+fn format_session_json(s: const session_ctx::SessionState&, out: u8[>..]&) {
+    out.append("{\"workspace\":"); json_esc(out, s.workspace_name[..]);
+    out.append(",\"mode\":"); json_esc(out, s.mode[..]);
+    out.append(",\"kclPath\":"); json_esc(out, s.kcl_path[..]);
+    out.append(",\"kclError\":"); json_esc(out, s.kcl_error[..]);
+    format(out, ",\"startedAtMs\":", s.started_at_ms, ",\"globalGen\":", s.global_gen);
+    format(out, ",\"shuttingDown\":", if s.shutting_down { "true" } else { "false" }, "}");
+}
+
+fn format_logs_json(logs: const state_store::LogEntry[:], out: u8[>..]&) {
+    out.push('[');
+    for i in logs.len {
+        if i > 0 { out.push(','); }
+        format(out, "{\"seq\":", logs[i].seq, ",\"tsMs\":", logs[i].ts_ms, ",\"resource\":");
+        json_esc(out, logs[i].resource_name[..]);
+        out.append(",\"level\":"); json_esc(out, logs[i].level[..]);
+        out.append(",\"line\":"); json_esc(out, logs[i].line[..]);
+        out.push('}');
+    }
+    out.push(']');
+}
+
+fn query_param(qs: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var pos: i64 = 0;
+    while pos < qs.len {
+        var amp = pos;
+        while amp < qs.len && qs[amp] != '&' { amp += 1; }
+        let part = qs[pos..amp];
+        let eq = find(part, "=");
+        if eq > 0 && part[..eq] == key {
+            out.append(part[eq + 1..]);
+            return true;
+        }
+        pos = amp + 1;
+    }
+    return false;
+}
+
+fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
+    let reason = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 404 { "Not Found" } else { "Internal Server Error" };
+    var resp: u8[>..] = [];
+    format(resp, "HTTP/1.1 ", status, " ", reason, "\r\nContent-Type: ", ctype, "\r\nContent-Length: ", body.len, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+    resp.append(body);
+    var off: i64 = 0;
+    while off < resp.len {
+        let n = net::write(fd, resp[off..]);
+        if n <= 0 { break; }
+        off += n;
+    }
+}
+
+fn handle_request(db: const kboot_orm::Db&, method: const u8[:], full_target: const u8[:], body: const u8[:], fd: i64) {
+    let qidx = find(full_target, "?");
+    let path = if qidx >= 0 { full_target[..qidx] } else { full_target };
+    let qs = if qidx >= 0 { full_target[qidx + 1..] } else { "" };
+
+    // 1. Embedded Single-File Web Dashboard
+    if method == "GET" && (path == "/" || path == "/index.html") {
+        var html: u8[>..] = [];
+        web_dashboard::render_html(html);
+        send_http(fd, 200, "text/html; charset=utf-8", html[..]);
+        return;
+    }
+
+    // 2. Healthz
+    if method == "GET" && path == "/healthz" {
+        send_http(fd, 200, "application/json", "{\"status\":\"ok\"}");
+        return;
+    }
+
+    // 3. Unified View Snapshot (`session` + `resources` + incremental `logs`)
+    if method == "GET" && path == "/api/v1alpha1/view" {
+        var after_s: u8[>..] = [];
+        var after_seq: i64 = 0;
+        if query_param(qs, "after", after_s) {
+            let v, ok = parse_int(after_s[..]);
+            if ok { after_seq = v; }
+        }
+        var sess = session_ctx::SessionState { .. };
+        let _ = state_store::load_session(db, sess);
+        var rs: session_ctx::ResourceState[>..] = [];
+        state_store::list_resources(db, rs);
+        var logs: state_store::LogEntry[>..] = [];
+        state_store::query_logs(db, "", after_seq, 200, logs);
+
+        var out: u8[>..] = [];
+        out.append("{\"session\":");
+        format_session_json(sess, out);
+        out.append(",\"resources\":[");
+        for i in rs.len {
+            if i > 0 { out.push(','); }
+            format_resource_json(rs[i], out);
+        }
+        out.append("],\"logs\":");
+        format_logs_json(logs[..], out);
+        out.push('}');
+        send_http(fd, 200, "application/json", out[..]);
+        return;
+    }
+
+    // 4. Tilt v1alpha1-style UISessionList & UIResourceList
+    if method == "GET" && path == "/api/v1alpha1/uisessions" {
+        var sess = session_ctx::SessionState { .. };
+        let _ = state_store::load_session(db, sess);
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"kact.dev/v1alpha1\",\"kind\":\"UISessionList\",\"items\":[{\"metadata\":{\"name\":\"kact.kcl\"},\"status\":");
+        format_session_json(sess, out);
+        out.append("}]}");
+        send_http(fd, 200, "application/json", out[..]);
+        return;
+    }
+
+    if method == "GET" && path == "/api/v1alpha1/uiresources" {
+        var rs: session_ctx::ResourceState[>..] = [];
+        state_store::list_resources(db, rs);
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"kact.dev/v1alpha1\",\"kind\":\"UIResourceList\",\"items\":[");
+        for i in rs.len {
+            if i > 0 { out.push(','); }
+            format_resource_json(rs[i], out);
+        }
+        out.append("]}");
+        send_http(fd, 200, "application/json", out[..]);
+        return;
+    }
+
+    if method == "GET" && starts_with(path, "/api/v1alpha1/uiresources/") {
+        let target_name = path[26..];
+        var rs: session_ctx::ResourceState[>..] = [];
+        state_store::list_resources(db, rs);
+        for i in rs.len {
+            if rs[i].name[..] == target_name {
+                var out: u8[>..] = [];
+                format_resource_json(rs[i], out);
+                send_http(fd, 200, "application/json", out[..]);
+                return;
+            }
+        }
+        send_http(fd, 404, "application/json", "{\"error\":\"resource not found\"}");
+        return;
+    }
+
+    // 5. Logs endpoint (`GET /api/control/logs?resource=<name>&after=<seq>&limit=<n>`)
+    if method == "GET" && path == "/api/control/logs" {
+        var res_f: u8[>..] = [];
+        let _ = query_param(qs, "resource", res_f);
+        var after_s: u8[>..] = [];
+        var after_seq: i64 = 0;
+        if query_param(qs, "after", after_s) {
+            let v, ok = parse_int(after_s[..]);
+            if ok { after_seq = v; }
+        }
+        var lim_s: u8[>..] = [];
+        var limit: i32 = 200;
+        if query_param(qs, "limit", lim_s) {
+            let v, ok = parse_int(lim_s[..]);
+            if ok && v > 0 && v <= 1000 { limit = v as! i32; }
+        }
+        var logs: state_store::LogEntry[>..] = [];
+        state_store::query_logs(db, res_f[..], after_seq, limit, logs);
+        var out: u8[>..] = [];
+        out.append("{\"logs\":");
+        format_logs_json(logs[..], out);
+        out.push('}');
+        send_http(fd, 200, "application/json", out[..]);
+        return;
+    }
+
+    // 6. Control mutations (`POST /api/control/trigger|enable|disable|args|down`)
+    if method == "POST" && starts_with(path, "/api/control/") {
+        let action = path[13..];
+        var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+        let root, _ = json::parse(body, nodes, jbuf);
+        var name: u8[..63] = "";
+        var payload: u8[..511] = "";
+        if root {
+            let ns, okn = json::as_string(json::member(root, "name"));
+            if okn { name = kboot_ddd::clip(ns, 63); }
+            let force_b, okf = json::as_bool(json::member(root, "force"));
+            let args_s, oka = json::as_string(json::member(root, "args"));
+            if oka {
+                payload = kboot_ddd::clip(args_s, 511);
+            } else if okf && force_b {
+                payload = "full";
+            }
+        }
+        if action == "trigger" || action == "enable" || action == "disable" || action == "args" || action == "down" {
+            let cerr = state_store::enqueue_command(db, action, name[..], payload[..]);
+            if kboot_ddd::is_err(cerr) {
+                send_http(fd, 500, "application/json", "{\"error\":\"failed enqueuing command\"}");
+                return;
+            }
+            send_http(fd, 200, "application/json", "{\"ok\":true}");
+            return;
+        }
+    }
+
+    send_http(fd, 404, "application/json", "{\"error\":\"not found\"}");
+}
+
+fn find_hdr_end(buf: const u8[:]) -> i64 {
+    if buf.len < 4 { return -1; }
+    for i in buf.len - 3 {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn parse_clen(hdr: const u8[:]) -> i64 {
+    var pos: i64 = 0;
+    while pos < hdr.len {
+        var end = pos;
+        while end < hdr.len && hdr[end] != '\n' { end += 1; }
+        let ln = hdr[pos..end];
+        if ln.len > 15 {
+            var low: u8[15] = [0; 15];
+            for j in 15 {
+                let c = ln[j];
+                low[j] = if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+            }
+            if low[..] == "content-length:" {
+                let v, ok = parse_int(trim(ln[15..]));
+                if ok && v >= 0 { return v; }
+            }
+        }
+        pos = end + 1;
+    }
+    return 0;
+}
+
+thread_fn control_api_worker(cfg: ControlServerCfg, listen_fd: i64) {
+    var db, oerr = state_store::open_and_migrate(cfg.db_path[..]);
+    if kboot_ddd::is_err(oerr) {
+        net::close(listen_fd);
+        return;
+    }
+    defer kboot_orm::db_close(db);
+    defer net::close(listen_fd);
+
+    var raw: u8[>..] = [];
+    while !is_cancelled() && (cfg.cancel_slot < 0 || !cancel_slot_get(cfg.cancel_slot)) {
+        let fd = net::accept(listen_fd, 200);
+        if fd <= 0 { continue; }
+        let _ = net::set_timeout(fd, 2000, 3000);
+        raw.clear();
+        var hend: i64 = -1;
+        var clen: i64 = 0;
+        for _ in 32 {
+            let n = net::read(fd, raw, 8192);
+            if n <= 0 { break; }
+            if hend < 0 {
+                hend = find_hdr_end(raw[..]);
+                if hend >= 0 { clen = parse_clen(raw[..hend]); }
+            }
+            if hend >= 0 && raw.len >= hend + 4 + clen { break; }
+        }
+        if hend > 0 {
+            let nl = find(raw[..hend], "\r\n");
+            let rline = if nl >= 0 { raw[..nl] } else { raw[..hend] };
+            let sp1 = find(rline, " ");
+            if sp1 > 0 {
+                let method = rline[..sp1];
+                let rest = rline[sp1 + 1..];
+                let sp2 = find(rest, " ");
+                let target = if sp2 > 0 { rest[..sp2] } else { rest };
+                let body = if hend + 4 + clen <= raw.len { raw[hend + 4..hend + 4 + clen] } else { raw[hend + 4..] };
+                handle_request(db, method, target, body, fd);
+            }
+        }
+        net::close(fd);
+    }
+}
+
+fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControlApi&) -> bool {
+    let eff_h = if host.len > 0 { host } else { "127.0.0.1" };
+    let lfd = net::listen_tcp(eff_h, port);
+    if lfd <= 0 { return false; }
+    let cslot = cancel_slot_alloc();
+    let cfg = ControlServerCfg {
+        host: kboot_ddd::clip(eff_h, 63),
+        port: port,
+        db_path: kboot_ddd::clip(db_path, 255),
+        cancel_slot: cslot,
+    };
+    let tid = thread_spawn(control_api_worker, cfg, lfd);
+    srv.host = kboot_ddd::clip(eff_h, 63);
+    srv.port = port;
+    srv.listen_fd = lfd;
+    srv.cancel_slot = cslot;
+    srv.thread_id = tid;
+    srv.active = true;
+    return true;
+}
+
+fn stop(srv: RunningControlApi&) {
+    if !srv.active { return; }
+    if srv.cancel_slot >= 0 { cancel_slot_set(srv.cancel_slot); }
+    if srv.thread_id > 0 { let _ = thread_wait(srv.thread_id); }
+    if srv.cancel_slot >= 0 { cancel_slot_free(srv.cancel_slot); }
+    srv.active = false;
+    srv.thread_id = -1;
+    srv.cancel_slot = -1;
+    srv.listen_fd = -1;
+}
