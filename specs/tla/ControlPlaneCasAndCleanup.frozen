@@ -1,0 +1,17 @@
+# model-check-design freeze: spec=ControlPlaneCasAndCleanup.tla config=ControlPlaneCasAndCleanup.cfg at 2026-12-13T07:12Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv a6fc28a2a7e862ee0f295d97cb5b67cf1dec60c8a3391e7a6cbdcfcba6aa49f1 ZeroOrphanForwardsOnShutdown
+inv 4d1d4178c9c7041c0994dec5d3ca147633930d6ba138e20ea4f1d0ef0bd307f0 DisabledHasNoLiveForward
+inv 688335751da9876a332d17207a8b842af802ce34bb4bf82866720a2ee133595f CommandsProcessedAtMostOnce
+inv 342f4bd006a00a5d584a85c299704713c1c3cc7cf63d9cc7a39a250fdb876c8a ValidForwardTarget
+const MaxCmds 2
+action Done
+action DrainAndExecDisable
+action DrainAndExecDown
+action DrainAndExecEnable
+action EnqueueCmd
+action EnsurePortForward
+action PodBecomeReady
+action StartLocalProc
+action TeardownOnSignal
+deadlock on

@@ -1,0 +1,16 @@
+# model-check-design freeze: spec=DevReconcileLoop.tla config=DevReconcileLoop.cfg at 2026-12-13T07:12Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 30647c63da0b78f700e4843b02ff9f049a8bab5fe7fcf8f4869222d80bbb62fd NoLostFileChange
+inv 15a5dd4d2e60068bfff7ae064001c4b9ce068f34a47e5a93d06a7e9788a031ac FallbackNeverLiveUpdates
+inv 0ff88fb23dd38507535d51392772b5017fe6df407745b6bca5ebdea6264678c5 MonotonicGeneration
+inv c42cf50d2df3ba8fe1bc6f063344c4292628f51f04357cffc3f6784bbdc57777 DisabledNeverStartsBuild
+const MaxGen 3
+action BeginBuild
+action DisableResource
+action Done
+action EnableResource
+action FileChangeFallback
+action FileChangeSync
+action FinishFullBuild
+action FinishLiveUpdate
+deadlock on

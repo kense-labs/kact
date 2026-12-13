@@ -52,10 +52,21 @@ build/kact ci --timeout 120            # One-shot CI convergence (exit 0 on Read
 build/kact down                        # Stop session, port-forwards & delete K8s manifests
 ```
 
-### Verification Gates
-- `make lock audit test`: KBoot 4-layer DDD dependency audit (`src/domain/` zero I/O) + KCL domain tests + Control API/SQLite integration tests + original 147 GitHub Actions unit tests + CLI regressions.
-- `make e2e-k3s`: 10-stage live E2E against pure-K `../k3s` (Kiri image build, Deploy, pure-K TCP Port-Forward, in-place Live Update without Pod restart, `fall_back_on` rolling update, remote `trigger`/`logs`/`disable`/`enable`/`shell`, `kact ci`, `kact down` 0 remaining pods).
-- `make verify-dev` & `make verify`: Exhaustive TLC formal verification of `DevReconcileLoop.tla`, `ResourceDagAndDisable.tla` (7/7 planted mutants killed), plus original `Stage.tla` & CBMC `crypto.k`.
+### Verification Gates & Quantitative Proof Matrix
+
+- `make lock audit test`: KBoot 4-layer DDD dependency audit (`src/domain/` zero I/O, **0 `.c`/`.h` files**, single `1.7 MiB` binary linking only `libSystem.B.dylib`) + `test_kcl_domain` + `test_dev_engine` + original 147 GitHub Actions unit tests + 9/9 Python CLI regressions + `e2e_harness.py` (`dryrun` 9/9, `host` 6/6).
+- `make e2e-k3s` (`tests/run_k3s_dev_e2e.sh`, log in `tests/e2e_k3s_runs.txt`): **14-stage × 3 consecutive isolated live runs = 42/42 PASS (0% flake)** against real pure-K `../k3s/build/k3s` (TLS 1.3), `kubectl v1.37.0`, and Kiri/container runtime:
+  - Stages 1–7: Pure-K `./k3s` boot -> multi-file `kact.kcl` (`include` + `args` + `ignore` + multi-doc YAML + `serve_cmd` + DAG) -> `allow_k8s_contexts` security rejection -> `kact doctor` -> `kact up` + `kact wait` -> `:10350` Web Dashboard / `/healthz` / `v1alpha1` APIs / `get -o json` / `describe` / `dump` -> Pure-K TCP Port-Forward & live `serve_cmd` traffic.
+  - Stages 8–14: Millisecond in-place Live Update (**210–407 ms**, same Pod, `kact shell` verified) -> ignored glob (`**/*_test.go`) 0 spurious builds -> `fall_back_on` (`Dockerfile`) full rebuild & rolling update -> remote `args` hot-reload, `trigger --force`, `logs`, `disable` (Port-Forward closed) -> `enable` (Port-Forward restored) -> `docker-prune` -> `kact ci` positive (`exit 0`) & negative (`exit 1`) -> `kact down` (**0 remaining pods, 0 orphan `k3s_*` containers, 0 lingering `serve_cmd` procs**).
+- `make verify-dev` (`tests/verify_dev_tla.sh`, report in `specs/tla/dev_tlc_report.txt`) & `make verify`: **4 code-anchored TLA+ specs (15/15 invariants, 15/15 planted mutants killed, 0 escape hatches)** + **CBMC 6.11.0** bounded model check:
+
+| Spec / Proof Target | Scope | Invariants | Exhaustive TLC (Base / +1) | Mutants Killed | Anchors & Frozen |
+| --- | --- | --- | --- | --- | --- |
+| `specs/tla/DevReconcileLoop.tla` | Dirty gen tracking, `fall_back_on`, Live Update vs full rebuild, disable | 4 | 73 / 141 distinct states (0 left, deadlock ON) | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/ResourceDagAndDisable.tla` | Upstream/downstream DAG gating, disabled dep blocking, `kact ci` verdict | 3 | 20 / 20 distinct states (0 left, deadlock ON) | 3/3 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/ControlPlaneCasAndCleanup.tla` | SQLite WAL command queue at-most-once, Port-Forward target validity, 0-orphan shutdown | 4 | 77 / 175 distinct states (0 left, deadlock ON) | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `verification/tla/Stage.tla` | GitHub Actions matrix scheduling & fail-fast cancellation | 4 | 9,712 / 175,155 distinct states | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| CBMC 6.11.0 (`src/crypto.k`) | Constant-time HMAC/signature comparison | 5 covers | All bounds verified | 1/1 (XOR mutant) | `VERIFIED` |
 
 ---
 

@@ -1,0 +1,98 @@
+=== kact Dev Engine Formal Verification Suite (3 TLA+ Specs / 11 Invariants, sync=22f804f6bc14) ===
+
+--- [1/5] Code Anchor Verification (anchors.sh) ---
+[DevReconcileLoop]
+ANCHORS OK
+[ResourceDagAndDisable]
+ANCHORS OK
+[ControlPlaneCasAndCleanup]
+ANCHORS OK
+
+--- [2/5] Base Exhaustive TLC Verification ---
+[DevReconcileLoop — base]
+checks: NoLostFileChange FallbackNeverLiveUpdates MonotonicGeneration DisabledNeverStartsBuild
+deadlock check: on
+states: 156 generated, 73 distinct, 0 left on queue, depth 10
+actions (times enabled): BeginBuild=14 DisableResource=28 Done=21 EnableResource=11 FileChangeFallback=18 FileChangeSync=18 FinishFullBuild=40 FinishLiveUpdate=5
+VERDICT: PASS
+reason: 73 distinct states, every action enabled, checks hold: NoLostFileChange FallbackNeverLiveUpdates MonotonicGeneration DisabledNeverStartsBuild
+[ResourceDagAndDisable — base]
+checks: DepReadinessGating DisabledDepBlocksDownstream CiPassRequiresAllReady
+deadlock check: on
+states: 37 generated, 20 distinct, 0 left on queue, depth 9
+actions (times enabled): ApiFinishBuild=2 ApiPodReady=2 ApiStartBuild=1 DbFinishBuild=2 DbPodReady=1 DbStartBuild=1 DisableDb=7 Done=5 EvaluateCi=15
+VERDICT: PASS
+reason: 20 distinct states, every action enabled, checks hold: DepReadinessGating DisabledDepBlocksDownstream CiPassRequiresAllReady
+[ControlPlaneCasAndCleanup — base]
+checks: ZeroOrphanForwardsOnShutdown DisabledHasNoLiveForward CommandsProcessedAtMostOnce ValidForwardTarget
+deadlock check: on
+states: 277 generated, 77 distinct, 0 left on queue, depth 9
+actions (times enabled): Done=25 DrainAndExecDisable=38 DrainAndExecDown=38 DrainAndExecEnable=2 EnqueueCmd=25 EnsurePortForward=40 PodBecomeReady=32 StartLocalProc=24 TeardownOnSignal=52
+VERDICT: PASS
+reason: 77 distinct states, every action enabled, checks hold: ZeroOrphanForwardsOnShutdown DisabledHasNoLiveForward CommandsProcessedAtMostOnce ValidForwardTarget
+
+--- [3/5] +1 Scaled Exhaustive TLC Verification ---
+[DevReconcileLoop — +1 (MaxGen=4)]
+checks: NoLostFileChange FallbackNeverLiveUpdates MonotonicGeneration DisabledNeverStartsBuild
+deadlock check: on
+states: 335 generated, 141 distinct, 0 left on queue, depth 11
+actions (times enabled): BeginBuild=28 DisableResource=49 Done=26 EnableResource=25 FileChangeFallback=48 FileChangeSync=48 FinishFullBuild=96 FinishLiveUpdate=14
+VERDICT: PASS
+reason: 141 distinct states, every action enabled, checks hold: NoLostFileChange FallbackNeverLiveUpdates MonotonicGeneration DisabledNeverStartsBuild
+[ResourceDagAndDisable — +1 (MaxSteps=10)]
+checks: DepReadinessGating DisabledDepBlocksDownstream CiPassRequiresAllReady
+deadlock check: on
+states: 37 generated, 20 distinct, 0 left on queue, depth 9
+actions (times enabled): ApiFinishBuild=2 ApiPodReady=2 ApiStartBuild=1 DbFinishBuild=2 DbPodReady=1 DbStartBuild=1 DisableDb=7 Done=5 EvaluateCi=15
+VERDICT: PASS
+reason: 20 distinct states, every action enabled, checks hold: DepReadinessGating DisabledDepBlocksDownstream CiPassRequiresAllReady
+[ControlPlaneCasAndCleanup — +1 (MaxCmds=3)]
+checks: ZeroOrphanForwardsOnShutdown DisabledHasNoLiveForward CommandsProcessedAtMostOnce ValidForwardTarget
+deadlock check: on
+states: 693 generated, 175 distinct, 0 left on queue, depth 11
+actions (times enabled): Done=56 DrainAndExecDisable=119 DrainAndExecDown=119 DrainAndExecEnable=11 EnqueueCmd=52 EnsurePortForward=90 PodBecomeReady=72 StartLocalProc=54 TeardownOnSignal=119
+VERDICT: PASS
+reason: 175 distinct states, every action enabled, checks hold: ZeroOrphanForwardsOnShutdown DisabledHasNoLiveForward CommandsProcessedAtMostOnce ValidForwardTarget
+
+--- [4/5] Able-to-Fail Planted Mutant Proofs (11/11 Invariants) ---
+[DevReconcileLoop / NoLostFileChange]
+reason: Invariant NoLostFileChange is violated.
+[DevReconcileLoop / FallbackNeverLiveUpdates]
+reason: Invariant FallbackNeverLiveUpdates is violated.
+[DevReconcileLoop / MonotonicGeneration]
+reason: Invariant MonotonicGeneration is violated.
+[DevReconcileLoop / DisabledNeverStartsBuild]
+reason: Invariant DisabledNeverStartsBuild is violated.
+[ResourceDagAndDisable / DepReadinessGating]
+reason: Invariant DepReadinessGating is violated.
+[ResourceDagAndDisable / DisabledDepBlocksDownstream]
+reason: Invariant DisabledDepBlocksDownstream is violated.
+[ResourceDagAndDisable / CiPassRequiresAllReady]
+reason: Invariant CiPassRequiresAllReady is violated.
+[ControlPlaneCasAndCleanup / ZeroOrphanForwardsOnShutdown]
+reason: Invariant ZeroOrphanForwardsOnShutdown is violated.
+[ControlPlaneCasAndCleanup / DisabledHasNoLiveForward]
+reason: Invariant DisabledHasNoLiveForward is violated.
+[ControlPlaneCasAndCleanup / CommandsProcessedAtMostOnce]
+reason: Invariant CommandsProcessedAtMostOnce is violated.
+[ControlPlaneCasAndCleanup / ValidForwardTarget]
+reason: Invariant ValidForwardTarget is violated.
+
+--- [5/5] Frozen Invariants & Escape-Hatch Audit ---
+ok       invariant NoLostFileChange
+ok       invariant FallbackNeverLiveUpdates
+ok       invariant MonotonicGeneration
+ok       invariant DisabledNeverStartsBuild
+FROZEN OK
+ok       invariant DepReadinessGating
+ok       invariant DisabledDepBlocksDownstream
+ok       invariant CiPassRequiresAllReady
+FROZEN OK
+ok       invariant ZeroOrphanForwardsOnShutdown
+ok       invariant DisabledHasNoLiveForward
+ok       invariant CommandsProcessedAtMostOnce
+ok       invariant ValidForwardTarget
+FROZEN OK
+escape hatches: 0
+
+=== ALL 3 KACT DEV ENGINE TLA+ SPECS (11/11 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===

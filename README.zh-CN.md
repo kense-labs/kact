@@ -54,10 +54,21 @@ build/kact ci --timeout 120            # 单次收敛运行（就绪返回 0，�
 build/kact down                        # 停止会话、端口转发并清理 K8s 资源
 ```
 
-### 验证门禁
-- `make lock audit test`：KBoot 四层 DDD 依赖审计（`src/domain/` 零 I/O）+ KCL 领域测试 + 控制面 API/SQLite 集成测试 + 原有 147 项 GitHub Actions 单元测试与 CLI 回归。
-- `make e2e-k3s`：直连纯 K `../k3s` 的 10 阶段真机端到端测试（Kiri 构建、部署、纯 K TCP 端口转发、同 Pod 毫秒级 Live Update、`fall_back_on` 滚动更新、远程 `trigger`/`logs`/`disable`/`enable`/`shell`、`kact ci`、`kact down` 0 残留 Pod）。
-- `make verify-dev` 与 `make verify`：`DevReconcileLoop.tla`、`ResourceDagAndDisable.tla`（7/7 变异体击杀）+ 原有 `Stage.tla` 与 CBMC 形式化证明。
+### 验证门禁与量化证明矩阵
+
+- `make lock audit test`：KBoot 四层 DDD 依赖审计（`src/domain/` 零 I/O、**0 个 `.c`/`.h` 文件**、`1.7 MiB` 单二进制仅链接 `libSystem.B.dylib`）+ `test_kcl_domain` + `test_dev_engine` + 原有 147 项 GitHub Actions 单元测试 + 9/9 Python CLI 回归 + `e2e_harness.py`（`dryrun` 9/9、`host` 6/6）。
+- `make e2e-k3s`（`tests/run_k3s_dev_e2e.sh`，完整日志见 `tests/e2e_k3s_runs.txt`）：直连真机纯 K `../k3s/build/k3s`（TLS 1.3）+ `kubectl v1.37.0` + Kiri/容器运行时的 **14 阶段 × 连续 3 轮隔离运行 = 42/42 全通过（0 抖动）**：
+  - 阶段 1–7：纯 K `./k3s` 启动 -> 多文件 `kact.kcl`（`include` + `args` + `ignore` + 多文档 YAML + `serve_cmd` + DAG）-> `allow_k8s_contexts` 安全拦截负向测试 -> `kact doctor` -> `kact up` + `kact wait` -> `:10350` Web Dashboard / `/healthz` / `v1alpha1` API / `get -o json` / `describe` / `dump` -> 纯 K TCP Port-Forward 与本地 `serve_cmd` 实流量验证。
+  - 阶段 8–14：同 Pod 毫秒级 Live Update（**210–407 ms**，`kact shell` 验证同步结果）-> 忽略规则（`**/*_test.go`）0 误触发 -> `fall_back_on`（`Dockerfile`）全量重建与滚动更新 -> 远程 `args` 热重载、`trigger --force`、`logs`、`disable`（验证端口转发立即关闭）-> `enable`（验证端口转发自动恢复）-> `docker-prune` -> `kact ci` 正向（`exit 0`）与负向（`exit 1`）-> `kact down`（**0 残留 Pod、0 孤儿 `k3s_*` 容器、0 残留 `serve_cmd` 进程**）。
+- `make verify-dev`（`tests/verify_dev_tla.sh`，报告见 `specs/tla/dev_tlc_report.txt`）与 `make verify`：**4 份源码锚定 TLA+ 规约（15/15 不变量、15/15 植入变异体全部击杀、0 逃生舱口）** + **CBMC 6.11.0** 有界模型检测：
+
+| 规约 / 证明目标 | 验证范围 | 不变量数 | 穷举 TLC（基线 / +1 扩容） | 变异体击杀 | 锚点与冻结摘要 |
+| --- | --- | --- | --- | --- | --- |
+| `specs/tla/DevReconcileLoop.tla` | 脏代数追踪、`fall_back_on`、Live Update vs 全量重建、禁用保护 | 4 | 73 / 141 去重状态（队列清零、死锁检测开启） | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/ResourceDagAndDisable.tla` | 上下游 DAG 就绪门控、禁用上游阻断下游、`kact ci` 终态裁决 | 3 | 20 / 20 去重状态（队列清零、死锁检测开启） | 3/3 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/ControlPlaneCasAndCleanup.tla` | SQLite WAL 命令至多执行一次、端口转发目标合法性、退出零孤儿 | 4 | 77 / 175 去重状态（队列清零、死锁检测开启） | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `verification/tla/Stage.tla` | GitHub Actions 矩阵调度与 fail-fast 取消 | 4 | 9,712 / 175,155 去重状态 | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| CBMC 6.11.0 (`src/crypto.k`) | 常量时间 HMAC/签名比较 | 5 covers | 全边界验证通过 | 1/1 (XOR 变异) | `VERIFIED` |
 
 ---
 

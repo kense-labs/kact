@@ -1,0 +1,54 @@
+=== kact + Pure-K ./k3s Comprehensive Live E2E Suite (14 Stages x 3 Isolated Runs) ===
+kact:    /Volumes/GXF-Q-8T/kense/kact/build/kact
+k3s:     /Volumes/GXF-Q-8T/kense/kact/../k3s/build/k3s
+kubectl: /tmp/kversions.IhYf8s/assets/k8s/1.37.0-darwin-arm64/kubectl
+
+--- Run 1/3 (k3s=:19641, ctrl=:19352, pf=:19081, serve=:19181) ---
+  [OK] Stage  1/14: Pure-K ./k3s TLS 1.3 server booted & kubeconfig generated
+  [OK] Stage  2/14: Multi-file kact.kcl (include + args + ignore + multi-doc YAML + serve_cmd + DAG)
+  [OK] Stage  3/14: Security policy rejected disallowed context in allow_k8s_contexts
+  [OK] Stage  4/14: kact doctor verified kact.kcl (3 resources), Kiri socket, kubectl & ./k3s kubeconfig
+  [OK] Stage  5/14: kact up built via Kiri, applied Deployment+Service+ConfigMap to ./k3s & kact wait Ready
+  [OK] Stage  6/14: :19352 Web Dashboard, /healthz, v1alpha1 APIs, get (-o json), describe, dump (pod=web-fa68a6)
+  [OK] Stage  7/14: Pure-K TCP Port-Forward (:19081) & local serve_cmd (:19181) live traffic verified
+  [OK] Stage  8/14: In-place Live Update synced + exec'd in 407 ms (same pod=web-fa68a6, kact shell verified)
+  [OK] Stage  9/14: Ignored glob (**/*_test.go) produced 0 spurious rebuilds
+  [OK] Stage 10/14: fall_back_on triggered full Kiri rebuild & ./k3s rolling update (3 full)
+  [OK] Stage 11/14: Remote args, trigger --force, logs, disable (PF closed) -> enable (PF restored) verified
+  [OK] Stage 12/14: kact docker-prune executed cleanly via Kiri
+  [OK] Stage 13/14: kact ci positive (exit 0) & negative (exit 1) both verified
+  [OK] Stage 14/14: Zero leaks verified (0 pods, 0 k3s_default_web containers, 0 serve_cmd) in 22648 ms
+
+--- Run 2/3 (k3s=:19642, ctrl=:19354, pf=:19082, serve=:19182) ---
+  [OK] Stage  1/14: Pure-K ./k3s TLS 1.3 server booted & kubeconfig generated
+  [OK] Stage  2/14: Multi-file kact.kcl (include + args + ignore + multi-doc YAML + serve_cmd + DAG)
+  [OK] Stage  3/14: Security policy rejected disallowed context in allow_k8s_contexts
+  [OK] Stage  4/14: kact doctor verified kact.kcl (3 resources), Kiri socket, kubectl & ./k3s kubeconfig
+  [OK] Stage  5/14: kact up built via Kiri, applied Deployment+Service+ConfigMap to ./k3s & kact wait Ready
+  [OK] Stage  6/14: :19354 Web Dashboard, /healthz, v1alpha1 APIs, get (-o json), describe, dump (pod=web-2b05bf)
+  [OK] Stage  7/14: Pure-K TCP Port-Forward (:19082) & local serve_cmd (:19182) live traffic verified
+  [OK] Stage  8/14: In-place Live Update synced + exec'd in 393 ms (same pod=web-2b05bf, kact shell verified)
+  [OK] Stage  9/14: Ignored glob (**/*_test.go) produced 0 spurious rebuilds
+  [OK] Stage 10/14: fall_back_on triggered full Kiri rebuild & ./k3s rolling update (3 full)
+  [OK] Stage 11/14: Remote args, trigger --force, logs, disable (PF closed) -> enable (PF restored) verified
+  [OK] Stage 12/14: kact docker-prune executed cleanly via Kiri
+  [OK] Stage 13/14: kact ci positive (exit 0) & negative (exit 1) both verified
+  [OK] Stage 14/14: Zero leaks verified (0 pods, 0 k3s_default_web containers, 0 serve_cmd) in 37440 ms
+
+--- Run 3/3 (k3s=:19643, ctrl=:19356, pf=:19083, serve=:19183) ---
+  [OK] Stage  1/14: Pure-K ./k3s TLS 1.3 server booted & kubeconfig generated
+  [OK] Stage  2/14: Multi-file kact.kcl (include + args + ignore + multi-doc YAML + serve_cmd + DAG)
+  [OK] Stage  3/14: Security policy rejected disallowed context in allow_k8s_contexts
+  [OK] Stage  4/14: kact doctor verified kact.kcl (3 resources), Kiri socket, kubectl & ./k3s kubeconfig
+  [OK] Stage  5/14: kact up built via Kiri, applied Deployment+Service+ConfigMap to ./k3s & kact wait Ready
+  [OK] Stage  6/14: :19356 Web Dashboard, /healthz, v1alpha1 APIs, get (-o json), describe, dump (pod=web-222723)
+  [OK] Stage  7/14: Pure-K TCP Port-Forward (:19083) & local serve_cmd (:19183) live traffic verified
+  [OK] Stage  8/14: In-place Live Update synced + exec'd in 210 ms (same pod=web-222723, kact shell verified)
+  [OK] Stage  9/14: Ignored glob (**/*_test.go) produced 0 spurious rebuilds
+  [OK] Stage 10/14: fall_back_on triggered full Kiri rebuild & ./k3s rolling update (3 full)
+  [OK] Stage 11/14: Remote args, trigger --force, logs, disable (PF closed) -> enable (PF restored) verified
+  [OK] Stage 12/14: kact docker-prune executed cleanly via Kiri
+  [OK] Stage 13/14: kact ci positive (exit 0) & negative (exit 1) both verified
+  [OK] Stage 14/14: Zero leaks verified (0 pods, 0 k3s_default_web containers, 0 serve_cmd) in 20147 ms
+
+=== ALL 14 STAGES x 3 CONSECUTIVE LIVE ./k3s E2E RUNS PASSED (100% ZERO-FLAKE) ===

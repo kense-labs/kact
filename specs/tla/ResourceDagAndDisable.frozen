@@ -1,0 +1,16 @@
+# model-check-design freeze: spec=ResourceDagAndDisable.tla config=ResourceDagAndDisable.cfg at 2026-12-13T07:12Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 5665dd0d72af195f835243a904d4ee208b85f55f9e9279d70cc9e40af07f8558 DepReadinessGating
+inv de7c4ca87773bce66100f72e424f48b1e315acbf77c75c464dae0694083d8937 DisabledDepBlocksDownstream
+inv be306134cf7508a3d425ce3c339f568bd6fecfa298cee116680125e6742e1c37 CiPassRequiresAllReady
+const MaxSteps 8
+action ApiFinishBuild
+action ApiPodReady
+action ApiStartBuild
+action DbFinishBuild
+action DbPodReady
+action DbStartBuild
+action DisableDb
+action Done
+action EvaluateCi
+deadlock on
