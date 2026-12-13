@@ -109,7 +109,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.3.0-macos-arm64
+  bundle=kact-v0.3.1-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -120,7 +120,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 
 On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a separate running Kiri service.
 
-> **Using K3s?** `kact v0.3.0` is also bundled as an independent companion binary inside [`kense-labs/k3s` `v1.37.4`](https://github.com/kense-labs/k3s/releases/tag/v1.37.4) — run either `kact up` directly or `k3s kact up` transparently.
+> **Using K3s?** `kact v0.3.1` is also bundled as an independent companion binary inside [`kense-labs/k3s` `v1.37.5`](https://github.com/kense-labs/k3s/releases/tag/v1.37.5) — run either `kact up` directly or `k3s kact up` transparently.
 
 ## Build
 

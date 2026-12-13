@@ -22,7 +22,7 @@ import src.application.actions_service;
 import .control_api;
 import .remote_client;
 
-let DEV_VERSION: const u8[:] = "0.3.0 (100% Pure-K KBoot 4-Layer DDD · KCL Dev Engine + GitHub Actions Runner)";
+let DEV_VERSION: const u8[:] = "0.3.1 (100% Pure-K KBoot 4-Layer DDD · KCL Dev Engine + GitHub Actions Runner)";
 
 // Command IDs
 let CMD_ROOT: i64         = 0;
