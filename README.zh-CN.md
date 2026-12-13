@@ -111,18 +111,19 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 ```sh
 (
   set -e
-  bundle=kact-v0.3.2-macos-arm64
+  bundle=kact-v0.4.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
-  install -m 755 "$bundle/kact" "$HOME/.local/bin/kact"
+  install -m 755 "$bundle/kact" "$bundle/k3s" "$HOME/.local/bin/"
   "$HOME/.local/bin/kact" --version
+  "$HOME/.local/bin/k3s" version
 )
 ```
 
 Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$HOME/.local/bin/kact`。容器作业需要另外安装并启动 Kiri。
 
-> **搭配 K3s 使用？** `kact v0.3.2` 已作为独立伴生命令同捆在 [`kense-labs/k3s` `v1.37.6`](https://github.com/kense-labs/k3s/releases/tag/v1.37.6) 发行包中 —— 既可直接执行 `kact up` / `kact down`，也可通过 `k3s kact ...` 透传调用。
+> **底层同捆 K3s 控制面**：每个 `kact v0.4.0` 发行包均默认同捆独立发布的 [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) 二进制 —— 解压安装后即可在 `http://127.0.0.1:10350/` 开箱使用「**开发 / 集群 / CI**」一体化 ActivityBar 工作台（本地源码构建可执行 `make bundle` 自动拉取并校验 `k3s`）。
 
 ## 构建
 

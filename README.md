@@ -109,18 +109,19 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.3.2-macos-arm64
+  bundle=kact-v0.4.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
-  install -m 755 "$bundle/kact" "$HOME/.local/bin/kact"
+  install -m 755 "$bundle/kact" "$bundle/k3s" "$HOME/.local/bin/"
   "$HOME/.local/bin/kact" --version
+  "$HOME/.local/bin/k3s" version
 )
 ```
 
 On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a separate running Kiri service.
 
-> **Using K3s?** `kact v0.3.2` is also bundled as an independent companion binary inside [`kense-labs/k3s` `v1.37.6`](https://github.com/kense-labs/k3s/releases/tag/v1.37.6) — run either `kact up` directly or `k3s kact up` transparently.
+> **Bundled K3s Control Plane:** Every `kact v0.4.0` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | Cluster (K3s) | CI** ActivityBar Workbench on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
 
 ## Build
 

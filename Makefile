@@ -2,8 +2,13 @@ K ?= $(if $(wildcard /Volumes/GXF-Q-8T/kense/kcl/build/k),/Volumes/GXF-Q-8T/kens
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit test test-dev e2e-k3s integration verify verify-dev
+.PHONY: all lock audit bundle-k3s bundle test test-dev e2e-k3s integration verify verify-dev
 all: lock audit build/kact
+
+bundle-k3s:
+	bash scripts/bundle_k3s.sh
+
+bundle: build/kact bundle-k3s
 
 lock:
 	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+lock([[:space:]]|$$)'; then "$(K)" lock; fi
