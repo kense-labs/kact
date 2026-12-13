@@ -1,4 +1,4 @@
-K ?= /Volumes/GXF-Q-8T/kense/kcl/build/k
+K ?= $(if $(wildcard /Volumes/GXF-Q-8T/kense/kcl/build/k),/Volumes/GXF-Q-8T/kense/kcl/build/k,k)
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
@@ -6,10 +6,10 @@ SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/applicat
 all: lock audit build/kact
 
 lock:
-	$(K) lock
+	@if "$(K)" help 2>&1 | grep -q "  lock "; then "$(K)" lock; fi
 
 audit:
-	$(K) audit
+	@if "$(K)" help 2>&1 | grep -q "  audit "; then "$(K)" audit; fi
 
 verify:
 	$(PYTHON) verification/verify.py

@@ -2,22 +2,28 @@
 
 [English](README.md) | 简体中文 · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 C 文件、0 OpenSSL）**编写的一体化单文件命令行工具，同时支持：
-1. **声明式 KCL（`kact.kcl`）Kubernetes 本地开发闭环（全面替代 Tilt）**：原生适配纯 K `./k3s` 与 Kiri 容器运行时，内置文件监听、毫秒级 Live Update 热更新（`sync` + `run` + `fall_back_on`）、纯 K TCP Port-Forward、`:10350` 控制面 API 与内嵌单文件 Web Dashboard，以及全套 `up` / `ci` / `down` / `trigger` / `logs` / `get` / `describe` / `enable` / `disable` / `wait` / `shell` / `args` / `docker-prune` / `doctor` / `dump` 子命令。
+kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL、单二进制 `1.7 MiB`）**编写的一体化命令行工具，同时支持：
+1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（全面替代 Tilt）**：原生适配纯 K `./k3s`、任意 Kubernetes 集群与纯本地多服务开发栈（`local_resource` `serve_cmd` + HTTP `readiness_url` 探针），内置文件监听、毫秒级 Live Update 热更新（`sync` + `run` + `fall_back_on`）、纯 K TCP Port-Forward、`:10350` 控制面 API 与内嵌单文件 Web Dashboard，完整提供 `up` / `ci` / `down` / `trigger` / `logs` / `get` / `describe` / `enable` / `disable` / `wait` / `shell` / `args` / `docker-prune` / `doctor` / `dump` 共 15 个子命令。
 2. **完整的本地 GitHub Actions 运行器**：100% 保留原有本机 Shell 与 Kiri 容器工作流校验与执行能力。
 
-## Kubernetes 本地开发模式（`kact.kcl` + `./k3s` + Kiri Live Update）
+## 本地与 Kubernetes 开发编排模式（`kact.kcl` + `./k3s` / 本地多服务栈 + Kiri Live Update）
 
-在项目根目录创建 `kact.kcl`：
+在项目根目录创建 `kact.kcl`（可同时编排 K8s 微服务与纯本地常驻进程，纯本地项目无需 K8s 或 Docker 即可直接 `kact up` / `kact down`）：
 
 ```kcl
+args {
+    port = "8800"
+    ui_port = "5173"
+}
+
 workspace {
     name = "demo-dev"
     kubeconfig = "./k3s-data/kubeconfig.yaml"
     allow_k8s_contexts = ["k3s-context", "default"]
-    ignore = [".git", ".kact"]
+    ignore = [".git", ".kact", "node_modules"]
 }
 
+# 场景 A：Kubernetes 容器服务（毫秒级 Kiri Live Update + 纯 K TCP 端口转发）
 image "web" {
     ref = "demo/web"
     context = "./app"
@@ -37,21 +43,43 @@ k8s_resource "web" {
     port_forwards = ["8080:8080"]
     labels = ["app"]
 }
+
+# 场景 B：纯本地多服务栈（DAG 依赖门控 + HTTP readiness_url 探针）
+local_resource "api" {
+    cmd = "go build -o ./bin/server ./cmd/server"
+    serve_cmd = "exec ./bin/server --addr :${arg.port}"
+    readiness_url = "http://127.0.0.1:${arg.port}/healthz"
+    deps = ["cmd/server", "internal"]
+    labels = ["backend"]
+}
+
+local_resource "frontend" {
+    dir = "./ui"
+    serve_cmd = "exec ./node_modules/.bin/vite --port ${arg.ui_port}"
+    readiness_url = "http://127.0.0.1:${arg.ui_port}/"
+    resource_deps = ["api"]
+    labels = ["frontend"]
+}
 ```
 
 常用开发与远程控制命令（Web Dashboard 默认运行在 `http://127.0.0.1:10350/`）：
 
 ```sh
 build/kact doctor                      # 检测 kact.kcl、Kiri 套接字、kubectl 与本地 ./k3s
-build/kact up                          # 启动持续开发闭环（文件监听 + Kiri 热更新 + TCP 端口转发 + Web UI）
-build/kact wait                        # 等待全部（或指定）资源就绪
+build/kact up                          # 启动持续开发闭环（文件监听 + Kiri 热更新 + TCP 端口转发 + serve_cmd + Web UI）
+build/kact up --arg port=8802          # 通过命令行覆盖 args 默认值
+build/kact wait                        # 等待全部（或指定）资源通过就绪探针 / 达到 Ready
 build/kact get                         # 查看资源状态表（支持 -o json）
+build/kact describe web                # 查看单个资源完整 JSON 状态
 build/kact logs web -F                 # 实时跟踪资源日志
 build/kact trigger web --force         # 手动触发更新或强制全量重建
+build/kact args port=8804              # 运行时热重载 kact.kcl 参数
 build/kact disable web && build/kact enable web
 build/kact shell web -c "ls -la /app"  # 直接在运行中的 Kiri 容器内执行命令
+build/kact docker-prune                # 通过 Kiri 清理悬空镜像
+build/kact dump                        # 导出完整会话、资源与日志 JSON 快照
 build/kact ci --timeout 120            # 单次收敛运行（就绪返回 0，错误返回 1，超时返回 124）
-build/kact down                        # 停止会话、端口转发并清理 K8s 资源
+build/kact down                        # 优雅停止会话、本地 serve_cmd 进程、端口转发并清理 K8s 资源
 ```
 
 ### 验证门禁与量化证明矩阵
@@ -83,7 +111,7 @@ build/kact down                        # 停止会话、端口转发并清理 K8
 ```sh
 (
   set -e
-  bundle=kact-v0.2.85-macos-arm64
+  bundle=kact-v0.3.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -103,7 +131,7 @@ make
 build/kact --help
 ```
 
-开发环境为 macOS arm64，使用 K 0.2.2 本地开发版。如果只运行本机 Shell 作业，可以跳过 Kiri 的安装。
+开发环境为 macOS arm64，使用 K v0.4.1（支持 `>= 0.4.0`）。依赖包（`kboot_ddd`、`kboot_orm`、`cordis_cli`）已内置于 `vendor/`，仓库可完全独立构建。如果只运行本机 Shell 作业或纯本地 `local_resource` 开发栈，无需安装 Kiri 或 Docker。
 
 ## 快速上手
 

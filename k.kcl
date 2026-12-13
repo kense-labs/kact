@@ -5,12 +5,8 @@ package {
 }
 
 dependencies {
-    kboot = { path = "../kboot/packages/kboot" }
-    kboot_ddd = { path = "../kboot/packages/kboot-ddd" }
-    kboot_config = { path = "../kboot/packages/kboot-config" }
-    kboot_http = { path = "../kboot/packages/kboot-http" }
-    kboot_orm = { path = "../kboot/packages/kboot-orm" }
-    kboot_realtime = { path = "../kboot/packages/kboot-realtime" }
+    kboot_ddd = { path = "vendor/kboot-ddd" }
+    kboot_orm = { path = "vendor/kboot-orm" }
     cordis_cli = { path = "vendor/cordis" }
 }
 

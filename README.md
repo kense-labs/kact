@@ -2,20 +2,26 @@
 
 English | [简体中文](README.zh-CN.md) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-Run Kubernetes local dev loops (**`kact.kcl`**, replacing Tilt with declarative KCL + Kiri Live Update + `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary built on **KBoot 4-Layer DDD**.
+Run Kubernetes & local multi-service dev loops (**`kact.kcl`**, declarative KCL replacing Tilt with Kiri Live Update, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes & `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary (**1.7 MiB**, 0 `.c`/`.h` files, 0 OpenSSL) built on **KBoot 4-Layer DDD**.
 
-## Kubernetes Dev Loop (`kact.kcl` + `./k3s` + Kiri Live Update)
+## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Kiri Live Update)
 
-Define your dev workspace declaratively in `kact.kcl` (zero Starlark, zero C files, zero OpenSSL):
+Define your Kubernetes microservices and/or local multi-process dev stack declaratively in `kact.kcl` (zero Starlark, zero C shims, zero external daemon required for local resources):
 
 ```kcl
+args {
+    port = "8800"
+    ui_port = "5173"
+}
+
 workspace {
     name = "demo-dev"
     kubeconfig = "./k3s-data/kubeconfig.yaml"
     allow_k8s_contexts = ["k3s-context", "default"]
-    ignore = [".git", ".kact"]
+    ignore = [".git", ".kact", "node_modules"]
 }
 
+# Option A: Kubernetes workload with millisecond Kiri Live Update & TCP Port-Forward
 image "web" {
     ref = "demo/web"
     context = "./app"
@@ -35,21 +41,43 @@ k8s_resource "web" {
     port_forwards = ["8080:8080"]
     labels = ["app"]
 }
+
+# Option B: Pure local multi-service stack (DAG-ordered with HTTP readiness_url probes)
+local_resource "api" {
+    cmd = "go build -o ./bin/server ./cmd/server"
+    serve_cmd = "exec ./bin/server --addr :${arg.port}"
+    readiness_url = "http://127.0.0.1:${arg.port}/healthz"
+    deps = ["cmd/server", "internal"]
+    labels = ["backend"]
+}
+
+local_resource "frontend" {
+    dir = "./ui"
+    serve_cmd = "exec ./node_modules/.bin/vite --port ${arg.ui_port}"
+    readiness_url = "http://127.0.0.1:${arg.ui_port}/"
+    resource_deps = ["api"]
+    labels = ["frontend"]
+}
 ```
 
-Run and control the live cluster (first-class support for pure-K `./k3s` and any `kubectl`-accessible cluster):
+Run and control the live workspace (first-class support for pure-K `./k3s`, any `kubectl`-accessible cluster, or pure local stacks without K8s):
 
 ```sh
 build/kact doctor                      # Verify kact.kcl, Kiri socket, kubectl & ./k3s kubeconfig
-build/kact up                          # Watch files, Kiri build/Live Update, deploy, TCP port-forward & :10350 Web UI
-build/kact wait                        # Block until all resources reach Ready
-build/kact get                         # List UIResources (or `-o json`)
+build/kact up                          # Watch files, Kiri build/Live Update, deploy, TCP port-forward, serve_cmd & :10350 Web UI
+build/kact up --arg port=8802          # Override `args { ... }` defaults from CLI
+build/kact wait                        # Block until all (or one named) resources pass readiness probes / reach Ready
+build/kact get                         # List UIResources (table or `-o json`)
+build/kact describe web                # Inspect full resource JSON status
 build/kact logs web -F                 # Stream logs from Control API
 build/kact trigger web --force         # Manual trigger / full rebuild
+build/kact args port=8804              # Hot-reload kact.kcl with updated arg overrides
 build/kact disable web && build/kact enable web
 build/kact shell web -c "ls -la /app"  # Exec directly inside running Kiri container
+build/kact docker-prune                # Prune dangling images via Kiri
+build/kact dump                        # Dump full JSON snapshot of session, resources & logs
 build/kact ci --timeout 120            # One-shot CI convergence (exit 0 on Ready, 1 on error, 124 on timeout)
-build/kact down                        # Stop session, port-forwards & delete K8s manifests
+build/kact down                        # Gracefully stop session, serve_cmd procs, port-forwards & delete K8s manifests
 ```
 
 ### Verification Gates & Quantitative Proof Matrix
@@ -81,7 +109,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.2.85-macos-arm64
+  bundle=kact-v0.3.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -94,7 +122,7 @@ On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HO
 
 ## Build
 
-Use a K compiler with the matching standard library, a C toolchain and Make. Development was tested on macOS arm64 with a local K 0.2.2 development build. Container jobs use [Kiri](https://github.com/kense-labs/kiri). kact connects directly to the running Kiri service. Docker Desktop, dockerd and the Docker CLI are unnecessary. Local shell jobs can run without Kiri.
+Use a K compiler (`>= 0.4.0`, tested with K v0.4.1), a C toolchain and Make. All K packages (`kboot_ddd`, `kboot_orm`, `cordis_cli`) are vendored in `vendor/`, so the repository builds completely standalone. Container jobs use [Kiri](https://github.com/kense-labs/kiri). Local shell jobs and `local_resource` dev stacks run without Kiri or Docker.
 
 ```sh
 make
