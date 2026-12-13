@@ -310,7 +310,7 @@ fn parse_entries(archive: const u8[:], pool: val::Pool&, entries: TarEntry[>..]&
         if pax_size >= 0 && typeflag != TYPE_PAX && typeflag != TYPE_GPAX {
             size = pax_size;
         }
-        if size < 0 || pos + size > archive.len { return false; }
+        if size < 0 || size > archive.len - pos { return false; }
         let data_off = pos;
         let blocks = (size + 511) / 512;
         pos += blocks * 512;
@@ -395,10 +395,19 @@ fn extract_to_dir(archive: const u8[:], dest_dir: const u8[:]) -> bool {
         if e.typeflag == TYPE_DIR {
             let _ = val::mkdir_all(dst);
         } else if e.typeflag == TYPE_SYM {
+            let ltarget = val::sget(pool, e.linkname);
+            if ltarget.len == 0 || ltarget[0] == '/' || ltarget[0] == '\\' { return false; }
+            let entry_dir = val::path_dir(cleaned);
+            let resolved_rel = if entry_dir == "." || entry_dir.len == 0 {
+                val::path_clean(ltarget)
+            } else {
+                val::path_clean(val::path_join(entry_dir, ltarget))
+            };
+            if resolved_rel[..] == ".." || starts_with(resolved_rel[..], "../") { return false; }
             let parent = val::path_dir(dst);
             let _ = val::mkdir_all(parent);
             let _ = delete_file(dst);
-            let _ = symlink(val::sget(pool, e.linkname), dst);
+            let _ = symlink(ltarget, dst);
         } else if e.typeflag == TYPE_REG {
             let parent = val::path_dir(dst);
             let _ = val::mkdir_all(parent);

@@ -127,18 +127,24 @@ fn run_up_or_ci(app: const cordis_cli::App&, inv: const cordis_cli::Invocation&,
     var kubeconfig: u8[>..] = [];
     let _ = kcl_loader::resolve_kubeconfig(ws, base_dir, kubeconfig);
 
-    // Enforce allow_k8s_contexts security policy if any K8s resource exists
-    var has_k8s_res = false;
+    // Enforce allow_k8s_contexts fail-closed security policy if any K8s resource or manifest source exists
+    var has_k8s_res = ws.k8s_sources.len > 0;
     for i in ws.resources.len {
         if ws.resources[i].kind == workspace_ctx::RES_K8S { has_k8s_res = true; break; }
     }
-    if has_k8s_res && has_kubectl && ws.allow_k8s_contexts.len > 0 {
+    if has_k8s_res && ws.allow_k8s_contexts.len > 0 {
+        if !has_kubectl {
+            write_stderr("kact: kubectl required to verify workspace.allow_k8s_contexts\n");
+            return 1;
+        }
         var cur_ctx: u8[>..] = [];
-        if k8s_adapter::get_current_context(kubectl_bin[..], kubeconfig[..], cur_ctx) {
-            if !workspace_ctx::is_context_allowed(ws, cur_ctx[..]) {
-                write_stderr(str("kact: kube context '", cur_ctx[..], "' is not in workspace.allow_k8s_contexts\n"));
-                return 1;
-            }
+        if !k8s_adapter::get_current_context(kubectl_bin[..], kubeconfig[..], cur_ctx) {
+            write_stderr("kact: cannot determine current kube context while workspace.allow_k8s_contexts is set\n");
+            return 1;
+        }
+        if !workspace_ctx::is_context_allowed(ws, cur_ctx[..]) {
+            write_stderr(str("kact: kube context '", cur_ctx[..], "' is not in workspace.allow_k8s_contexts\n"));
+            return 1;
         }
     }
 

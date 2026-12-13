@@ -3,14 +3,19 @@
 
 import std;
 import os;
+import net;
 import kboot_ddd;
 import kboot_orm;
 import kact from "..";
+import kact.src.tar;
+import kact.src.domain.kcl_ctx;
 import kact.src.domain.workspace_ctx;
 import kact.src.domain.session_ctx;
 import kact.src.infrastructure.kcl_loader;
 import kact.src.infrastructure.state_store;
 import kact.src.infrastructure.file_watcher;
+import kact.src.infrastructure.k8s_adapter;
+import kact.src.infrastructure.kiri_builder;
 import kact.src.interfaces.control_api;
 import kact.src.interfaces.remote_client;
 
@@ -28,13 +33,14 @@ fn main() {
     let _ = make_dir(str(tmp_root[..], "/sub")[..]);
     let _ = make_dir(str(tmp_root[..], "/src")[..]);
 
-    // 1. Write kact.kcl + included sub/extra.kcl
+    // 1. Write kact.kcl + included sub/extra.kcl (verifies cross-file resource_deps AND root arg inheritance!)
     let main_kcl = str(tmp_root[..], "/kact.kcl");
     let sub_kcl = str(tmp_root[..], "/sub/extra.kcl");
-    assert_true(write_file(sub_kcl[..], "local_resource \"lint\" { cmd = \"echo lint\", deps = [\"./src\"] }\n"), "write sub kcl");
+    assert_true(write_file(sub_kcl[..], "local_resource \"lint\" { cmd = \"echo ${arg.msg}\", deps = [\"./src\"] }\n"), "write sub kcl");
     var msrc: u8[>..] = [];
+    msrc.append("args { msg = \"from-root-arg\" }\n");
     msrc.append("workspace { name = \"it-ws\", include = [\"sub/extra.kcl\"], ignore = [\".git\"] }\n");
-    msrc.append("k8s_resource \"api\" { workload = \"api\", port_forwards = [\"8080:8080\"] }\n");
+    msrc.append("k8s_resource \"api\" { workload = \"api\", resource_deps = [\"lint\"], port_forwards = [\"8080:8080\"] }\n");
     assert_true(write_file(main_kcl[..], msrc[..]), "write main kcl");
     assert_true(write_file(str(tmp_root[..], "/src/a.txt")[..], "v1"), "write a.txt");
 
@@ -45,6 +51,7 @@ fn main() {
     assert_true(!kboot_ddd::is_err(lerr), str("load_workspace failed: ", lerr.message[..])[..]);
     assert_true(loaded.len == 2, "expected 2 loaded kcl files (main + include)");
     assert_true(ws.resources.len == 2, "expected 2 resources (api + included lint)");
+    assert_true(ws.resources[1].cmd[..] == "echo from-root-arg", "included file inherits root arg default");
 
     // 2. FileWatcher diff test
     var s1: file_watcher::FileStamp[>..] = [];
@@ -91,6 +98,62 @@ fn main() {
     var cmds: state_store::ControlCommand[>..] = [];
     state_store::drain_commands(db, cmds);
     assert_true(cmds.len == 1 && cmds[0].kind[..] == "trigger" && cmds[0].target[..] == "api" && cmds[0].payload[..] == "full", "drained trigger full cmd");
+
+    // 4. Security & Robustness Regression Tests
+    // 4a. Live CSRF / Origin / Content-Type / DNS-rebinding rejections on :19355 Control API
+    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: https://evil.example\r\nContent-Type: application/json", "127.0.0.1", 19355), "cross-origin POST rejected");
+    assert_true(!control_api::is_control_post_authorized("Host: evil.example:19355\r\nContent-Type: application/json", "127.0.0.1", 19355), "DNS-rebinding Host rejected");
+    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nContent-Type: text/plain", "127.0.0.1", 19355), "text/plain CSRF POST rejected");
+    assert_true(control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: http://127.0.0.1:19355\r\nContent-Type: application/json; charset=utf-8", "127.0.0.1", 19355), "same-origin JSON POST allowed");
+    // Verify over live TCP socket that a no-cors text/plain POST returns 403 and does NOT enqueue a command
+    let cfd = net::connect_tcp("127.0.0.1", 19355, 2000);
+    assert_true(cfd > 0, "connect for csrf live test");
+    let csrf_req = "POST /api/control/down HTTP/1.1\r\nHost: 127.0.0.1:19355\r\nOrigin: https://attacker.test\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    assert_true(net::write_all(cfd, csrf_req), "send csrf req");
+    var csrf_resp: u8[>..] = [];
+    let _ = net::read(cfd, csrf_resp, 4096);
+    net::close(cfd);
+    assert_true(find(csrf_resp[..], "403 Forbidden") >= 0, "live control API rejected CSRF with 403");
+    state_store::drain_commands(db, cmds);
+    assert_true(cmds.len == 0, "CSRF attempt did not enqueue down command");
+
+    // 4b. CRLF injection rejected by remote_client::http_call
+    assert_true(remote_client::http_call("127.0.0.1", 19355, "GET", "/healthz\r\nX-Evil: 1", "", body) < 0, "CRLF in path rejected");
+
+    // 4c. Fixed-capacity array guard returns DomainError (no trap/crash)
+    var ovf_doc = kcl_ctx::KclDoc { .. };
+    let ovf_src = "k8s_resource \"many\" { port_forwards = [\"8001:80\",\"8002:80\",\"8003:80\",\"8004:80\",\"8005:80\",\"8006:80\",\"8007:80\",\"8008:80\",\"8009:80\"] }\n";
+    assert_true(!kboot_ddd::is_err(kcl_ctx::parse(ovf_src, ovf_doc)), "parse ovf_doc");
+    var ovf_ws = workspace_ctx::DevWorkspace { .. };
+    assert_true(kboot_ddd::is_err(workspace_ctx::compile_kcl_doc(ovf_doc, ak[..], av[..], ak[..], av[..], ovf_ws)), "9 port_forwards returns validation error");
+
+    // 4d. Workspace path traversal rejected in include / yaml / live_update.sync
+    assert_true(!kcl_loader::is_safe_workspace_rel("../secret.kcl"), "reject ../ path");
+    assert_true(!kcl_loader::is_safe_workspace_rel("/etc/passwd"), "reject absolute path");
+    assert_true(kcl_loader::is_safe_workspace_rel("./sub/extra.kcl"), "allow safe relative path");
+
+    // 4e. Tar Zip-Slip symlink escape rejected
+    var bad_tar: u8[>..] = [];
+    tar::append_entry_bytes(bad_tar, "escape-link", "../../../etc/passwd", 493, 0, tar::TYPE_SYM, "");
+    tar::finish(bad_tar);
+    let tar_dir = str(tmp_root[..], "/tar_out");
+    assert_true(!tar::extract_to_dir(bad_tar[..], tar_dir[..]), "tar Zip-Slip symlink rejected");
+    let _ = delete_dir(tar_dir[..]);
+
+    // 4f. K8s YAML container name & inline comment stripping + image :tag stripping
+    let sample_dep = "apiVersion: apps/v1\nkind: Deployment # main\nmetadata:\n  name: web-dep\n  namespace: prod\nspec:\n  template:\n    spec:\n      containers:\n        - name: app-ctr\n          image: \"localhost:5000/myapp:v1\" # pin\n";
+    var dk: u8[>..] = []; var dn: u8[>..] = []; var dns: u8[>..] = []; var dcn: u8[>..] = []; var dimg: u8[>..] = [];
+    k8s_adapter::inspect_yaml_doc_meta(sample_dep, dk, dn, dns, dcn, dimg);
+    assert_true(dk[..] == "Deployment" && dn[..] == "web-dep" && dns[..] == "prod" && dcn[..] == "app-ctr" && dimg[..] == "localhost:5000/myapp:v1", "inspect_yaml_doc_meta extracts container name and strips comments/quotes");
+    var timg = workspace_ctx::ImageSpec { name: "app", ref: "localhost:5000/myapp:latest", .. };
+    var out_tag: u8[>..] = [];
+    kiri_builder::compute_image_tag(timg, "payload", "", out_tag);
+    assert_true(starts_with(out_tag[..], "localhost:5000/myapp:kact-") && find(out_tag[..], ":latest:") < 0, "compute_image_tag strips existing :tag");
+
+    // 4g. replace_workspace updates DevWorkspace root fields cleanly (kact args reload path)
+    var ws2 = workspace_ctx::DevWorkspace { name: "reloaded-ws", .. };
+    workspace_ctx::replace_workspace(ws, ws2);
+    assert_true(ws.name[..] == "reloaded-ws" && ws.resources.len == 0, "replace_workspace updates root struct");
 
     control_api::stop(api_srv);
     kboot_orm::db_close(db);

@@ -6,8 +6,17 @@ namespace kcl_loader;
 import std;
 import os;
 import kboot_ddd;
+import src.val;
 import src.domain.kcl_ctx;
 import src.domain.workspace_ctx;
+
+fn is_safe_workspace_rel(rel: const u8[:]) -> bool {
+    if rel.len == 0 { return false; }
+    if rel[0] == '/' || rel[0] == '\\' { return false; }
+    let cleaned = val::path_clean(rel);
+    if cleaned[..] == ".." || starts_with(cleaned[..], "../") { return false; }
+    return true;
+}
 
 fn path_dirname(p: const u8[:]) -> const u8[:] {
     let sl = rfind(p, "/");
@@ -97,7 +106,8 @@ fn load_workspace(kcl_path: const u8[:], cli_arg_keys: const u8[..63][:], cli_ar
     collect_process_env(ek, ev);
 
     var queue: u8[..255][>..] = [];
-    queue.push(kboot_ddd::clip(kcl_path, 255));
+    let root_norm = val::path_clean(kcl_path);
+    queue.push(kboot_ddd::clip(root_norm[..], 255));
     var qi: i64 = 0;
 
     while qi < queue.len {
@@ -126,17 +136,38 @@ fn load_workspace(kcl_path: const u8[:], cli_arg_keys: const u8[..63][:], cli_ar
         }
 
         let prev_inc = ws_out.includes.len;
-        let cerr = workspace_ctx::compile_kcl_doc(doc, ek[..], ev[..], cli_arg_keys, cli_arg_vals, ws_out);
+        let cerr = workspace_ctx::compile_kcl_doc_ex(doc, ek[..], ev[..], cli_arg_keys, cli_arg_vals, ws_out, false);
         if kboot_ddd::is_err(cerr) {
             return cerr;
         }
         let cur_dir = path_dirname(cur_path);
         var inc_i = prev_inc;
         while inc_i < ws_out.includes.len {
-            let child_p = path_join_rel(cur_dir, ws_out.includes[inc_i][..]);
+            let inc_rel = ws_out.includes[inc_i][..];
+            if !is_safe_workspace_rel(inc_rel) {
+                return kboot_ddd::err_validation("include", str("include path escapes workspace: ", inc_rel)[..]);
+            }
+            let child_p = val::path_clean(path_join_rel(cur_dir, inc_rel)[..]);
             queue.push(kboot_ddd::clip(child_p[..], 255));
             inc_i += 1;
         }
     }
-    return kboot_ddd::ok_err();
+    // Validate workspace-contained paths for k8s_source.yaml and live_update.sync.src
+    for ki in ws_out.k8s_sources.len {
+        for yi in ws_out.k8s_sources[ki].yaml_paths.len {
+            let yp = ws_out.k8s_sources[ki].yaml_paths[yi][..];
+            if !is_safe_workspace_rel(yp) {
+                return kboot_ddd::err_validation("k8s_source.yaml", str("yaml path escapes workspace: ", yp)[..]);
+            }
+        }
+    }
+    for ii in ws_out.images.len {
+        for si in ws_out.images[ii].live_update.syncs.len {
+            let sp = ws_out.images[ii].live_update.syncs[si].src[..];
+            if !is_safe_workspace_rel(sp) {
+                return kboot_ddd::err_validation("live_update.sync", str("sync src escapes workspace: ", sp)[..]);
+            }
+        }
+    }
+    return workspace_ctx::bind_and_validate(ws_out);
 }

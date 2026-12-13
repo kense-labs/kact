@@ -31,9 +31,9 @@ fn render_html(out: u8[>..]&) {
     out.append("<div class=\"toolbar\"><span id=\"log-title\">All Logs</span><div><button onclick=\"sel='';render();refresh(true)\">All</button> <button onclick=\"clearLogs()\">Clear</button></div></div>");
     out.append("<div id=\"logs\"></div></section></main><script>");
     out.append("let sel='',lastSeq=0,state={session:{},resources:[]},logLines=[];");
-    out.append("async function ctrl(action,name,extra){await fetch('/api/control/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({name},extra||{}))});setTimeout(()=>refresh(false),120);}");
+    out.append("async function ctrl(action,name,extra){await fetch('/api/control/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Kact-Control':'1'},body:JSON.stringify(Object.assign({name},extra||{}))});setTimeout(()=>refresh(false),120);}");
     out.append("function clearLogs(){logLines=[];document.getElementById('logs').innerHTML='';}");
-    out.append("function esc(s){return String(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}");
+    out.append("function esc(s){return String(s||'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}");
     out.append("function render(){const f=(document.getElementById('filter').value||'').toLowerCase();const box=document.getElementById('resources');");
     out.append("const s=state.session||{};document.getElementById('ws').textContent=(s.workspace||'kact')+' ('+(s.mode||'up')+')';");
     out.append("const rs=state.resources||[];const okc=rs.filter(r=>!r.disabled&&r.updateStatus==='ok'&&(r.runtimeStatus==='ok'||r.runtimeStatus==='not_applicable')).length;");

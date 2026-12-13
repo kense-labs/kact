@@ -598,6 +598,7 @@ fn read_request(sock: i64, p: val::Pool&, req: Request&, body_out: u8[>..]&) -> 
     let te = header_get(hdr_s, "Transfer-Encoding");
     let cl_s = header_get(hdr_s, "Content-Length");
 
+    let max_body: i64 = 67108864; // 64 MiB cap
     if val::find_fold(te, "chunked") >= 0 {
         loop {
             var tmp: u8[>..] = [];
@@ -607,6 +608,7 @@ fn read_request(sock: i64, p: val::Pool&, req: Request&, body_out: u8[>..]&) -> 
                     return true;
                 }
             }
+            if raw.len - body_start > max_body { return false; }
             let n = net::read(sock, raw, 65536);
             if n <= 0 { break; }
         }
@@ -616,7 +618,8 @@ fn read_request(sock: i64, p: val::Pool&, req: Request&, body_out: u8[>..]&) -> 
 
     if cl_s.len > 0 {
         let cl, ok = parse_int(cl_s, 10);
-        if ok && cl > 0 {
+        if !ok || cl < 0 || cl > max_body { return false; }
+        if cl > 0 {
             let target = body_start + cl;
             while raw.len < target {
                 let want = target - raw.len;

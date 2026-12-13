@@ -168,6 +168,16 @@ fn list_resources(db: const kboot_orm::Db&, out: session_ctx::ResourceState[>..]
     kboot_orm::sqlite_finalize(stmt);
 }
 
+fn delete_resource(db: const kboot_orm::Db&, name: const u8[:]) {
+    let stmt, err = kboot_orm::db_prepare(db, "DELETE FROM dev_resources WHERE name = ?");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+var g_log_insert_count: i64 = 0;
+
 fn append_log(db: const kboot_orm::Db&, resource: const u8[:], level: const u8[:], line: const u8[:]) {
     let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO dev_logs(resource_name, ts_ms, level, line) VALUES(?, ?, ?, ?)");
     if kboot_ddd::is_err(err) { return; }
@@ -177,8 +187,11 @@ fn append_log(db: const kboot_orm::Db&, resource: const u8[:], level: const u8[:
     let _ = kboot_orm::sqlite_bind_text(stmt, 4, kboot_ddd::clip(line, 511)[..]);
     let _ = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    // Keep ring buffer bounded to last 2000 rows
-    let _ = kboot_orm::db_exec(db, "DELETE FROM dev_logs WHERE seq < (SELECT MAX(seq) - 2000 FROM dev_logs)");
+    // Keep ring buffer bounded to last 2000 rows (amortized every 100 inserts)
+    g_log_insert_count += 1;
+    if (g_log_insert_count % 100) == 0 {
+        let _ = kboot_orm::db_exec(db, "DELETE FROM dev_logs WHERE seq < (SELECT MAX(seq) - 2000 FROM dev_logs)");
+    }
 }
 
 fn query_logs(db: const kboot_orm::Db&, resource_filter: const u8[:], after_seq: i64, limit: i32, out: LogEntry[>..]&) {
@@ -227,8 +240,13 @@ fn enqueue_command(db: const kboot_orm::Db&, kind: const u8[:], target: const u8
 
 fn drain_commands(db: const kboot_orm::Db&, out: ControlCommand[>..]&) {
     out.clear();
+    let berr = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(berr) { return; }
     let stmt, err = kboot_orm::db_prepare(db, "SELECT id, kind, target, payload FROM dev_commands WHERE processed = 0 ORDER BY id ASC LIMIT 32");
-    if kboot_ddd::is_err(err) { return; }
+    if kboot_ddd::is_err(err) {
+        let _ = kboot_orm::db_rollback(db);
+        return;
+    }
     var b: u8[>..] = [];
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
         var cmd = ControlCommand { .. };
@@ -239,12 +257,23 @@ fn drain_commands(db: const kboot_orm::Db&, out: ControlCommand[>..]&) {
         out.push(cmd);
     }
     kboot_orm::sqlite_finalize(stmt);
+    var failed = false;
     for i in out.len {
         let up, uerr = kboot_orm::db_prepare(db, "UPDATE dev_commands SET processed = 1 WHERE id = ?");
-        if !kboot_ddd::is_err(uerr) {
-            let _ = kboot_orm::sqlite_bind_int(up, 1, out[i].id);
-            let _ = kboot_orm::sqlite_step(up);
-            kboot_orm::sqlite_finalize(up);
-        }
+        if kboot_ddd::is_err(uerr) { failed = true; break; }
+        let _ = kboot_orm::sqlite_bind_int(up, 1, out[i].id);
+        let urc = kboot_orm::sqlite_step(up);
+        kboot_orm::sqlite_finalize(up);
+        if urc != kboot_orm::SQLITE_DONE { failed = true; break; }
+    }
+    if failed {
+        let _ = kboot_orm::db_rollback(db);
+        out.clear();
+        return;
+    }
+    let cerr = kboot_orm::db_commit(db);
+    if kboot_ddd::is_err(cerr) {
+        let _ = kboot_orm::db_rollback(db);
+        out.clear();
     }
 }

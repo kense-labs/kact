@@ -35,17 +35,28 @@ fn detect_dev_endpoint(override_uri: const u8[:], ep_out: kiri::Endpoint&) -> bo
     return false;
 }
 
+// Strip optional :tag suffix (only after the last '/') so registry:port/repo:tag -> registry:port/repo
+fn strip_image_tag(ref_s: const u8[:]) -> const u8[:] {
+    let last_slash = rfind(ref_s, "/");
+    let last_colon = rfind(ref_s, ":");
+    if last_colon > last_slash {
+        return ref_s[..last_colon];
+    }
+    return ref_s;
+}
+
 // Compute short 12-hex content hash tag for deterministic K8s image rollout
 fn compute_image_tag(img: const workspace_ctx::ImageSpec&, tar_bytes: const u8[:], registry: const u8[:], tag_out: u8[>..]&) {
     tag_out.clear();
     let full_hex = crypto::sha256_hex(tar_bytes);
     let hex = if full_hex.len >= 12 { full_hex[..12] } else { full_hex[..] };
-    if registry.len > 0 && find(img.ref[..], "/") < 0 {
-        format(tag_out, registry, "/", img.ref[..], ":kact-", hex[..]);
-    } else if registry.len > 0 && !starts_with(img.ref[..], registry) && find(img.ref[..], ".") < 0 {
-        format(tag_out, registry, "/", img.ref[..], ":kact-", hex[..]);
+    let base_ref = strip_image_tag(img.ref[..]);
+    if registry.len > 0 && find(base_ref, "/") < 0 {
+        format(tag_out, registry, "/", base_ref, ":kact-", hex[..]);
+    } else if registry.len > 0 && !starts_with(base_ref, registry) && find(base_ref, ".") < 0 {
+        format(tag_out, registry, "/", base_ref, ":kact-", hex[..]);
     } else {
-        format(tag_out, img.ref[..], ":kact-", hex[..]);
+        format(tag_out, base_ref, ":kact-", hex[..]);
     }
 }
 
@@ -86,7 +97,7 @@ fn build_image(ep: const kiri::Endpoint&, ws: const workspace_ctx::DevWorkspace&
     if img.dockerfile.len > 0 {
         let df_norm = scheduler_ctx::norm_path(img.dockerfile[..]);
         let ctx_norm = scheduler_ctx::norm_path(img.context[..]);
-        if ctx_norm.len > 0 && ctx_norm != "." && starts_with(df_norm, ctx_norm) && df_norm.len > ctx_norm.len + 1 {
+        if ctx_norm.len > 0 && ctx_norm != "." && starts_with(df_norm, ctx_norm) && df_norm.len > ctx_norm.len + 1 && df_norm[ctx_norm.len] == '/' {
             rel_df.append(df_norm[ctx_norm.len + 1..]);
         } else {
             rel_df.append(df_norm);
@@ -125,6 +136,8 @@ fn find_k3s_container(ep: const kiri::Endpoint&, ns: const u8[:], pod_name: cons
         let nn = val::arr_len(p, names);
         for j in nn {
             let nm = val::sget(p, p.vals[val::arr_get(p, names, j)].sval);
+            // Skip Kubernetes pause/sandbox containers
+            if starts_with(nm, "/k8s_POD_") || starts_with(nm, "k8s_POD_") || find(nm, "_POD_") >= 0 { continue; }
             if starts_with(nm, k3s_prefix[..]) || find(nm, k8s_substr[..]) >= 0 {
                 let cid = val::obj_get_str(p, obj, "Id");
                 if cid.len > 0 {
@@ -169,10 +182,19 @@ fn live_update_container(ep: const kiri::Endpoint&, base_dir: const u8[:],
             if !read_file(host_src[..], fdata) {
                 return kboot_ddd::err_infra("live_update_read", str("failed reading sync file: ", host_src[..])[..]);
             }
-            let sl = rfind(sr.dst[..], "/");
-            let dst_dir = if sl > 0 { sr.dst[..sl] } else { "/" };
-            let dst_name = if sl >= 0 { sr.dst[sl + 1..] } else { sr.dst[..] };
-            let perr = kiri::copy_file_to_container(ep, cid, dst_dir, dst_name, 420, fdata[..]);
+            var dst_dir: u8[>..] = [];
+            var dst_name: u8[>..] = [];
+            if sr.dst.len > 0 && sr.dst[sr.dst.len - 1] == '/' {
+                // Destination is a directory: preserve source basename
+                dst_dir.append(if sr.dst.len > 1 { sr.dst[..sr.dst.len - 1] } else { "/" });
+                let ssl = rfind(sr.src[..], "/");
+                dst_name.append(if ssl >= 0 { sr.src[ssl + 1..] } else { sr.src[..] });
+            } else {
+                let sl = rfind(sr.dst[..], "/");
+                dst_dir.append(if sl > 0 { sr.dst[..sl] } else { "/" });
+                dst_name.append(if sl >= 0 { sr.dst[sl + 1..] } else { sr.dst[..] });
+            }
+            let perr = kiri::copy_file_to_container(ep, cid, dst_dir[..], dst_name[..], 420, fdata[..]);
             if perr.len > 0 {
                 return kboot_ddd::err_infra("live_update_sync", perr[..]);
             }

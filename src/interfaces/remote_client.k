@@ -18,6 +18,9 @@ import src.domain.scheduler_ctx;
 fn http_call(host: const u8[:], port: i32, method: const u8[:], path: const u8[:],
              body: const u8[:], resp_body_out: u8[>..]&) -> i32 {
     resp_body_out.clear();
+    for c in path {
+        if c == '\r' || c == '\n' || c == ' ' || c == '\t' { return -1; }
+    }
     let eff_h = if host.len > 0 { host } else { "127.0.0.1" };
     let fd = net::connect_tcp(eff_h, port, 3000);
     if fd <= 0 { return -1; }
@@ -25,8 +28,8 @@ fn http_call(host: const u8[:], port: i32, method: const u8[:], path: const u8[:
     let _ = net::set_timeout(fd, 5000, 3000);
 
     var req: u8[>..] = [];
-    format(req, method, " ", path, " HTTP/1.1\r\nHost: ", eff_h, ":", port, "\r\nConnection: close\r\n");
-    if body.len > 0 {
+    format(req, method, " ", path, " HTTP/1.1\r\nHost: ", eff_h, ":", port, "\r\nX-Kact-Control: 1\r\nConnection: close\r\n");
+    if method == "POST" || body.len > 0 {
         format(req, "Content-Type: application/json\r\nContent-Length: ", body.len, "\r\n");
     }
     req.append("\r\n");

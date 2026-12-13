@@ -84,6 +84,35 @@ fn format_logs_json(logs: const state_store::LogEntry[:], out: u8[>..]&) {
     out.push(']');
 }
 
+fn hex_nibble(c: u8) -> i32 {
+    if c >= '0' && c <= '9' { return (c - '0') as! i32; }
+    if c >= 'a' && c <= 'f' { return (c - 'a' + 10) as! i32; }
+    if c >= 'A' && c <= 'F' { return (c - 'A' + 10) as! i32; }
+    return -1;
+}
+
+fn url_decode(raw: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var i: i64 = 0;
+    while i < raw.len {
+        if raw[i] == '%' && i + 2 < raw.len {
+            let hi = hex_nibble(raw[i + 1]);
+            let lo = hex_nibble(raw[i + 2]);
+            if hi >= 0 && lo >= 0 {
+                out.push(((hi << 4) | lo) as! u8);
+                i += 3;
+                continue;
+            }
+        } else if raw[i] == '+' {
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+}
+
 fn query_param(qs: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     var pos: i64 = 0;
@@ -93,7 +122,7 @@ fn query_param(qs: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
         let part = qs[pos..amp];
         let eq = find(part, "=");
         if eq > 0 && part[..eq] == key {
-            out.append(part[eq + 1..]);
+            url_decode(part[eq + 1..], out);
             return true;
         }
         pos = amp + 1;
@@ -101,8 +130,84 @@ fn query_param(qs: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     return false;
 }
 
+fn eq_ci(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        let ca = if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] };
+        let cb = if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] };
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+fn starts_with_ci(s: const u8[:], pfx: const u8[:]) -> bool {
+    if s.len < pfx.len { return false; }
+    return eq_ci(s[..pfx.len], pfx);
+}
+
+fn get_hdr(hdr_block: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var pos: i64 = 0;
+    while pos < hdr_block.len {
+        var end = pos;
+        while end < hdr_block.len && hdr_block[end] != '\n' { end += 1; }
+        var ln = hdr_block[pos..end];
+        if ln.len > 0 && ln[ln.len - 1] == '\r' { ln = ln[..ln.len - 1]; }
+        let col = find(ln, ":");
+        if col > 0 && eq_ci(trim(ln[..col]), key) {
+            out.append(trim(ln[col + 1..]));
+            return true;
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
+fn is_allowed_host(host_hdr: const u8[:], bound_host: const u8[:]) -> bool {
+    if host_hdr.len == 0 { return true; }
+    var h = trim(host_hdr);
+    if h.len > 0 && h[0] == '[' {
+        let rb = find(h, "]");
+        if rb > 0 { h = h[..rb + 1]; }
+    } else {
+        let col = find(h, ":");
+        if col > 0 { h = h[..col]; }
+    }
+    return eq_ci(h, "127.0.0.1") || eq_ci(h, "localhost") || eq_ci(h, "[::1]") || (bound_host.len > 0 && eq_ci(h, bound_host));
+}
+
+fn is_allowed_origin(origin_hdr: const u8[:], bound_host: const u8[:], port: i32) -> bool {
+    if origin_hdr.len == 0 { return true; }
+    var p1: u8[>..] = []; format(p1, "http://127.0.0.1:", port);
+    var p2: u8[>..] = []; format(p2, "http://localhost:", port);
+    var p3: u8[>..] = []; format(p3, "http://[::1]:", port);
+    if eq_ci(origin_hdr, p1[..]) || eq_ci(origin_hdr, p2[..]) || eq_ci(origin_hdr, p3[..]) { return true; }
+    if bound_host.len > 0 {
+        var p4: u8[>..] = []; format(p4, "http://", bound_host, ":", port);
+        if eq_ci(origin_hdr, p4[..]) { return true; }
+    }
+    return false;
+}
+
+// Validate CSRF / DNS-rebinding defenses for mutating POST /api/control/* requests
+fn is_control_post_authorized(hdr_block: const u8[:], bound_host: const u8[:], port: i32) -> bool {
+    var host_v: u8[>..] = [];
+    if get_hdr(hdr_block, "Host", host_v) && !is_allowed_host(host_v[..], bound_host) {
+        return false;
+    }
+    var orig_v: u8[>..] = [];
+    if get_hdr(hdr_block, "Origin", orig_v) && !is_allowed_origin(orig_v[..], bound_host, port) {
+        return false;
+    }
+    var ct_v: u8[>..] = [];
+    if !get_hdr(hdr_block, "Content-Type", ct_v) || !starts_with_ci(ct_v[..], "application/json") {
+        return false;
+    }
+    return true;
+}
+
 fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
-    let reason = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 404 { "Not Found" } else { "Internal Server Error" };
+    let reason = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 403 { "Forbidden" } else if status == 404 { "Not Found" } else if status == 413 { "Payload Too Large" } else { "Internal Server Error" };
     var resp: u8[>..] = [];
     format(resp, "HTTP/1.1 ", status, " ", reason, "\r\nContent-Type: ", ctype, "\r\nContent-Length: ", body.len, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     resp.append(body);
@@ -114,7 +219,8 @@ fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
     }
 }
 
-fn handle_request(db: const kboot_orm::Db&, method: const u8[:], full_target: const u8[:], body: const u8[:], fd: i64) {
+fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_block: const u8[:],
+                  method: const u8[:], full_target: const u8[:], body: const u8[:], fd: i64) {
     let qidx = find(full_target, "?");
     let path = if qidx >= 0 { full_target[..qidx] } else { full_target };
     let qs = if qidx >= 0 { full_target[qidx + 1..] } else { "" };
@@ -190,11 +296,12 @@ fn handle_request(db: const kboot_orm::Db&, method: const u8[:], full_target: co
     }
 
     if method == "GET" && starts_with(path, "/api/v1alpha1/uiresources/") {
-        let target_name = path[26..];
+        var target_name: u8[>..] = [];
+        url_decode(path[26..], target_name);
         var rs: session_ctx::ResourceState[>..] = [];
         state_store::list_resources(db, rs);
         for i in rs.len {
-            if rs[i].name[..] == target_name {
+            if rs[i].name[..] == target_name[..] {
                 var out: u8[>..] = [];
                 format_resource_json(rs[i], out);
                 send_http(fd, 200, "application/json", out[..]);
@@ -233,6 +340,10 @@ fn handle_request(db: const kboot_orm::Db&, method: const u8[:], full_target: co
 
     // 6. Control mutations (`POST /api/control/trigger|enable|disable|args|down`)
     if method == "POST" && starts_with(path, "/api/control/") {
+        if !is_control_post_authorized(hdr_block, cfg.host[..], cfg.port) {
+            send_http(fd, 403, "application/json", "{\"error\":\"forbidden: cross-origin or missing application/json Content-Type\"}");
+            return;
+        }
         let action = path[13..];
         var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
         let root, _ = json::parse(body, nodes, jbuf);
@@ -312,18 +423,29 @@ thread_fn control_api_worker(cfg: ControlServerCfg, listen_fd: i64) {
         raw.clear();
         var hend: i64 = -1;
         var clen: i64 = 0;
-        for _ in 32 {
-            let n = net::read(fd, raw, 8192);
+        var too_large = false;
+        for _ in 64 {
+            let n = net::read(fd, raw, 16384);
             if n <= 0 { break; }
             if hend < 0 {
                 hend = find_hdr_end(raw[..]);
-                if hend >= 0 { clen = parse_clen(raw[..hend]); }
+                if hend >= 0 {
+                    clen = parse_clen(raw[..hend]);
+                    if clen > 1048576 { too_large = true; break; }
+                } else if raw.len > 32768 {
+                    too_large = true;
+                    break;
+                }
             }
+            if raw.len > 1081344 { too_large = true; break; }
             if hend >= 0 && raw.len >= hend + 4 + clen { break; }
         }
-        if hend > 0 {
+        if too_large {
+            send_http(fd, 413, "application/json", "{\"error\":\"request body too large\"}");
+        } else if hend > 0 {
             let nl = find(raw[..hend], "\r\n");
             let rline = if nl >= 0 { raw[..nl] } else { raw[..hend] };
+            let hdr_block = if nl >= 0 && nl + 2 <= hend { raw[nl + 2..hend] } else { "" };
             let sp1 = find(rline, " ");
             if sp1 > 0 {
                 let method = rline[..sp1];
@@ -331,7 +453,7 @@ thread_fn control_api_worker(cfg: ControlServerCfg, listen_fd: i64) {
                 let sp2 = find(rest, " ");
                 let target = if sp2 > 0 { rest[..sp2] } else { rest };
                 let body = if hend + 4 + clen <= raw.len { raw[hend + 4..hend + 4 + clen] } else { raw[hend + 4..] };
-                handle_request(db, method, target, body, fd);
+                handle_request(db, cfg, hdr_block, method, target, body, fd);
             }
         }
         net::close(fd);

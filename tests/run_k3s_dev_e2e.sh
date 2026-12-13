@@ -343,7 +343,7 @@ KCL
     sleep 1.1
     printf '# fallback trigger run %s\n' "$RUN_IDX" >> "$PROJ/app/Dockerfile"
     local BCNT_MODE=""
-    for _ in $(seq 1 40); do
+    for _ in $(seq 1 100); do
         BCNT_MODE="$("$KACT_BIN" describe web --port "$CTRL_PORT" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["buildCount"], d["lastBuildMode"])')"
         if echo "$BCNT_MODE" | grep -F " full" >/dev/null && [ "$(echo "$BCNT_MODE" | awk '{print $1}')" -gt "$BCNT_AFTER" ]; then break; fi
         sleep 0.2

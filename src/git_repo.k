@@ -2,6 +2,7 @@ namespace git_repo;
 
 import std;
 import os;
+import base64;
 import .val;
 import .crypto;
 
@@ -150,7 +151,9 @@ fn find_github_repo(repo_path: const u8[:], github_instance: const u8[:], remote
 
 // ---- Run `git` subprocess helper ----
 
-fn run_git_cmd(cwd_path: const u8[:], args_list: const u8[:][:], stdout_out: u8[>..]&, stderr_out: u8[>..]&) -> i32 {
+fn run_git_cmd_auth(cwd_path: const u8[:], args_list: const u8[:][:],
+                    auth_url: const u8[:], token: const u8[:],
+                    stdout_out: u8[>..]&, stderr_out: u8[>..]&) -> i32 {
     var argv: u8[>..] = [];
     argv.append("git");
     argv.push(0);
@@ -163,6 +166,20 @@ fn run_git_cmd(cwd_path: const u8[:], args_list: const u8[:][:], stdout_out: u8[
     var envb: u8[>..] = [];
     envb.append("GIT_TERMINAL_PROMPT=0");
     envb.push(0);
+    if token.len > 0 && starts_with(auth_url, "https://") {
+        // Scope extraheader to the HTTPS origin via env so token never appears in argv or .git/config
+        let host_rest = auth_url[8..];
+        let sl = find(host_rest, "/");
+        let origin = if sl > 0 { auth_url[..8 + sl] } else { auth_url };
+        var b64: u8[>..] = [];
+        base64::encode(b64, str("x-access-token:", token)[..]);
+        envb.append("GIT_CONFIG_COUNT=1");
+        envb.push(0);
+        format(envb, "GIT_CONFIG_KEY_0=http.", origin, "/.extraheader");
+        envb.push(0);
+        format(envb, "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic ", b64[..]);
+        envb.push(0);
+    }
     envb.push(0);
 
     let pid = proc_spawn_ex(argv, cwd_path, envb, true, "", true, true);
@@ -183,6 +200,10 @@ fn run_git_cmd(cwd_path: const u8[:], args_list: const u8[:][:], stdout_out: u8[
     let rc = proc_wait(pid);
     proc_close(pid);
     return rc;
+}
+
+fn run_git_cmd(cwd_path: const u8[:], args_list: const u8[:][:], stdout_out: u8[>..]&, stderr_out: u8[>..]&) -> i32 {
+    return run_git_cmd_auth(cwd_path, args_list, "", "", stdout_out, stderr_out);
 }
 
 // Atomic cross-thread / cross-process lock using symlink creation (atomic on POSIX).
@@ -257,19 +278,13 @@ fn fetch_remote_action(cache_dir: const u8[:], clone_url: const u8[:], ref_name:
     let stage = str(dest, ".tmp-", getpid(), "-", clock_ns());
     let _ = val::remove_all(stage);
 
-    // Inject token into HTTPS URL if provided and not already containing '@'
-    var auth_url = str(clone_url);
-    if token.len > 0 && starts_with(clone_url, "https://") && find(clone_url, "@") < 0 {
-        auth_url = str("https://x-access-token:", token, "@", clone_url[8..]);
-    }
-
-    // Try fast shallow clone with --branch first (works for branches and tags)
+    // Pass token via GIT_CONFIG_* env header (never in argv, .git/config, or error logs)
     var cloned = false;
     var last_err: u8[>..] = [];
     var out1: u8[>..] = [];
     var err1: u8[>..] = [];
-    var c1: const u8[:][>..] = ["clone", "--depth", "1", "--branch", ref_name, auth_url, stage];
-    let rc1 = run_git_cmd("", c1[..], out1, err1);
+    var c1: const u8[:][>..] = ["clone", "--depth", "1", "--branch", ref_name, clone_url, stage];
+    let rc1 = run_git_cmd_auth("", c1[..], clone_url, token, out1, err1);
     if rc1 == 0 {
         cloned = true;
     } else {
@@ -282,15 +297,15 @@ fn fetch_remote_action(cache_dir: const u8[:], clone_url: const u8[:], ref_name:
         if run_git_cmd(stage, c_init[..], out2, err2) != 0 {
             last_err = str("git init failed for ", clone_url, ": ", err2);
         } else {
-            var c_rem: const u8[:][>..] = ["remote", "add", "origin", auth_url];
+            var c_rem: const u8[:][>..] = ["remote", "add", "origin", clone_url];
             let _ = run_git_cmd(stage, c_rem[..], out2, err2);
             out2.clear(); err2.clear();
             var c_fetch: const u8[:][>..] = ["fetch", "--depth", "1", "origin", ref_name];
-            let rc_fetch = run_git_cmd(stage, c_fetch[..], out2, err2);
+            let rc_fetch = run_git_cmd_auth(stage, c_fetch[..], clone_url, token, out2, err2);
             if rc_fetch != 0 {
                 out2.clear(); err2.clear();
                 var c_full: const u8[:][>..] = ["fetch", "origin"];
-                if run_git_cmd(stage, c_full[..], out2, err2) != 0 {
+                if run_git_cmd_auth(stage, c_full[..], clone_url, token, out2, err2) != 0 {
                     last_err = str("unable to clone ", clone_url, "@", ref_name, ": ", trim(err2));
                 } else {
                     out2.clear(); err2.clear();

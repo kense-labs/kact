@@ -176,7 +176,15 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
             stop_resource_proc(r.name[..], procs);
             var rp = local_process::RunningProc { .. };
             if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp) {
-                procs.push(rp);
+                var placed = false;
+                for pi in procs.len {
+                    if !procs[pi].active {
+                        procs[pi] = rp;
+                        placed = true;
+                        break;
+                    }
+                }
+                if !placed { procs.push(rp); }
                 states[idx].runtime_status = if r.readiness_url.len > 0 { session_ctx::RT_PENDING } else { session_ctx::RT_OK };
                 emit_log(db, stream, r.name[..], "ok", str("started serve_cmd: ", r.serve_cmd[..])[..]);
             } else {
@@ -391,6 +399,18 @@ fn run_down(opts: const EngineOptions&) -> i32 {
         }
         var kubeconfig: u8[>..] = [];
         let _ = kcl_loader::resolve_kubeconfig(ws, base_dir, kubeconfig);
+        // Fail-closed allow_k8s_contexts guard before tearing down any K8s manifests/workloads
+        if ws.allow_k8s_contexts.len > 0 {
+            var cur_ctx: u8[>..] = [];
+            if !k8s_adapter::get_current_context(kubectl_bin[..], kubeconfig[..], cur_ctx) {
+                write_stderr("kact down: cannot determine current kube context while allow_k8s_contexts is set\n");
+                return 1;
+            }
+            if !workspace_ctx::is_context_allowed(ws, cur_ctx[..]) {
+                write_stderr(str("kact down: kube context '", cur_ctx[..], "' is not in workspace.allow_k8s_contexts\n"));
+                return 1;
+            }
+        }
         var raw_yaml: u8[>..] = [];
         let rerr = k8s_adapter::render_k8s_sources(kubectl_bin[..], ws, base_dir, raw_yaml);
         if !kboot_ddd::is_err(rerr) && raw_yaml.len > 0 {
@@ -542,12 +562,69 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                     sess.kcl_error = kboot_ddd::clip(lerr.message[..], 255);
                     emit_log(db, opts.stream, "kact", "error", str("args reload failed: ", lerr.message[..])[..]);
                 } else {
-                    sess.kcl_error = "";
-                    sess.global_gen += 1;
-                    for ri in states.len {
-                        if !states[ri].disabled { session_ctx::mark_dirty(states[ri], sess.global_gen, true); }
+                    var ctx_ok = true;
+                    var next_has_k8s = next_ws.k8s_sources.len > 0;
+                    for ri2 in next_ws.resources.len {
+                        if next_ws.resources[ri2].kind == workspace_ctx::RES_K8S { next_has_k8s = true; break; }
                     }
-                    emit_log(db, opts.stream, "kact", "ok", str("reloaded kact.kcl with args: ", cmd.payload[..])[..]);
+                    if next_has_k8s && next_ws.allow_k8s_contexts.len > 0 {
+                        var cur_ctx: u8[>..] = [];
+                        if kubectl_bin.len == 0 || !k8s_adapter::get_current_context(kubectl_bin, kubeconfig, cur_ctx) ||
+                           !workspace_ctx::is_context_allowed(next_ws, cur_ctx[..]) {
+                            ctx_ok = false;
+                            sess.kcl_error = "reloaded workspace context rejected by allow_k8s_contexts";
+                            emit_log(db, opts.stream, "kact", "error", sess.kcl_error[..]);
+                        }
+                    }
+                    if ctx_ok {
+                        // Stop & remove resources deleted by the reloaded workspace
+                        for old_i in ws.resources.len {
+                            let old_name = ws.resources[old_i].name[..];
+                            if workspace_ctx::find_resource_idx(next_ws, old_name) < 0 {
+                                stop_resource_forwards(old_name, forwards);
+                                stop_resource_proc(old_name, procs);
+                                state_store::delete_resource(db, old_name);
+                            }
+                        }
+                        // Reconcile state vectors for the new workspace
+                        var next_states: session_ctx::ResourceState[>..] = [];
+                        session_ctx::init_resource_states(next_ws, next_states);
+                        sess.global_gen += 1;
+                        for ni in next_ws.resources.len {
+                            let old_idx = workspace_ctx::find_resource_idx(ws, next_ws.resources[ni].name[..]);
+                            if old_idx >= 0 && old_idx < states.len {
+                                let prev_st = states[old_idx];
+                                next_states[ni].version = prev_st.version + 1;
+                                next_states[ni].disabled = prev_st.disabled;
+                                next_states[ni].has_initialized = prev_st.has_initialized;
+                                next_states[ni].build_count = prev_st.build_count;
+                                next_states[ni].live_update_count = prev_st.live_update_count;
+                                next_states[ni].last_image_tag = prev_st.last_image_tag;
+                                next_states[ni].last_container_id = prev_st.last_container_id;
+                                next_states[ni].last_pod_name = prev_st.last_pod_name;
+                                next_states[ni].last_pod_ip = prev_st.last_pod_ip;
+                            }
+                            if !next_states[ni].disabled {
+                                session_ctx::mark_dirty(next_states[ni], sess.global_gen, true);
+                            }
+                        }
+                        var next_pending: PendingChanges[>..] = [];
+                        for _ in next_ws.resources.len { next_pending.push(PendingChanges { .. }); }
+                        var next_tags: u8[..255][>..] = [];
+                        for ii in next_ws.images.len { next_tags.push(next_ws.images[ii].ref); }
+
+                        workspace_ctx::replace_workspace(ws, next_ws);
+                        states.clear();
+                        for i in next_states.len { states.push(next_states[i]); }
+                        pending.clear();
+                        for i in next_pending.len { pending.push(next_pending[i]); }
+                        built_tags.clear();
+                        for i in next_tags.len { built_tags.push(next_tags[i]); }
+                        sess.workspace_name = ws.name;
+                        sess.kcl_error = "";
+                        sync_all_states_to_db(db, sess, states[..]);
+                        emit_log(db, opts.stream, "kact", "ok", str("reloaded kact.kcl with args: ", cmd.payload[..])[..]);
+                    }
                 }
                 let _ = state_store::save_session(db, sess);
             }
@@ -567,11 +644,18 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                     let r = ws.resources[ri];
                     if states[ri].disabled || r.trigger_mode == workspace_ctx::TRIGGER_MANUAL { continue; }
                     if r.kind == workspace_ctx::RES_K8S && r.image_idx >= 0 && r.image_idx < ws.images.len {
+                        let img = ws.images[r.image_idx];
                         var dec = scheduler_ctx::UpdateDecision { .. };
-                        scheduler_ctx::classify_image_changes(ws, ws.images[r.image_idx], changed[..], true, true, false, dec);
+                        scheduler_ctx::classify_image_changes(ws, img, changed[..], true, true, false, dec);
                         if dec.mode != scheduler_ctx::DECISION_NONE {
+                            // Only queue paths relevant to this image so unrelated edits don't saturate the 64-path cap
+                            let ctx_n = scheduler_ctx::norm_path(img.context[..]);
                             for ci2 in changed.len {
-                                if pending[ri].paths.len < 64 { pending[ri].paths.push(changed[ci2]); }
+                                let cp = scheduler_ctx::norm_path(changed[ci2][..]);
+                                let in_ctx = (ctx_n.len == 0 || ctx_n == "." || cp == ctx_n || (starts_with(cp, ctx_n) && cp.len > ctx_n.len && cp[ctx_n.len] == '/'));
+                                if in_ctx && pending[ri].paths.len < 64 {
+                                    pending[ri].paths.push(changed[ci2]);
+                                }
                             }
                             session_ctx::mark_dirty(states[ri], sess.global_gen, dec.mode == scheduler_ctx::DECISION_FULL_REBUILD);
                             let _ = state_store::upsert_resource(db, states[ri]);

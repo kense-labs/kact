@@ -175,10 +175,26 @@ fn render_k8s_sources(kubectl_bin: const u8[:], ws: const workspace_ctx::DevWork
     return kboot_ddd::ok_err();
 }
 
-// Extract top-level kind, metadata.name, metadata.namespace, and first container image from a single YAML doc
-fn inspect_yaml_doc_meta(doc: const u8[:], kind_out: u8[>..]&, name_out: u8[>..]&, ns_out: u8[>..]&, img_out: u8[>..]&) {
-    kind_out.clear(); name_out.clear(); ns_out.clear(); img_out.clear();
+fn strip_yaml_scalar(raw: const u8[:]) -> const u8[:] {
+    var s = trim(raw);
+    if s.len >= 2 && ((s[0] == '"' && s[s.len - 1] == '"') || (s[0] == '\'' && s[s.len - 1] == '\'')) {
+        return s[1..s.len - 1];
+    }
+    let h = find(s, " #");
+    if h >= 0 { s = trim(s[..h]); }
+    if s.len >= 2 && ((s[0] == '"' && s[s.len - 1] == '"') || (s[0] == '\'' && s[s.len - 1] == '\'')) {
+        return s[1..s.len - 1];
+    }
+    return s;
+}
+
+// Extract top-level kind, metadata.name, metadata.namespace, first container name & image from a single YAML doc
+fn inspect_yaml_doc_meta(doc: const u8[:], kind_out: u8[>..]&, name_out: u8[>..]&, ns_out: u8[>..]&,
+                         cname_out: u8[>..]&, img_out: u8[>..]&) {
+    kind_out.clear(); name_out.clear(); ns_out.clear(); cname_out.clear(); img_out.clear();
     var in_meta = false;
+    var in_containers = false;
+    var cont_indent: i64 = -1;
     var pos: i64 = 0;
     while pos < doc.len {
         var end = pos;
@@ -190,27 +206,43 @@ fn inspect_yaml_doc_meta(doc: const u8[:], kind_out: u8[>..]&, name_out: u8[>..]
         let indent = line.len - trim_left(line).len;
         if indent == 0 {
             in_meta = (t == "metadata:");
+            in_containers = false;
+            cont_indent = -1;
             if starts_with(t, "kind:") {
                 kind_out.clear();
-                kind_out.append(trim(t[5..]));
+                kind_out.append(strip_yaml_scalar(t[5..]));
             }
         } else if in_meta && indent <= 4 {
             if starts_with(t, "name:") && name_out.len == 0 {
-                name_out.append(trim(t[5..]));
+                name_out.append(strip_yaml_scalar(t[5..]));
             } else if starts_with(t, "namespace:") && ns_out.len == 0 {
-                ns_out.append(trim(t[10..]));
+                ns_out.append(strip_yaml_scalar(t[10..]));
             }
         }
-        if img_out.len == 0 && (starts_with(t, "image:") || starts_with(t, "- image:")) {
-            let c = find(t, "image:");
-            if c >= 0 {
-                var rhs = trim(t[c + 6..]);
-                if rhs.len >= 2 && (rhs[0] == '"' || rhs[0] == '\'') { rhs = rhs[1..rhs.len - 1]; }
-                img_out.append(rhs);
+        if t == "containers:" {
+            in_containers = true;
+            cont_indent = indent;
+            continue;
+        }
+        if in_containers && indent <= cont_indent {
+            in_containers = false;
+        }
+        if in_containers {
+            if cname_out.len == 0 && (starts_with(t, "- name:") || starts_with(t, "name:")) {
+                let c = find(t, "name:");
+                if c >= 0 { cname_out.append(strip_yaml_scalar(t[c + 5..])); }
             }
+            if img_out.len == 0 && (starts_with(t, "image:") || starts_with(t, "- image:")) {
+                let c = find(t, "image:");
+                if c >= 0 { img_out.append(strip_yaml_scalar(t[c + 6..])); }
+            }
+        } else if img_out.len == 0 && (starts_with(t, "image:") || starts_with(t, "- image:")) {
+            let c = find(t, "image:");
+            if c >= 0 { img_out.append(strip_yaml_scalar(t[c + 6..])); }
         }
     }
     if ns_out.len == 0 { ns_out.append("default"); }
+    if cname_out.len == 0 { cname_out.append(name_out[..]); }
 }
 
 fn trim_left(s: const u8[:]) -> const u8[:] {
@@ -250,27 +282,33 @@ fn apply_manifests(kubectl_bin: const u8[:], kubeconfig: const u8[:],
         }
         if doc.len == 0 { continue; }
 
-        var kind: u8[>..] = []; var name: u8[>..] = []; var ns: u8[>..] = []; var img: u8[>..] = [];
-        inspect_yaml_doc_meta(doc, kind, name, ns, img);
+        var kind: u8[>..] = []; var name: u8[>..] = []; var ns: u8[>..] = []; var cname: u8[>..] = []; var img: u8[>..] = [];
+        inspect_yaml_doc_meta(doc, kind, name, ns, cname, img);
 
-        // First try `kubectl create -f -`
-        var cargs: u8[>..] = [];
-        push_arg(cargs, "create");
-        push_arg(cargs, "-f");
-        push_arg(cargs, "-");
-        var sout: u8[>..] = []; var serr: u8[>..] = [];
-        let rc1 = run_kubectl(kubectl_bin, kubeconfig, cargs[..], doc, sout, serr, 20000);
-        if rc1 == 0 {
-            log_out.append(sout[..]);
+        // Apply directly via `kubectl apply --validate=false -f -` (1 process per doc, preserves full Deployment spec on K8s)
+        var aargs: u8[>..] = [];
+        push_arg(aargs, "apply");
+        push_arg(aargs, "--validate=false");
+        push_arg(aargs, "-f");
+        push_arg(aargs, "-");
+        var aout: u8[>..] = []; var aerr: u8[>..] = [];
+        let rc_apply = run_kubectl(kubectl_bin, kubeconfig, aargs[..], doc, aout, aerr, 20000);
+        if rc_apply == 0 {
+            log_out.append(aout[..]);
             continue;
         }
-
-        // If resource already exists:
-        let already = find(serr[..], "AlreadyExists") >= 0 || find(serr[..], "already exists") >= 0 || find(serr[..], "Conflict") >= 0;
-        if already && kind[..] == "Deployment" && name.len > 0 && img.len > 0 {
-            // ./k3s native rolling-update PATCH
+        let patch_unsupported = find(aerr[..], "error when patching") >= 0 && (
+            find(aerr[..], "NotFound") >= 0 || find(aerr[..], "not found") >= 0 ||
+            find(aerr[..], "MethodNotAllowed") >= 0 || find(aerr[..], "405") >= 0 ||
+            find(aerr[..], "cannot patch") >= 0
+        );
+        if patch_unsupported && kind[..] == "Deployment" && name.len > 0 && img.len > 0 {
             var patch_j: u8[>..] = [];
-            format(patch_j, "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"", name[..], "\",\"image\":\"", img[..], "\"}]}}}}");
+            patch_j.append("{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":");
+            json::format_string(patch_j, if cname.len > 0 { cname[..] } else { name[..] });
+            patch_j.append(",\"image\":");
+            json::format_string(patch_j, img[..]);
+            patch_j.append("}]}}}}");
             var pargs: u8[>..] = [];
             push_arg(pargs, "patch");
             push_arg(pargs, "deployment");
@@ -280,28 +318,19 @@ fn apply_manifests(kubectl_bin: const u8[:], kubeconfig: const u8[:],
             push_arg(pargs, "--type=merge");
             push_arg(pargs, "-p");
             push_arg(pargs, patch_j[..]);
-            let rc2 = run_kubectl(kubectl_bin, kubeconfig, pargs[..], "", sout, serr, 20000);
+            var pout: u8[>..] = []; var perr2: u8[>..] = [];
+            let rc2 = run_kubectl(kubectl_bin, kubeconfig, pargs[..], "", pout, perr2, 20000);
             if rc2 == 0 {
                 format(log_out, "deployment/", name[..], " patched (image=", img[..], ")\n");
                 continue;
             }
+            return kboot_ddd::err_infra("k8s_apply", str("kubectl apply/patch failed for Deployment/", name[..], ": ", perr2[..])[..]);
         }
-        if already {
-            // Try standard kubectl apply (for upstream K8s), or tolerate unchanged static objects on ./k3s
-            var aargs: u8[>..] = [];
-            push_arg(aargs, "apply");
-            push_arg(aargs, "-f");
-            push_arg(aargs, "-");
-            let rc3 = run_kubectl(kubectl_bin, kubeconfig, aargs[..], doc, sout, serr, 20000);
-            if rc3 == 0 {
-                log_out.append(sout[..]);
-            } else {
-                format(log_out, kind[..], "/", name[..], " unchanged\n");
-            }
+        if patch_unsupported {
+            format(log_out, kind[..], "/", name[..], " unchanged\n");
             continue;
         }
-
-        return kboot_ddd::err_infra("k8s_apply", str("kubectl create/apply failed for ", kind[..], "/", name[..], ": ", serr[..])[..]);
+        return kboot_ddd::err_infra("k8s_apply", str("kubectl apply failed for ", kind[..], "/", name[..], ": ", aerr[..])[..]);
     }
     return kboot_ddd::ok_err();
 }
@@ -362,14 +391,54 @@ fn query_workload_pod(kubectl_bin: const u8[:], kubeconfig: const u8[:], ns: con
     while cur {
         let meta = json::member(cur, "metadata");
         let st = json::member(cur, "status");
+        // Skip terminating pods
+        let del_ts, has_del = json::as_string(json::member(meta, "deletionTimestamp"));
+        if has_del && del_ts.len > 0 {
+            cur .= cur.next;
+            continue;
+        }
         let pname, ok_n = json::as_string(json::member(meta, "name"));
-        let ph, _ = json::as_string(json::member(st, "phase"));
+        let ph_raw, _ = json::as_string(json::member(st, "phase"));
         let ip, _ = json::as_string(json::member(st, "podIP"));
-        if ok_n && (pname == workload || starts_with(pname, w_dash[..])) {
-            // Prefer a Running pod over Pending/Terminating
-            if best_name.len == 0 || (ph == "Running" && best_phase[..] != "Running") {
+
+        // Match via label `app == workload`, exact name, or `<workload>-<suffix>` without colliding different app labels
+        var matched = false;
+        let labels = json::member(meta, "labels");
+        let app_lbl, has_app = json::as_string(json::member(labels, "app"));
+        if ok_n {
+            if has_app && app_lbl.len > 0 {
+                matched = (app_lbl == workload) || (pname == workload);
+            } else if pname == workload {
+                matched = true;
+            } else if starts_with(pname, w_dash[..]) {
+                // Only match `<workload>-<hash>` when suffix has at most 2 dash-separated segments (RS hash + pod hash)
+                let tail = pname[w_dash.len..];
+                var dashes: i32 = 0;
+                for c in tail { if c == '-' { dashes += 1; } }
+                matched = (tail.len > 0 && dashes <= 1);
+            }
+        }
+        if matched {
+            // If containerStatuses are reported, require all containers ready before reporting Running
+            var eff_ph: const u8[:] = ph_raw;
+            if ph_raw == "Running" {
+                let cstats = json::member(st, "containerStatuses");
+                if cstats {
+                    var cs .= cstats.first;
+                    var any_cs = false;
+                    var all_ready = true;
+                    while cs {
+                        any_cs = true;
+                        let rdy, ok_r = json::as_bool(json::member(cs, "ready"));
+                        if ok_r && !rdy { all_ready = false; }
+                        cs .= cs.next;
+                    }
+                    if any_cs && !all_ready { eff_ph = "Pending"; }
+                }
+            }
+            if best_name.len == 0 || (eff_ph == "Running" && best_phase[..] != "Running") {
                 best_name = kboot_ddd::clip(pname, 127);
-                best_phase = kboot_ddd::clip(ph, 31);
+                best_phase = kboot_ddd::clip(eff_ph, 31);
                 best_ip = kboot_ddd::clip(ip, 63);
             }
         }
@@ -419,7 +488,7 @@ struct RunningForward {
     active: bool = false,
 }
 
-thread_fn tcp_forward_conn_worker(cfd: i64, tip: u8[..63], tport: i32) {
+thread_fn tcp_forward_conn_worker(cfd: i64, tip: u8[..63], tport: i32, cancel_slot: i64) {
     defer net::close(cfd);
     let bfd = net::connect_tcp(tip[..], tport, 3000);
     if bfd <= 0 { return; }
@@ -428,23 +497,29 @@ thread_fn tcp_forward_conn_worker(cfd: i64, tip: u8[..63], tport: i32) {
     let _ = net::set_timeout(bfd, 50, 2000);
     var buf: u8[>..] = [];
     var idle: i32 = 0;
-    while !is_cancelled() && idle < 600 {
+    var client_eof = false;
+    var backend_eof = false;
+    while !is_cancelled() && (cancel_slot < 0 || !cancel_slot_get(cancel_slot)) && idle < 600 && !(client_eof && backend_eof) {
         var moved = false;
-        buf.clear();
-        let n1 = net::read(cfd, buf, 16384);
-        if n1 > 0 {
-            if net::write(bfd, buf[..]) <= 0 { break; }
-            moved = true;
-        } else if n1 == 0 {
-            break;
+        if !client_eof {
+            buf.clear();
+            let n1 = net::read(cfd, buf, 16384);
+            if n1 > 0 {
+                if !net::write_all(bfd, buf[..]) { break; }
+                moved = true;
+            } else if n1 == 0 {
+                client_eof = true;
+            }
         }
-        buf.clear();
-        let n2 = net::read(bfd, buf, 16384);
-        if n2 > 0 {
-            if net::write(cfd, buf[..]) <= 0 { break; }
-            moved = true;
-        } else if n2 == 0 {
-            break;
+        if !backend_eof {
+            buf.clear();
+            let n2 = net::read(bfd, buf, 16384);
+            if n2 > 0 {
+                if !net::write_all(cfd, buf[..]) { break; }
+                moved = true;
+            } else if n2 == 0 {
+                backend_eof = true;
+            }
         }
         if moved { idle = 0; } else { idle += 1; }
     }
@@ -454,7 +529,7 @@ thread_fn tcp_forward_accept_worker(cfg: TcpForwardCfg) {
     while !is_cancelled() && (cfg.cancel_slot < 0 || !cancel_slot_get(cfg.cancel_slot)) {
         let cfd = net::accept(cfg.listen_fd, 200);
         if cfd > 0 {
-            let _ = thread_spawn(tcp_forward_conn_worker, cfd, cfg.target_ip, cfg.target_port);
+            let _ = thread_spawn(tcp_forward_conn_worker, cfd, cfg.target_ip, cfg.target_port, cfg.cancel_slot);
         }
     }
     net::close(cfg.listen_fd);

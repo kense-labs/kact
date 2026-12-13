@@ -117,6 +117,30 @@ root struct DevWorkspace {
     resources: DevResource[>..] = [],
 }
 
+// Replace root DevWorkspace fields cleanly (K root structs assign field-by-field)
+fn replace_workspace(dst: DevWorkspace&, src: const DevWorkspace&) {
+    dst.name = src.name;
+    dst.kubeconfig = src.kubeconfig;
+    dst.default_registry = src.default_registry;
+    dst.allow_k8s_contexts.clear();
+    for i in src.allow_k8s_contexts.len { dst.allow_k8s_contexts.push(src.allow_k8s_contexts[i]); }
+    dst.ignores.clear();
+    for i in src.ignores.len { dst.ignores.push(src.ignores[i]); }
+    dst.includes.clear();
+    for i in src.includes.len { dst.includes.push(src.includes[i]); }
+    dst.watch_files.clear();
+    for i in src.watch_files.len { dst.watch_files.push(src.watch_files[i]); }
+    dst.settings = src.settings;
+    dst.arg_defs.clear();
+    for i in src.arg_defs.len { dst.arg_defs.push(src.arg_defs[i]); }
+    dst.images.clear();
+    for i in src.images.len { dst.images.push(src.images[i]); }
+    dst.k8s_sources.clear();
+    for i in src.k8s_sources.len { dst.k8s_sources.push(src.k8s_sources[i]); }
+    dst.resources.clear();
+    for i in src.resources.len { dst.resources.push(src.resources[i]); }
+}
+
 fn is_valid_name(s: const u8[:]) -> bool {
     if s.len == 0 || s.len > 63 { return false; }
     for c in s {
@@ -322,21 +346,44 @@ fn validate_dag(ws: const DevWorkspace&, order_out: i32[>..]&) -> kboot_ddd::Dom
     return kboot_ddd::ok_err();
 }
 
-// Compile parsed KclDoc into a validated DevWorkspace aggregate (merges into ws so `include` composes cleanly)
-fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
-                   env_keys: const u8[..63][:], env_vals: const u8[..255][:],
-                   cli_arg_keys: const u8[..63][:], cli_arg_vals: const u8[..255][:],
-                   ws: DevWorkspace&) -> kboot_ddd::DomainError {
+// Bind image_idx across merged resources and validate DAG acyclicity & referential integrity
+fn bind_and_validate(ws: DevWorkspace&) -> kboot_ddd::DomainError {
+    for i in ws.resources.len {
+        if ws.resources[i].image_ref.len > 0 {
+            ws.resources[i].image_idx = find_image_idx(ws, ws.resources[i].image_ref[..]);
+        } else if ws.resources[i].kind == RES_K8S {
+            ws.resources[i].image_idx = find_image_idx(ws, ws.resources[i].name[..]);
+        }
+    }
+    var order: i32[>..] = [];
+    return validate_dag(ws, order);
+}
+
+// Compile parsed KclDoc into a DevWorkspace aggregate (merges into ws so `include` composes cleanly)
+fn compile_kcl_doc_ex(doc: const kcl_ctx::KclDoc&,
+                      env_keys: const u8[..63][:], env_vals: const u8[..255][:],
+                      cli_arg_keys: const u8[..63][:], cli_arg_vals: const u8[..255][:],
+                      ws: DevWorkspace&, validate_now: bool) -> kboot_ddd::DomainError {
     if doc.root < 0 {
         return kboot_ddd::err_validation("kcl", "empty KCL document");
     }
 
-    // Pass 1: collect `args { ... }` definitions and compute effective arg map (defaults + CLI overrides)
+    // Pass 1: collect `args { ... }` definitions and compute effective arg map (CLI overrides + existing ws defaults + doc defaults)
     var eff_ak: u8[..63][>..] = [];
     var eff_av: u8[..255][>..] = [];
     for i in cli_arg_keys.len {
         eff_ak.push(cli_arg_keys[i]);
         eff_av.push(cli_arg_vals[i]);
+    }
+    for i in ws.arg_defs.len {
+        var exists = false;
+        for j in eff_ak.len {
+            if eff_ak[j][..] == ws.arg_defs[i].name[..] { exists = true; break; }
+        }
+        if !exists {
+            eff_ak.push(ws.arg_defs[i].name);
+            eff_av.push(ws.arg_defs[i].default_val);
+        }
     }
     var cur = doc.nodes[doc.root].first_child;
     while cur >= 0 {
@@ -466,6 +513,9 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
                 var bc = doc.nodes[ba].first_child;
                 while bc >= 0 {
                     if read_str_expanded(doc, bc, env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                        if img.build_arg_keys.len >= 16 {
+                            return kboot_ddd::err_validation("build_args", "too many build_args (max 16)");
+                        }
                         img.build_arg_keys.push(kboot_ddd::clip(kcl_ctx::node_key(doc, bc), 63));
                         img.build_arg_vals.push(kboot_ddd::clip(tmp[..], 255));
                     }
@@ -494,6 +544,9 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
                                 sr.dst = kboot_ddd::clip(tmp[..], 255);
                             }
                             if sr.src.len > 0 && sr.dst.len > 0 {
+                                if img.live_update.syncs.len >= 16 {
+                                    return kboot_ddd::err_validation("live_update.sync", "too many sync rules (max 16)");
+                                }
                                 img.live_update.syncs.push(sr);
                             }
                         }
@@ -511,9 +564,15 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
                             }
                             append_str_list_255(doc, kcl_ctx::find_child(doc, rc_it, "triggers"), env_keys, env_vals, eff_ak[..], eff_av[..], rr.triggers, 8);
                             if rr.cmd.len > 0 {
+                                if img.live_update.runs.len >= 8 {
+                                    return kboot_ddd::err_validation("live_update.run", "too many live_update run rules (max 8)");
+                                }
                                 img.live_update.runs.push(rr);
                             }
                         } else if read_str_expanded(doc, rc_it, env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                            if img.live_update.runs.len >= 8 {
+                                return kboot_ddd::err_validation("live_update.run", "too many live_update run rules (max 8)");
+                            }
                             var rr = RunRule { cmd: kboot_ddd::clip(tmp[..], 511), .. };
                             img.live_update.runs.push(rr);
                         }
@@ -605,6 +664,7 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
                     if doc.nodes[pc].kind == kcl_ctx::KCL_INT {
                         let pv = doc.nodes[pc].int_val;
                         if pv < 1 || pv > 65535 { return kboot_ddd::err_validation("port_forwards", "port out of range 1..65535"); }
+                        if res.port_forwards.len >= 8 { return kboot_ddd::err_validation("port_forwards", "too many port_forwards (max 8)"); }
                         pfs.local_port = pv as! i32;
                         pfs.container_port = pv as! i32;
                         res.port_forwards.push(pfs);
@@ -612,6 +672,7 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
                         if !parse_port_forward(tmp[..], pfs) {
                             return kboot_ddd::err_validation("port_forwards", str("invalid port_forward spec: ", tmp[..])[..]);
                         }
+                        if res.port_forwards.len >= 8 { return kboot_ddd::err_validation("port_forwards", "too many port_forwards (max 8)"); }
                         res.port_forwards.push(pfs);
                     }
                     pc = doc.nodes[pc].next_sibling;
@@ -631,8 +692,12 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
                         if read_str_expanded(doc, kcl_ctx::find_child(doc, lc, "url"), env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
                             rl.url = kboot_ddd::clip(tmp[..], 255);
                         }
-                        if rl.url.len > 0 { res.links.push(rl); }
+                        if rl.url.len > 0 {
+                            if res.links.len >= 8 { return kboot_ddd::err_validation("links", "too many links (max 8)"); }
+                            res.links.push(rl);
+                        }
                     } else if read_str_expanded(doc, lc, env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                        if res.links.len >= 8 { return kboot_ddd::err_validation("links", "too many links (max 8)"); }
                         res.links.push(ResourceLink { name: kboot_ddd::clip(tmp[..], 63), url: kboot_ddd::clip(tmp[..], 255) });
                     }
                     lc = doc.nodes[lc].next_sibling;
@@ -646,18 +711,17 @@ fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
         cur = doc.nodes[cur].next_sibling;
     }
 
-    // Bind image_idx for resources referencing an image
-    for i in ws.resources.len {
-        if ws.resources[i].image_ref.len > 0 {
-            ws.resources[i].image_idx = find_image_idx(ws, ws.resources[i].image_ref[..]);
-        } else if ws.resources[i].kind == RES_K8S {
-            // Auto-link if an image has the same name as the k8s_resource
-            ws.resources[i].image_idx = find_image_idx(ws, ws.resources[i].name[..]);
-        }
+    if validate_now {
+        return bind_and_validate(ws);
     }
+    return kboot_ddd::ok_err();
+}
 
-    var order: i32[>..] = [];
-    return validate_dag(ws, order);
+fn compile_kcl_doc(doc: const kcl_ctx::KclDoc&,
+                   env_keys: const u8[..63][:], env_vals: const u8[..255][:],
+                   cli_arg_keys: const u8[..63][:], cli_arg_vals: const u8[..255][:],
+                   ws: DevWorkspace&) -> kboot_ddd::DomainError {
+    return compile_kcl_doc_ex(doc, env_keys, env_vals, cli_arg_keys, cli_arg_vals, ws, true);
 }
 
 // Pure K YAML image tag injector: rewrites `image: <ref>` / `image: "<ref>"` lines to `image: <built_tag>`
