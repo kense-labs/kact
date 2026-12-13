@@ -6,6 +6,8 @@
 namespace web_dashboard;
 
 import std;
+import .web_dashboard_k3s;
+import .web_dashboard_ci;
 
 fn append_kui_styles(out: u8[>..]&) {
     out.append("<style>");
@@ -80,8 +82,18 @@ fn append_kui_styles(out: u8[>..]&) {
     out.append(".conn-dot.offline{background:var(--danger)}");
     out.append(".gen-tag{font-family:var(--mono);font-size:11px;color:var(--muted)}");
 
-    // Workspace Layout
-    out.append(".shell{flex:1;display:flex;min-height:0;overflow:hidden}");
+    // Workspace + Left ActivityBar Layout
+    out.append(".workspace{flex:1;display:flex;min-height:0;overflow:visible}");
+    out.append(".actbar{width:52px;flex:0 0 52px;display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;border-right:1px solid var(--border);background:var(--surface);position:relative;z-index:30;overflow:visible}");
+    out.append(".act-btn{position:relative;width:36px;height:36px;padding:0;border-radius:var(--radius);border:1px solid transparent;background:transparent;color:var(--text-secondary);display:inline-flex;align-items:center;justify-content:center;transition:background-color var(--m-snappy) var(--ease),color var(--m-snappy) var(--ease),border-color var(--m-snappy) var(--ease),transform var(--m-snappy) var(--ease)}");
+    out.append(".act-btn:hover{background:var(--surface-muted);color:var(--ink)}");
+    out.append(".act-btn:active{transform:scale(.96)}");
+    out.append(".act-btn[aria-pressed=\"true\"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}");
+    out.append(".act-btn svg{width:18px;height:18px;display:block;pointer-events:none}");
+    out.append(".act-btn::after{content:attr(data-tip);position:absolute;left:calc(100% + 10px);top:50%;transform:translateY(-50%) translateX(-4px);opacity:0;pointer-events:none;background:var(--brand);color:var(--on-brand);padding:5px 9px;border-radius:6px;font:500 12px/1 var(--font);white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,.16);z-index:80;transition:opacity var(--m-snappy) var(--ease),transform var(--m-snappy) var(--ease)}");
+    out.append(".act-btn:hover::after,.act-btn:focus-visible::after{opacity:1;transform:translateY(-50%) translateX(0)}");
+    out.append(".stage{flex:1;display:flex;min-width:0;min-height:0;overflow:hidden}");
+    out.append(".shell{flex:1;display:flex;min-width:0;min-height:0;overflow:hidden}");
     out.append(".sidebar{width:348px;flex:0 0 348px;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--bg);min-height:0}");
     out.append(".sb-head{padding:12px;border-bottom:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px}");
     out.append(".search-wrap{position:relative;display:flex;align-items:center}");
@@ -184,6 +196,8 @@ fn append_kui_styles(out: u8[>..]&) {
     out.append("#kui-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}");
 
     out.append("@media(max-width:860px){.shell{flex-direction:column}.sidebar{width:100%;flex:0 0 260px;border-right:0;border-bottom:1px solid var(--border)}.gen-tag{display:none}}");
+    web_dashboard_k3s::append_k3s_styles(out);
+    web_dashboard_ci::append_ci_styles(out);
     out.append("</style>");
 }
 
@@ -199,9 +213,9 @@ fn append_kui_markup(out: u8[>..]&) {
     out.append("</svg>");
     out.append("<span class=\"lockup-sep\">/</span><span class=\"lockup-name\">kact</span>");
     out.append("</div>");
-    out.append("<span class=\"ws-pill\" id=\"ws-pill\"><span class=\"conn-dot\" id=\"conn-dot\"></span><b id=\"ws-name\">loading</b><span id=\"ws-mode\"></span></span>");
-    out.append("<span class=\"ready-meter\"><span id=\"ready-txt\">0 / 0 ready</span><span class=\"meter-track\"><span class=\"meter-fill\" id=\"meter-fill\"></span></span></span>");
-    out.append("<span class=\"gen-tag\" id=\"gen-tag\"></span>");
+    out.append("<span class=\"ws-pill dev-only\" id=\"ws-pill\"><span class=\"conn-dot\" id=\"conn-dot\"></span><b id=\"ws-name\">loading</b><span id=\"ws-mode\"></span></span>");
+    out.append("<span class=\"ready-meter dev-only\"><span id=\"ready-txt\">0 / 0 ready</span><span class=\"meter-track\"><span class=\"meter-fill\" id=\"meter-fill\"></span></span></span>");
+    out.append("<span class=\"gen-tag dev-only\" id=\"gen-tag\"></span>");
     out.append("</div>");
 
     out.append("<div class=\"tb-right\">");
@@ -212,8 +226,15 @@ fn append_kui_markup(out: u8[>..]&) {
     out.append("</div>");
     out.append("</header>");
 
-    // Main Split Shell
-    out.append("<div class=\"shell\">");
+    // Main Workspace: Left ActivityBar + Active Stage
+    out.append("<div class=\"workspace\">");
+    out.append("<nav class=\"actbar\" id=\"actbar\" aria-label=\"Primary navigation\">");
+    out.append("<button class=\"act-btn\" data-kui-control data-view=\"dev\" data-tip-i18n=\"modeDev\" data-tip=\"Dev\" aria-label=\"Dev\" aria-pressed=\"true\" onclick=\"setAppMode('dev')\"><svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 4.5L6.5 8 3 11.5M8 11.5h5\"/></svg></button>");
+    out.append("<button class=\"act-btn\" data-kui-control data-view=\"k3s\" data-tip-i18n=\"modeK3s\" data-tip=\"Cluster\" aria-label=\"Cluster\" aria-pressed=\"false\" onclick=\"setAppMode('k3s')\"><svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"2.5\" width=\"12\" height=\"4.5\" rx=\"1\"/><rect x=\"2\" y=\"9\" width=\"12\" height=\"4.5\" rx=\"1\"/><circle cx=\"4.6\" cy=\"4.75\" r=\".6\" fill=\"currentColor\"/><circle cx=\"4.6\" cy=\"11.25\" r=\".6\" fill=\"currentColor\"/></svg></button>");
+    out.append("<button class=\"act-btn\" data-kui-control data-view=\"ci\" data-tip-i18n=\"modeCi\" data-tip=\"CI\" aria-label=\"CI\" aria-pressed=\"false\" onclick=\"setAppMode('ci')\"><svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"8\" cy=\"8\" r=\"6\"/><path d=\"M6.5 5.4L10.8 8 6.5 10.6V5.4z\"/></svg></button>");
+    out.append("</nav>");
+    out.append("<div class=\"stage\">");
+    out.append("<div class=\"shell\" id=\"dev-shell\">");
     out.append("<aside class=\"sidebar\">");
     out.append("<div class=\"sb-head\">");
     out.append("<div class=\"search-wrap\">");
@@ -286,6 +307,9 @@ fn append_kui_markup(out: u8[>..]&) {
     out.append("</div></div></div>");
 
     out.append("<div id=\"kui-toast\" role=\"status\" aria-live=\"polite\"></div>");
+    web_dashboard_k3s::append_k3s_markup(out);
+    web_dashboard_ci::append_ci_markup(out);
+    out.append("</div></div>");
 }
 
 fn append_kui_script(out: u8[>..]&) {
@@ -325,7 +349,8 @@ fn append_kui_script(out: u8[>..]&) {
     out.append("document.getElementById('args-desc').innerHTML=t('argsDesc');");
     out.append("document.getElementById('stop-desc').innerHTML=t('stopDesc');");
     out.append("document.querySelectorAll('[data-i18n]').forEach(el=>{el.textContent=t(el.getAttribute('data-i18n'));});");
-    out.append("renderHeader();renderResources(true);renderInspector(true);renderLogs(true);syncSeg('status-seg','status-pill','data-sf',statusF);syncSeg('level-seg','level-pill','data-lv',levelF);}");
+    out.append("document.querySelectorAll('[data-tip-i18n]').forEach(el=>{const lb=t(el.getAttribute('data-tip-i18n'));el.setAttribute('data-tip',lb);el.setAttribute('aria-label',lb);});");
+    out.append("renderHeader();renderResources(true);renderInspector(true);renderLogs(true);syncSeg('status-seg','status-pill','data-sf',statusF);syncSeg('level-seg','level-pill','data-lv',levelF);if(typeof k3sRenderNav==='function'){k3sRenderNav(true);if(appMode==='k3s')k3sRender();}if(typeof ciRenderNav==='function'){ciRenderNav(true);if(appMode==='ci')ciRender();}}");
     out.append("function toggleLang(){applyLang(lang==='zh'?'en':'zh');}");
 
     out.append("function toast(msg){const el=document.getElementById('kui-toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),2000);}");
@@ -361,7 +386,7 @@ fn append_kui_script(out: u8[>..]&) {
 
     out.append("function openArgsModal(){document.getElementById('args-modal').classList.add('open');setTimeout(()=>document.getElementById('args-input').focus(),20);}");
     out.append("function openStopModal(){document.getElementById('stop-modal').classList.add('open');}");
-    out.append("function closeModals(){document.getElementById('args-modal').classList.remove('open');document.getElementById('stop-modal').classList.remove('open');}");
+    out.append("function closeModals(){document.querySelectorAll('.modal-backdrop.open').forEach(m=>m.classList.remove('open'));}");
     out.append("function submitArgs(){const v=(document.getElementById('args-input').value||'').trim();closeModals();ctrl('args','',{args:v},t('reloadingArgs'));}");
     out.append("function confirmStop(){closeModals();ctrl('down','',{},t('stopping'));}");
 
@@ -463,9 +488,11 @@ fn append_kui_script(out: u8[>..]&) {
     out.append("else if(e.key==='r'&&sel){runResAction('trigger',sel);}");
     out.append("else if(e.key==='j'||e.key==='k'){const rs=state.resources||[];if(!rs.length)return;const idx=rs.findIndex(x=>x.name===sel);const next=e.key==='j'?((idx+1)%rs.length):((idx<=0?rs.length:idx)-1);selectRes(rs[next].name);}});");
 
+    web_dashboard_k3s::append_k3s_script(out);
+    web_dashboard_ci::append_ci_script(out);
     out.append("window.addEventListener('resize',()=>{syncSeg('status-seg','status-pill','data-sf',statusF);syncSeg('level-seg','level-pill','data-lv',levelF);});");
-    out.append("(function init(){let th='light',lg=detectSysLang();try{th=localStorage.getItem('kui-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');lg=localStorage.getItem('kui-lang')||lg;}catch(e){}");
-    out.append("applyTheme(th);applyLang(lg);refresh(true);setInterval(()=>refresh(false),900);})();");
+    out.append("(function init(){let th='light',lg=detectSysLang(),vm='dev';try{th=localStorage.getItem('kui-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');lg=localStorage.getItem('kui-lang')||lg;vm=localStorage.getItem('kact-view')||'dev';}catch(e){}");
+    out.append("applyTheme(th);applyLang(lg);setAppMode(vm);if(vm==='dev')refresh(true);setInterval(()=>{if(appMode==='dev')refresh(false);},900);setInterval(()=>{if(appMode==='k3s'&&!k3sAbort&&!document.querySelector('.modal-backdrop.open'))k3sFetchActive(false);},10000);setInterval(()=>{if(appMode==='ci'&&!ciAbort&&!document.querySelector('.modal-backdrop.open')){const hasRun=ciOverview&&ciOverview.stats&&ciOverview.stats.running>0;if(hasRun||ciTab==='runs')ciFetchActive(false);}},1500);})();");
     out.append("</script></body></html>");
 }
 

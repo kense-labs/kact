@@ -20,6 +20,8 @@ import kboot_orm;
 import src.domain.workspace_ctx;
 import src.domain.session_ctx;
 import src.infrastructure.state_store;
+import src.infrastructure.k3s_admin;
+import src.infrastructure.ci_scheduler;
 import .web_dashboard;
 
 struct ControlServerCfg {
@@ -27,6 +29,7 @@ struct ControlServerCfg {
     port: i32 = 10350,
     db_path: u8[..255] = "",
     cancel_slot: i64 = -1,
+    k3s_target: k3s_admin::K3sTarget = k3s_admin::K3sTarget { .. },
 }
 
 struct RunningControlApi {
@@ -371,6 +374,211 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         }
     }
 
+    // 7. K3s Control Plane Read APIs (`GET /api/k3s/*`)
+    if method == "GET" && starts_with(path, "/api/k3s/") {
+        var kout: u8[>..] = [];
+        if path == "/api/k3s/overview" {
+            k3s_admin::query_overview_json(cfg.k3s_target, kout);
+            send_http(fd, 200, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/resources" {
+            var kind_v: u8[>..] = [];
+            var ns_v: u8[>..] = [];
+            let _ = query_param(qs, "kind", kind_v);
+            let _ = query_param(qs, "ns", ns_v);
+            let st = k3s_admin::query_resources_json(cfg.k3s_target, kind_v[..], ns_v[..], kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/pod-logs" {
+            var ns_v: u8[>..] = [];
+            var name_v: u8[>..] = [];
+            var tail_s: u8[>..] = [];
+            let _ = query_param(qs, "ns", ns_v);
+            let _ = query_param(qs, "name", name_v);
+            var tail: i64 = 200;
+            if query_param(qs, "tail", tail_s) {
+                let tv, ok = parse_int(tail_s[..]);
+                if ok { tail = tv; }
+            }
+            let st = k3s_admin::query_pod_logs_json(cfg.k3s_target, ns_v[..], name_v[..], tail, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/ops" {
+            var op_v: u8[>..] = [];
+            let _ = query_param(qs, "op", op_v);
+            let st = k3s_admin::query_op_json(cfg.k3s_target, op_v[..], kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+    }
+
+    // 8. K3s Control Plane Mutations (`POST /api/k3s/*`, CSRF / Origin / Host / JSON protected)
+    if method == "POST" && starts_with(path, "/api/k3s/") {
+        if !is_control_post_authorized(hdr_block, cfg.host[..], cfg.port) {
+            send_http(fd, 403, "application/json", "{\"error\":\"forbidden: cross-origin or missing application/json Content-Type\"}");
+            return;
+        }
+        var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+        let root, _ = json::parse(body, nodes, jbuf);
+        var kout: u8[>..] = [];
+        if path == "/api/k3s/apply" {
+            let yml, _ = json::as_string(json::member(root, "yaml"));
+            let st = k3s_admin::apply_yaml_json(cfg.k3s_target, yml, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/delete" {
+            let knd, _ = json::as_string(json::member(root, "kind"));
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let st = k3s_admin::delete_resource_json(cfg.k3s_target, knd, ns, nm, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/scale" {
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let reps, okr = json::as_i64(json::member(root, "replicas"));
+            let st = k3s_admin::scale_deployment_json(cfg.k3s_target, ns, nm, if okr { reps } else { -1 }, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/node-action" {
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let act, _ = json::as_string(json::member(root, "action"));
+            let st = k3s_admin::node_action_json(cfg.k3s_target, nm, act, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/namespace-create" {
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let st = k3s_admin::create_namespace_json(cfg.k3s_target, nm, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/exec" {
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let cmd, _ = json::as_string(json::member(root, "cmd"));
+            let st = k3s_admin::exec_pod_json(cfg.k3s_target, ns, nm, cmd, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/sa-token" {
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let st = k3s_admin::mint_sa_token_json(cfg.k3s_target, ns, nm, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/can-i" {
+            let vb, _ = json::as_string(json::member(root, "verb"));
+            let res, _ = json::as_string(json::member(root, "resource"));
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let st = k3s_admin::can_i_json(cfg.k3s_target, vb, res, ns, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+        if path == "/api/k3s/op" {
+            let op, _ = json::as_string(json::member(root, "op"));
+            let a1, _ = json::as_string(json::member(root, "arg1"));
+            let a2, _ = json::as_string(json::member(root, "arg2"));
+            let a3, _ = json::as_string(json::member(root, "arg3"));
+            let st = k3s_admin::mutate_op_json(cfg.k3s_target, op, a1, a2, a3, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
+    }
+
+    // 9. Unified CI Scheduler Read APIs (`GET /api/ci/*`)
+    if method == "GET" && starts_with(path, "/api/ci/") {
+        var cout: u8[>..] = [];
+        if path == "/api/ci/overview" {
+            ci_scheduler::query_overview_json(db, cfg.k3s_target, cout);
+            send_http(fd, 200, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/workflow-yaml" {
+            var wf_f: u8[>..] = [];
+            let _ = query_param(qs, "file", wf_f);
+            let st = ci_scheduler::query_workflow_yaml_json(cfg.k3s_target, wf_f[..], cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/run-logs" {
+            var id_s: u8[>..] = []; var af_s: u8[>..] = [];
+            var rid: i64 = 0; var aseq: i64 = 0;
+            if query_param(qs, "id", id_s) { let v, ok = parse_int(id_s[..]); if ok { rid = v; } }
+            if query_param(qs, "after", af_s) { let v, ok = parse_int(af_s[..]); if ok { aseq = v; } }
+            let st = ci_scheduler::query_run_logs_json(db, rid, aseq, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/runners" {
+            var ns_v: u8[>..] = [];
+            let _ = query_param(qs, "ns", ns_v);
+            let st = ci_scheduler::query_runners_json(cfg.k3s_target, ns_v[..], cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+    }
+
+    // 10. Unified CI Scheduler Mutations (`POST /api/ci/*`, CSRF protected)
+    if method == "POST" && starts_with(path, "/api/ci/") {
+        if !is_control_post_authorized(hdr_block, cfg.host[..], cfg.port) {
+            send_http(fd, 403, "application/json", "{\"error\":\"forbidden: cross-origin or missing application/json Content-Type\"}");
+            return;
+        }
+        var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+        let root, _ = json::parse(body, nodes, jbuf);
+        var cout: u8[>..] = [];
+        if path == "/api/ci/validate" {
+            let wf_f, _ = json::as_string(json::member(root, "file"));
+            let st = ci_scheduler::validate_workflows_json(cfg.k3s_target, wf_f, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/run" {
+            let wf, _ = json::as_string(json::member(root, "workflow"));
+            let jb, _ = json::as_string(json::member(root, "job"));
+            let ev, _ = json::as_string(json::member(root, "event"));
+            let be, _ = json::as_string(json::member(root, "backend"));
+            let ns, _ = json::as_string(json::member(root, "tenantNs"));
+            let dry, okd = json::as_bool(json::member(root, "dryrun"));
+            let conc, okc = json::as_i64(json::member(root, "concurrency"));
+            let st = ci_scheduler::start_ci_run_json(db, cfg.db_path[..], cfg.k3s_target, wf, jb, ev, be, ns, okd && dry, if okc { conc } else { 2 }, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/cancel" {
+            let rid, okr = json::as_i64(json::member(root, "id"));
+            if !okr || rid <= 0 {
+                send_http(fd, 400, "application/json", "{\"ok\":false,\"error\":\"invalid run id\"}");
+                return;
+            }
+            let ok = state_store::request_ci_run_cancel(db, rid);
+            send_http(fd, 200, "application/json", if ok { "{\"ok\":true}" } else { "{\"ok\":false}" });
+            return;
+        }
+        if path == "/api/ci/clear-runs" {
+            state_store::clear_finished_ci_runs(db);
+            send_http(fd, 200, "application/json", "{\"ok\":true}");
+            return;
+        }
+        if path == "/api/ci/spawn-runner" {
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let img, _ = json::as_string(json::member(root, "image"));
+            let cmd, _ = json::as_string(json::member(root, "cmd"));
+            let st = ci_scheduler::spawn_runner_pod_json(cfg.k3s_target, ns, nm, img, cmd, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+    }
+
     send_http(fd, 404, "application/json", "{\"error\":\"not found\"}");
 }
 
@@ -512,7 +720,9 @@ thread_fn control_api_worker(cfg: ControlServerCfg, listen_fd: i64) {
     }
 }
 
-fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControlApi&) -> bool {
+fn start_with_k3s(host: const u8[:], port: i32, db_path: const u8[:],
+                  base_dir: const u8[:], kubectl_bin: const u8[:], kubeconfig: const u8[:],
+                  srv: RunningControlApi&) -> bool {
     let eff_h = if host.len > 0 { host } else { "127.0.0.1" };
     let lfd = net::listen_tcp(eff_h, port);
     if lfd <= 0 { return false; }
@@ -522,6 +732,12 @@ fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControl
         port: port,
         db_path: kboot_ddd::clip(db_path, 255),
         cancel_slot: cslot,
+        k3s_target: k3s_admin::K3sTarget {
+            base_dir: kboot_ddd::clip(base_dir, 255),
+            kubectl_bin: kboot_ddd::clip(kubectl_bin, 255),
+            kubeconfig: kboot_ddd::clip(kubeconfig, 255),
+            ..
+        },
     };
     let tid = thread_spawn(control_api_worker, cfg, lfd);
     srv.host = kboot_ddd::clip(eff_h, 63);
@@ -531,6 +747,10 @@ fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControl
     srv.thread_id = tid;
     srv.active = true;
     return true;
+}
+
+fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControlApi&) -> bool {
+    return start_with_k3s(host, port, db_path, "", "", "", srv);
 }
 
 fn stop(srv: RunningControlApi&) {

@@ -84,6 +84,10 @@ fn resolve_kubeconfig(ws: const workspace_ctx::DevWorkspace&, base_dir: const u8
         let first = if col >= 0 { env_kc[..col] } else { env_kc[..] };
         if file_exists(first) { out.append(first); return true; }
     }
+    let c_k3s = path_join_rel(base_dir, ".k3s/kubeconfig.yaml");
+    if file_exists(c_k3s[..]) { out.append(c_k3s[..]); return true; }
+    let c0 = path_join_rel(base_dir, ".k3s-dev/kubeconfig.yaml");
+    if file_exists(c0[..]) { out.append(c0[..]); return true; }
     let c1 = path_join_rel(base_dir, "k3s-data/kubeconfig.yaml");
     if file_exists(c1[..]) { out.append(c1[..]); return true; }
     let c2 = path_join_rel(base_dir, "kubeconfig.yaml");

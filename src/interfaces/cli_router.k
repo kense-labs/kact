@@ -22,7 +22,7 @@ import src.application.actions_service;
 import .control_api;
 import .remote_client;
 
-let DEV_VERSION: const u8[:] = "0.3.2 (100% Pure-K KBoot 4-Layer DDD · KCL Dev Engine + GitHub Actions Runner)";
+let DEV_VERSION: const u8[:] = "0.4.0 (100% Pure-K KBoot 4-Layer DDD · Dev + K3s Control Plane + CI Scheduler)";
 
 // Command IDs
 let CMD_ROOT: i64         = 0;
@@ -163,9 +163,9 @@ fn run_up_or_ci(app: const cordis_cli::App&, inv: const cordis_cli::Invocation&,
     }
     defer kboot_orm::db_close(db);
 
-    // Start local :10350 Control API & Embedded Web Dashboard thread
+    // Start local :10350 Control API & Embedded Web Dashboard thread (with K3s Control Plane management)
     var api_srv = control_api::RunningControlApi { .. };
-    let api_ok = control_api::start(opts.host[..], opts.port, db_path[..], api_srv);
+    let api_ok = control_api::start_with_k3s(opts.host[..], opts.port, db_path[..], base_dir, kubectl_bin[..], kubeconfig[..], api_srv);
     if !api_ok {
         write_stderr(str("kact: warning: failed binding Control API on http://", opts.host[..], ":", opts.port, "\n"));
     }

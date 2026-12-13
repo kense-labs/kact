@@ -25,6 +25,30 @@ struct ControlCommand {
     payload: u8[..511] = "",
 }
 
+struct CiRunRecord {
+    id: i64 = 0,
+    workflow: u8[..127] = "",
+    job: u8[..63] = "",
+    event: u8[..31] = "push",
+    backend: u8[..15] = "host",     // host | kiri | k3s-pod
+    tenant_ns: u8[..63] = "default",
+    dryrun: bool = false,
+    concurrency: i32 = 2,
+    status: u8[..15] = "running",  // running | succeeded | failed | cancelled
+    exit_code: i32 = 0,
+    cancel_requested: bool = false,
+    pod_name: u8[..127] = "",
+    started_at_ms: i64 = 0,
+    finished_at_ms: i64 = 0,
+}
+
+struct CiRunLog {
+    seq: i64 = 0,
+    run_id: i64 = 0,
+    ts_ms: i64 = 0,
+    line: u8[..511] = "",
+}
+
 fn ensure_parent_dir(db_path: const u8[:]) {
     let sl = rfind(db_path, "/");
     if sl <= 0 { return; }
@@ -52,6 +76,9 @@ fn open_and_migrate(db_path: const u8[:]) -> kboot_orm::Db, kboot_ddd::DomainErr
     ddl.append("CREATE TABLE IF NOT EXISTS dev_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, resource_name TEXT NOT NULL, ts_ms INTEGER NOT NULL, level TEXT NOT NULL, line TEXT NOT NULL);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_dev_logs_res ON dev_logs(resource_name, seq);");
     ddl.append("CREATE TABLE IF NOT EXISTS dev_commands (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL DEFAULT '', processed INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS ci_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow TEXT NOT NULL, job TEXT NOT NULL DEFAULT '', event TEXT NOT NULL DEFAULT 'push', backend TEXT NOT NULL DEFAULT 'host', tenant_ns TEXT NOT NULL DEFAULT 'default', dryrun INTEGER NOT NULL DEFAULT 0, concurrency INTEGER NOT NULL DEFAULT 2, status TEXT NOT NULL DEFAULT 'running', exit_code INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0, pod_name TEXT NOT NULL DEFAULT '', started_at_ms INTEGER NOT NULL DEFAULT 0, finished_at_ms INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS ci_run_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, ts_ms INTEGER NOT NULL, line TEXT NOT NULL);");
+    ddl.append("CREATE INDEX IF NOT EXISTS idx_ci_run_logs_run ON ci_run_logs(run_id, seq);");
     let merr = kboot_orm::db_exec(db, ddl[..]);
     if kboot_ddd::is_err(merr) {
         kboot_orm::db_close(db);
@@ -276,4 +303,132 @@ fn drain_commands(db: const kboot_orm::Db&, out: ControlCommand[>..]&) {
         let _ = kboot_orm::db_rollback(db);
         out.clear();
     }
+}
+
+fn create_ci_run(db: const kboot_orm::Db&, r: const CiRunRecord&) -> i64 {
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO ci_runs(workflow, job, event, backend, tenant_ns, dryrun, concurrency, status, exit_code, cancel_requested, pod_name, started_at_ms, finished_at_ms) VALUES(?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, 0)");
+    if kboot_ddd::is_err(err) { return -1; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, r.workflow[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, r.job[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, r.event[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, r.backend[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 5, r.tenant_ns[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, if r.dryrun { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, r.concurrency);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 8, r.pod_name[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 9, kboot_ddd::now_ms());
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return -1; }
+    let id_stmt, ierr = kboot_orm::db_prepare(db, "SELECT last_insert_rowid()");
+    if kboot_ddd::is_err(ierr) { return -1; }
+    var rid: i64 = -1;
+    if kboot_orm::sqlite_step(id_stmt) == kboot_orm::SQLITE_ROW {
+        rid = kboot_orm::sqlite_col_int(id_stmt, 0);
+    }
+    kboot_orm::sqlite_finalize(id_stmt);
+    return rid;
+}
+
+fn set_ci_run_pod(db: const kboot_orm::Db&, run_id: i64, pod_name: const u8[:]) {
+    let stmt, err = kboot_orm::db_prepare(db, "UPDATE ci_runs SET pod_name = ? WHERE id = ?");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod_name);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, run_id);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+fn finish_ci_run(db: const kboot_orm::Db&, run_id: i64, status: const u8[:], exit_code: i32) {
+    let stmt, err = kboot_orm::db_prepare(db, "UPDATE ci_runs SET status = ?, exit_code = ?, finished_at_ms = ? WHERE id = ?");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, status);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, exit_code);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 3, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_int(stmt, 4, run_id);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+fn request_ci_run_cancel(db: const kboot_orm::Db&, run_id: i64) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, "UPDATE ci_runs SET cancel_requested = 1 WHERE id = ? AND status = 'running'");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, run_id);
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    return rc == kboot_orm::SQLITE_DONE;
+}
+
+fn is_ci_run_cancelled(db: const kboot_orm::Db&, run_id: i64) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT cancel_requested FROM ci_runs WHERE id = ?");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, run_id);
+    var res = false;
+    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        res = kboot_orm::sqlite_col_int(stmt, 0) != 0;
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    return res;
+}
+
+fn list_ci_runs(db: const kboot_orm::Db&, limit: i32, out: CiRunRecord[>..]&) {
+    out.clear();
+    let lim = if limit <= 0 { 50 } else if limit > 200 { 200 } else { limit };
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, workflow, job, event, backend, tenant_ns, dryrun, concurrency, status, exit_code, cancel_requested, pod_name, started_at_ms, finished_at_ms FROM ci_runs ORDER BY id DESC LIMIT ?");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, lim);
+    var b: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var r = CiRunRecord { .. };
+        r.id = kboot_orm::sqlite_col_int(stmt, 0);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 1, b); r.workflow = kboot_ddd::clip(b[..], 127);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 2, b); r.job = kboot_ddd::clip(b[..], 63);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); r.event = kboot_ddd::clip(b[..], 31);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); r.backend = kboot_ddd::clip(b[..], 15);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 5, b); r.tenant_ns = kboot_ddd::clip(b[..], 63);
+        r.dryrun = kboot_orm::sqlite_col_int(stmt, 6) != 0;
+        r.concurrency = kboot_orm::sqlite_col_int(stmt, 7) as! i32;
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 8, b); r.status = kboot_ddd::clip(b[..], 15);
+        r.exit_code = kboot_orm::sqlite_col_int(stmt, 9) as! i32;
+        r.cancel_requested = kboot_orm::sqlite_col_int(stmt, 10) != 0;
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 11, b); r.pod_name = kboot_ddd::clip(b[..], 127);
+        r.started_at_ms = kboot_orm::sqlite_col_int(stmt, 12);
+        r.finished_at_ms = kboot_orm::sqlite_col_int(stmt, 13);
+        out.push(r);
+    }
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+fn clear_finished_ci_runs(db: const kboot_orm::Db&) {
+    let _ = kboot_orm::db_exec(db, "DELETE FROM ci_run_logs WHERE run_id IN (SELECT id FROM ci_runs WHERE status != 'running'); DELETE FROM ci_runs WHERE status != 'running';");
+}
+
+fn append_ci_run_log(db: const kboot_orm::Db&, run_id: i64, line: const u8[:]) {
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO ci_run_logs(run_id, ts_ms, line) VALUES(?, ?, ?)");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, run_id);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, kboot_ddd::clip(line, 511)[..]);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+}
+
+fn query_ci_run_logs(db: const kboot_orm::Db&, run_id: i64, after_seq: i64, limit: i32, out: CiRunLog[>..]&) {
+    out.clear();
+    let lim = if limit <= 0 { 300 } else if limit > 1000 { 1000 } else { limit };
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT seq, run_id, ts_ms, line FROM ci_run_logs WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, run_id);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, after_seq);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 3, lim);
+    var b: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var e = CiRunLog { .. };
+        e.seq = kboot_orm::sqlite_col_int(stmt, 0);
+        e.run_id = kboot_orm::sqlite_col_int(stmt, 1);
+        e.ts_ms = kboot_orm::sqlite_col_int(stmt, 2);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); e.line = kboot_ddd::clip(b[..], 511);
+        out.push(e);
+    }
+    kboot_orm::sqlite_finalize(stmt);
 }

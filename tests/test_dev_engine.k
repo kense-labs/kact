@@ -15,6 +15,8 @@ import kact.src.infrastructure.kcl_loader;
 import kact.src.infrastructure.state_store;
 import kact.src.infrastructure.file_watcher;
 import kact.src.infrastructure.k8s_adapter;
+import kact.src.infrastructure.k3s_admin;
+import kact.src.infrastructure.ci_scheduler;
 import kact.src.infrastructure.kiri_builder;
 import kact.src.interfaces.control_api;
 import kact.src.interfaces.remote_client;
@@ -164,6 +166,29 @@ fn main() {
     let dt_hol = kboot_ddd::now_ms() - t_hol0;
     net::close(idle_fd);
     assert_true(sc_hol == 200 && dt_hol < 300, "idle preconnect socket did not stall /healthz");
+
+    // 4i. K3s Control Plane admin endpoints & validation
+    assert_true(k3s_admin::is_safe_k8s_name("kube-system"), "valid k8s name");
+    assert_true(!k3s_admin::is_safe_k8s_name("../etc/passwd"), "path traversal rejected");
+    assert_true(!k3s_admin::is_safe_k8s_name("--all-namespaces"), "leading dash flag rejected");
+    var kpath: u8[>..] = [];
+    assert_true(k3s_admin::build_resource_api_path("pods", "kspace", kpath) && kpath[..] == "/api/v1/namespaces/kspace/pods", "pods path");
+    assert_true(k3s_admin::build_resource_api_path("deployments", "", kpath) && kpath[..] == "/apis/apps/v1/deployments", "deployments cluster path");
+    assert_true(!k3s_admin::build_resource_api_path("unknown", "", kpath), "unknown kind rejected");
+    let sc_k3s_ov = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/k3s/overview", "", body);
+    assert_true(sc_k3s_ov == 200 && find(body[..], "\"connected\":") >= 0, "GET /api/k3s/overview returns JSON");
+    let sc_k3s_bad = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/k3s/resources?kind=badkind", "", body);
+    assert_true(sc_k3s_bad == 400, "invalid K3s resource kind returns 400");
+    let sc_k3s_del_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/k3s/delete", "{\"kind\":\"pod\",\"ns\":\"default\",\"name\":\"--all\"}", body);
+    assert_true(sc_k3s_del_bad == 400, "flag-like resource name rejected on POST /api/k3s/delete");
+
+    // 4j. CI Scheduler endpoints & input validation
+    assert_true(ci_scheduler::is_safe_wf_rel("release.yml"), "valid workflow filename");
+    assert_true(!ci_scheduler::is_safe_wf_rel("../secret.yml"), "workflow path traversal rejected");
+    let sc_ci_ov = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/ci/overview", "", body);
+    assert_true(sc_ci_ov == 200 && find(body[..], "\"workflows\":[") >= 0 && find(body[..], "\"runs\":[") >= 0, "GET /api/ci/overview returns workflows & runs JSON");
+    let sc_ci_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/ci/run", "{\"workflow\":\"../evil.yml\",\"event\":\"push\"}", body);
+    assert_true(sc_ci_bad == 400, "POST /api/ci/run rejects path traversal workflow");
 
     control_api::stop(api_srv);
     kboot_orm::db_close(db);
