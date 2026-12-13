@@ -406,6 +406,51 @@ fn parse_clen(hdr: const u8[:]) -> i64 {
     return 0;
 }
 
+struct PendingConn {
+    fd: i64 = -1,
+    accepted_ms: i64 = 0,
+}
+
+fn serve_connection(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, fd: i64, raw: u8[>..]&) {
+    let _ = net::set_timeout(fd, 500, 3000);
+    raw.clear();
+    var hend: i64 = -1;
+    var clen: i64 = 0;
+    var too_large = false;
+    for _ in 64 {
+        let n = net::read(fd, raw, 16384);
+        if n <= 0 { break; }
+        if hend < 0 {
+            hend = find_hdr_end(raw[..]);
+            if hend >= 0 {
+                clen = parse_clen(raw[..hend]);
+                if clen > 1048576 { too_large = true; break; }
+            } else if raw.len > 32768 {
+                too_large = true;
+                break;
+            }
+        }
+        if raw.len > 1081344 { too_large = true; break; }
+        if hend >= 0 && raw.len >= hend + 4 + clen { break; }
+    }
+    if too_large {
+        send_http(fd, 413, "application/json", "{\"error\":\"request body too large\"}");
+    } else if hend > 0 {
+        let nl = find(raw[..hend], "\r\n");
+        let rline = if nl >= 0 { raw[..nl] } else { raw[..hend] };
+        let hdr_block = if nl >= 0 && nl + 2 <= hend { raw[nl + 2..hend] } else { "" };
+        let sp1 = find(rline, " ");
+        if sp1 > 0 {
+            let method = rline[..sp1];
+            let rest = rline[sp1 + 1..];
+            let sp2 = find(rest, " ");
+            let target = if sp2 > 0 { rest[..sp2] } else { rest };
+            let body = if hend + 4 + clen <= raw.len { raw[hend + 4..hend + 4 + clen] } else { raw[hend + 4..] };
+            handle_request(db, cfg, hdr_block, method, target, body, fd);
+        }
+    }
+}
+
 thread_fn control_api_worker(cfg: ControlServerCfg, listen_fd: i64) {
     var db, oerr = state_store::open_and_migrate(cfg.db_path[..]);
     if kboot_ddd::is_err(oerr) {
@@ -416,47 +461,54 @@ thread_fn control_api_worker(cfg: ControlServerCfg, listen_fd: i64) {
     defer net::close(listen_fd);
 
     var raw: u8[>..] = [];
+    // Track accepted connections so idle browser preconnect sockets never head-of-line block real requests.
+    var pending: PendingConn[>..] = [];
     while !is_cancelled() && (cfg.cancel_slot < 0 || !cancel_slot_get(cfg.cancel_slot)) {
-        let fd = net::accept(listen_fd, 200);
-        if fd <= 0 { continue; }
-        let _ = net::set_timeout(fd, 2000, 3000);
-        raw.clear();
-        var hend: i64 = -1;
-        var clen: i64 = 0;
-        var too_large = false;
-        for _ in 64 {
-            let n = net::read(fd, raw, 16384);
-            if n <= 0 { break; }
-            if hend < 0 {
-                hend = find_hdr_end(raw[..]);
-                if hend >= 0 {
-                    clen = parse_clen(raw[..hend]);
-                    if clen > 1048576 { too_large = true; break; }
-                } else if raw.len > 32768 {
-                    too_large = true;
-                    break;
+        for accept_i in 8 {
+            let wait_ms: i32 = if accept_i == 0 && pending.len == 0 { 50 } else { 0 };
+            let fd = net::accept(listen_fd, wait_ms);
+            if fd <= 0 { break; }
+            let now_acc = kboot_ddd::now_ms();
+            if pending.len >= 16 {
+                var oldest: i64 = 0;
+                for j in 1..pending.len {
+                    if pending[j].accepted_ms < pending[oldest].accepted_ms { oldest = j; }
                 }
-            }
-            if raw.len > 1081344 { too_large = true; break; }
-            if hend >= 0 && raw.len >= hend + 4 + clen { break; }
-        }
-        if too_large {
-            send_http(fd, 413, "application/json", "{\"error\":\"request body too large\"}");
-        } else if hend > 0 {
-            let nl = find(raw[..hend], "\r\n");
-            let rline = if nl >= 0 { raw[..nl] } else { raw[..hend] };
-            let hdr_block = if nl >= 0 && nl + 2 <= hend { raw[nl + 2..hend] } else { "" };
-            let sp1 = find(rline, " ");
-            if sp1 > 0 {
-                let method = rline[..sp1];
-                let rest = rline[sp1 + 1..];
-                let sp2 = find(rest, " ");
-                let target = if sp2 > 0 { rest[..sp2] } else { rest };
-                let body = if hend + 4 + clen <= raw.len { raw[hend + 4..hend + 4 + clen] } else { raw[hend + 4..] };
-                handle_request(db, cfg, hdr_block, method, target, body, fd);
+                net::close(pending[oldest].fd);
+                pending[oldest] = PendingConn { fd: fd, accepted_ms: now_acc };
+            } else {
+                pending.push(PendingConn { fd: fd, accepted_ms: now_acc });
             }
         }
-        net::close(fd);
+
+        var served_any = false;
+        let now = kboot_ddd::now_ms();
+        var i: i64 = 0;
+        while i < pending.len {
+            let p = net::poll_read(pending[i].fd, 0);
+            if p > 0 {
+                let cfd = pending[i].fd;
+                let last = pending.len - 1;
+                if i < last { pending[i] = pending[last]; }
+                let _ = pending.pop();
+                serve_connection(db, cfg, cfd, raw);
+                net::close(cfd);
+                served_any = true;
+            } else if p < 0 || (now - pending[i].accepted_ms) >= 2500 {
+                net::close(pending[i].fd);
+                let last = pending.len - 1;
+                if i < last { pending[i] = pending[last]; }
+                let _ = pending.pop();
+            } else {
+                i += 1;
+            }
+        }
+        if !served_any && pending.len > 0 {
+            sleep_ms(5);
+        }
+    }
+    for k in pending.len {
+        net::close(pending[k].fd);
     }
 }
 

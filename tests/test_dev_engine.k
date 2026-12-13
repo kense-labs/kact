@@ -155,6 +155,16 @@ fn main() {
     workspace_ctx::replace_workspace(ws, ws2);
     assert_true(ws.name[..] == "reloaded-ws" && ws.resources.len == 0, "replace_workspace updates root struct");
 
+    // 4h. Idle browser preconnect socket must not head-of-line block Control API requests
+    let idle_fd = net::connect_tcp("127.0.0.1", 19355, 1000);
+    assert_true(idle_fd > 0, "connect idle preconnect socket");
+    sleep_ms(30);
+    let t_hol0 = kboot_ddd::now_ms();
+    let sc_hol = remote_client::http_call("127.0.0.1", 19355, "GET", "/healthz", "", body);
+    let dt_hol = kboot_ddd::now_ms() - t_hol0;
+    net::close(idle_fd);
+    assert_true(sc_hol == 200 && dt_hol < 300, "idle preconnect socket did not stall /healthz");
+
     control_api::stop(api_srv);
     kboot_orm::db_close(db);
     let _ = delete_file(db_path[..]);
