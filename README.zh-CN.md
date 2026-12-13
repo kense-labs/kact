@@ -122,7 +122,7 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 
 Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$HOME/.local/bin/kact`。容器作业需要另外安装并启动 Kiri。
 
-> **搭配 K3s 使用？** `kact v0.3.1` 已作为独立伴生命令同捆在 [`kense-labs/k3s` `v1.37.5`](https://github.com/kense-labs/k3s/releases/tag/v1.37.5) 发行包中 —— 既可直接执行 `kact up` / `kact down`，也可通过 `k3s kact ...` 透传调用。
+> **搭配 K3s 使用？** `kact v0.3.2` 已作为独立伴生命令同捆在 [`kense-labs/k3s` `v1.37.6`](https://github.com/kense-labs/k3s/releases/tag/v1.37.6) 发行包中 —— 既可直接执行 `kact up` / `kact down`，也可通过 `k3s kact ...` 透传调用。
 
 ## 构建
 
