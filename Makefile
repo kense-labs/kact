@@ -6,10 +6,10 @@ SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/applicat
 all: lock audit build/kact
 
 lock:
-	@if "$(K)" help 2>&1 | grep -qw lock; then "$(K)" lock; fi
+	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+lock([[:space:]]|$$)'; then "$(K)" lock; fi
 
 audit:
-	@if "$(K)" help 2>&1 | grep -qw audit; then "$(K)" audit; fi
+	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+audit([[:space:]]|$$)'; then "$(K)" audit; fi
 
 verify:
 	$(PYTHON) verification/verify.py
