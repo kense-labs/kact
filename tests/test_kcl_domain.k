@@ -180,6 +180,11 @@ fn test_live_update_policy_and_session_state() {
     let rq2 = session_ctx::finish_build(states[1], true, true, "", 350);
     assert_true(!rq2 && states[1].live_update_count == 1, "live update counted");
     states[1].runtime_status = session_ctx::RT_OK;
+    assert_true(session_ctx::local_budget_ms(false, 123, 600000) == 120000, "dev command timeout");
+    assert_true(session_ctx::local_budget_ms(true, 7000, 600000) == 593000, "CI remaining time");
+    assert_true(session_ctx::local_budget_ms(true, 9900, 10000) == 100, "CI short deadline");
+    assert_true(session_ctx::local_budget_ms(true, 10000, 10000) == 0, "CI deadline reached");
+    assert_true(session_ctx::local_budget_ms(true, 10001, 10000) == 0, "CI deadline expired");
     assert_true(session_ctx::evaluate_ci_verdict(ws, states[..], 350, 10000) == session_ctx::CI_PASS, "CI PASS");
 
     // Disable api -> trigger must return conflict

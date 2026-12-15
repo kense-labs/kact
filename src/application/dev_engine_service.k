@@ -143,7 +143,7 @@ fn stop_resource_proc(res_name: const u8[:], procs: local_process::RunningProc[>
 }
 
 // Execute a single build/deploy/live_update/local step for resource `idx`
-fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
+fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
                            ws: const workspace_ctx::DevWorkspace&, base_dir: const u8[:],
                            kubectl_bin: const u8[:], kubeconfig: const u8[:],
                            has_kiri: bool, kiri_ep: const kiri::Endpoint&,
@@ -165,7 +165,7 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
         if r.cmd.len > 0 {
             emit_log(db, stream, r.name[..], "info", str("running local cmd: ", r.cmd[..])[..]);
             var out: u8[>..] = [];
-            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", 120000, out);
+            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", budget, out);
             emit_multiline_logs(db, stream, r.name[..], if rc == 0 { "info" } else { "error" }, out[..]);
             if rc != 0 {
                 ok = false;
@@ -686,7 +686,9 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         for ri in ws.resources.len {
             if is_cancelled() { break; }
             if scheduler_ctx::check_resource_runnable(ws, states[..], ri as! i32, 0, hold) {
-                execute_resource_update(db, opts.stream, ws, base_dir, kubectl_bin, kubeconfig,
+                let budget = session_ctx::local_budget_ms(ci_mode, kboot_ddd::now_ms() - sess.started_at_ms, timeout_ms);
+                if budget == 0 { break; }
+                execute_resource_update(db, opts.stream, budget, ws, base_dir, kubectl_bin, kubeconfig,
                                         has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs);
             } else if hold.len > 0 && states[ri].hold_reason[..] != hold[..] {
                 states[ri].hold_reason = kboot_ddd::clip(hold[..], 127);
