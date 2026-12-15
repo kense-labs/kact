@@ -38,11 +38,11 @@ fn main() {
     // 1. Write kact.kcl + included sub/extra.kcl (verifies cross-file resource_deps AND root arg inheritance!)
     let main_kcl = str(tmp_root[..], "/kact.kcl");
     let sub_kcl = str(tmp_root[..], "/sub/extra.kcl");
-    assert_true(write_file(sub_kcl[..], "local_resource \"lint\" { cmd = \"echo ${arg.msg}\", deps = [\"./src\"] }\n"), "write sub kcl");
+    assert_true(write_file(sub_kcl[..], "local_resource \"lint\" { sidebar = false, cmd = \"echo ${arg.msg}\", deps = [\"./src\"] }\n"), "write sub kcl");
     var msrc: u8[>..] = [];
     msrc.append("args { msg = \"from-root-arg\" }\n");
     msrc.append("workspace { name = \"it-ws\", include = [\"sub/extra.kcl\"], ignore = [\".git\"] }\n");
-    msrc.append("k8s_resource \"api\" { workload = \"api\", resource_deps = [\"lint\"], port_forwards = [\"8080:8080\"] }\n");
+    msrc.append("k8s_resource \"api\" { workload = \"api\", labels = [\"backend\", \"api\"], resource_deps = [\"lint\"], port_forwards = [\"8080:8080\"] }\n");
     assert_true(write_file(main_kcl[..], msrc[..]), "write main kcl");
     assert_true(write_file(str(tmp_root[..], "/src/a.txt")[..], "v1"), "write a.txt");
 
@@ -70,6 +70,9 @@ fn main() {
     var db, derr = state_store::open_and_migrate(db_path[..]);
     assert_true(!kboot_ddd::is_err(derr), "open_and_migrate");
     var sess = session_ctx::SessionState { workspace_name: ws.name, mode: "up", started_at_ms: 1000, global_gen: 1, kcl_path: kboot_ddd::clip(main_kcl[..], 255), .. };
+    var ad_json: u8[>..] = [];
+    session_ctx::format_arg_defs_json(ws, ad_json);
+    sess.arg_defs_json = kboot_ddd::clip(ad_json[..], 1023);
     assert_true(!kboot_ddd::is_err(state_store::save_session(db, sess)), "save_session");
     var states: session_ctx::ResourceState[>..] = [];
     session_ctx::init_resource_states(ws, states);
@@ -87,6 +90,18 @@ fn main() {
 
     var body: u8[>..] = [];
     let sc_ui = remote_client::http_call("127.0.0.1", 19355, "GET", "/", "", body);
+    assert_true(find(body[..], "id=\"dev-shell\"") >= 0 && find(body[..], "id=\"actbar\"") < 0 &&
+        find(body[..], "setAppMode") < 0 && find(body[..], "kact-view") < 0 &&
+        find(body[..], "/api/ci/") < 0, "Web Dashboard opens only the development workspace");
+    assert_true(find(body[..], "data-kui-control=\"button\"") >= 0 &&
+        find(body[..], "data-kui-control=\"field\" type=\"search\"") >= 0, "KUI web controls");
+    assert_true(find(body[..], ".map(endpointLink)") >= 0 &&
+        find(body[..], ".ep-chip>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}") >= 0 &&
+        find(body[..], "data-kui-tip=\"${url}\"") >= 0, "Long endpoints keep a single line and expose the full URL");
+    assert_true(find(body[..], "class=\"stage-toggle") >= 0 &&
+        find(body[..], "edgeList(graph.needs.get(cur.name),graph)") >= 0 &&
+        find(body[..], "edgeList(graph.children.get(cur.name),graph,true)") >= 0,
+        "Resource stages and overview dependency navigation");
     assert_true(sc_ui == 200 && find(body[..], "kact dev dashboard") >= 0, "GET / returns Web Dashboard");
 
     let sc_h = remote_client::http_call("127.0.0.1", 19355, "GET", "/healthz", "", body);
@@ -94,6 +109,19 @@ fn main() {
 
     let sc_v = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/v1alpha1/view", "", body);
     assert_true(sc_v == 200 && find(body[..], "\"it-ws\"") >= 0 && find(body[..], "api-123456") >= 0, "GET /api/v1alpha1/view");
+    assert_true(find(body[..], "\"argDefs\":[{\"name\":\"msg\"") >= 0 && find(body[..], "\"default\":\"from-root-arg\"") >= 0, "view exposes argDefs metadata");
+    assert_true(find(body[..], "\"localPort\":8080") >= 0 && find(body[..], "\"resourceDeps\":[\"lint\"]") >= 0 && find(body[..], "\"lastFinishMs\":") >= 0, "view exposes resource spec & lastFinishMs");
+
+    assert_true(find(body[..], "\"labels\":[\"backend\",\"api\"]") >= 0, "view preserves group and secondary label order");
+
+    assert_true(find(body[..], "\"oneShot\":true") >= 0 && find(body[..], "\"oneShot\":false") >= 0,
+        "View distinguishes local tasks from services");
+
+    assert_true(find(body[..], "\"sidebar\":false") >= 0 && find(body[..], "\"sidebar\":true") >= 0,
+        "Sidebar visibility defaults to true and keeps hidden resources in the runtime view");
+
+    assert_true(find(body[..], "\"declarationOrder\":0") >= 0 && find(body[..], "\"declarationOrder\":1") >= 0,
+        "View exposes KCL declaration order for resources in the same stage");
 
     let sc_t = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/control/trigger", "{\"name\":\"api\",\"force\":true}", body);
     assert_true(sc_t == 200, "POST /api/control/trigger");

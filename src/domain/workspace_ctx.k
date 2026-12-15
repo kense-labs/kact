@@ -93,6 +93,7 @@ struct DevResource {
     deps: u8[..255][..16] = [],
     readiness_url: u8[..255] = "",
     // Shared scheduling & UI fields
+    sidebar: bool = true,
     labels: u8[..63][..8] = [],
     resource_deps: u8[..63][..16] = [],
     port_forwards: PortForwardSpec[..8] = [],
@@ -645,6 +646,13 @@ fn compile_kcl_doc_ex(doc: const kcl_ctx::KclDoc&,
                 if tmp[..] == "manual" { res.trigger_mode = TRIGGER_MANUAL; }
                 else if tmp[..] == "auto" { res.trigger_mode = TRIGGER_AUTO; }
                 else { return kboot_ddd::err_validation("trigger_mode", str("invalid trigger_mode: ", tmp[..])[..]); }
+            }
+            let sb = kcl_ctx::find_child(doc, cur, "sidebar");
+            if sb >= 0 {
+                if doc.nodes[sb].kind != kcl_ctx::KCL_BOOL {
+                    return kboot_ddd::err_validation("sidebar", "expected true or false");
+                }
+                res.sidebar = doc.nodes[sb].bool_val;
             }
             let ai = kcl_ctx::find_child(doc, cur, "auto_init");
             if ai >= 0 {

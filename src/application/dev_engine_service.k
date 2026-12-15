@@ -482,12 +482,15 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                 kubectl_bin: const u8[:], kubeconfig: const u8[:],
                 has_kiri: bool, kiri_ep: const kiri::Endpoint&) -> i32 {
     var ws = ws_init;
+    var ad_buf: u8[>..] = [];
+    session_ctx::format_arg_defs_json(ws, ad_buf);
     var sess = session_ctx::SessionState {
         workspace_name: ws.name,
         mode: opts.mode,
         started_at_ms: kboot_ddd::now_ms(),
         global_gen: 1,
         kcl_path: kboot_ddd::clip(kcl_path, 255),
+        arg_defs_json: kboot_ddd::clip(ad_buf[..], 4095),
         ..
     };
 
@@ -589,6 +592,9 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                         // Reconcile state vectors for the new workspace
                         var next_states: session_ctx::ResourceState[>..] = [];
                         session_ctx::init_resource_states(next_ws, next_states);
+                        var ad_buf2: u8[>..] = [];
+                        session_ctx::format_arg_defs_json(next_ws, ad_buf2);
+                        sess.arg_defs_json = kboot_ddd::clip(ad_buf2[..], 4095);
                         sess.global_gen += 1;
                         for ni in next_ws.resources.len {
                             let old_idx = workspace_ctx::find_resource_idx(ws, next_ws.resources[ni].name[..]);

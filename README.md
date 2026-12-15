@@ -60,6 +60,10 @@ local_resource "frontend" {
 }
 ```
 
+The sidebar defaults to dependency stages, with KCL declaration order breaking ties. Hidden resources still participate in dependency resolution. Choose **By label** to group services by their first label. Local resources without a `serve_cmd` appear under **Development tasks**, collapsed by default. Filters reveal matching tasks. Open a resource’s overview to follow dependencies, open endpoints, or filter by a tag. For example, `labels = ["backend", "api"]` places a resource in backend and makes it filterable by either label. Combine an exact label with search and status filters. Choose **By stage** to see the order defined by `resource_deps`.
+
+Set `sidebar = false` inside a resource block to exclude it from sidebar lists, filters, counts and bulk triggers. Scheduling, logs and the full dependency graph remain available.
+
 Run and control the live workspace (first-class support for pure-K `./k3s`, any `kubectl`-accessible cluster, or pure local stacks without K8s):
 
 ```sh

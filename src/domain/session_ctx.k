@@ -5,6 +5,7 @@
 namespace session_ctx;
 
 import std;
+import json;
 import kboot_ddd;
 import .workspace_ctx;
 
@@ -53,6 +54,7 @@ struct ResourceState {
     last_start_ms: i64 = 0,
     last_finish_ms: i64 = 0,
     last_duration_ms: i64 = 0,
+    spec_json: u8[..4095] = "",
 }
 
 struct SessionState {
@@ -62,6 +64,7 @@ struct SessionState {
     global_gen: i64 = 0,
     kcl_path: u8[..255] = "kact.kcl",
     kcl_error: u8[..255] = "",
+    arg_defs_json: u8[..4095] = "",
     active_builds: i32 = 0,
     shutting_down: bool = false,
 }
@@ -82,14 +85,61 @@ fn runtime_status_str(st: i32) -> const u8[:] {
     return "none";
 }
 
+fn format_resource_spec_json(r: const workspace_ctx::DevResource&, one_shot: bool, declaration_order: i64, out: u8[>..]&) {
+    out.clear();
+    out.append("{\"ns\":"); json::format_string(out, if r.ns.len > 0 { r.ns[..] } else { "default" });
+    out.append(",\"dir\":"); json::format_string(out, r.dir[..]);
+    out.append(",\"readinessUrl\":"); json::format_string(out, r.readiness_url[..]);
+    out.append(",\"triggerMode\":"); json::format_string(out, if r.trigger_mode == workspace_ctx::TRIGGER_MANUAL { "manual" } else { "auto" });
+    out.append(",\"sidebar\":"); out.append(if r.sidebar { "true" } else { "false" });
+    format(out, ",\"declarationOrder\":", declaration_order);
+    out.append(",\"oneShot\":"); out.append(if one_shot { "true" } else { "false" });
+    out.append(",\"labels\":[");
+    for i in r.labels.len { if i > 0 { out.push(','); } json::format_string(out, r.labels[i][..]); }
+    out.append("],\"resourceDeps\":[");
+    for i in r.resource_deps.len { if i > 0 { out.push(','); } json::format_string(out, r.resource_deps[i][..]); }
+    out.append("],\"links\":[");
+    for i in r.links.len {
+        if i > 0 { out.push(','); }
+        out.append("{\"name\":"); json::format_string(out, r.links[i].name[..]);
+        out.append(",\"url\":"); json::format_string(out, r.links[i].url[..]);
+        out.push('}');
+    }
+    out.append("],\"portForwards\":[");
+    for i in r.port_forwards.len {
+        if i > 0 { out.push(','); }
+        out.append("{\"host\":"); json::format_string(out, if r.port_forwards[i].host.len > 0 { r.port_forwards[i].host[..] } else { "127.0.0.1" });
+        format(out, ",\"localPort\":", r.port_forwards[i].local_port, ",\"containerPort\":", r.port_forwards[i].container_port, "}");
+    }
+    out.append("],\"watchPaths\":[");
+    for i in r.deps.len { if i > 0 { out.push(','); } json::format_string(out, r.deps[i][..]); }
+    out.append("]}");
+}
+
+fn format_arg_defs_json(ws: const workspace_ctx::DevWorkspace&, out: u8[>..]&) {
+    out.clear();
+    out.push('[');
+    for i in ws.arg_defs.len {
+        if i > 0 { out.push(','); }
+        out.append("{\"name\":"); json::format_string(out, ws.arg_defs[i].name[..]);
+        out.append(",\"type\":"); json::format_string(out, ws.arg_defs[i].arg_type[..]);
+        out.append(",\"default\":"); json::format_string(out, ws.arg_defs[i].default_val[..]);
+        out.append(",\"usage\":"); json::format_string(out, ws.arg_defs[i].usage[..]);
+        out.push('}');
+    }
+    out.push(']');
+}
+
 fn init_resource_states(ws: const workspace_ctx::DevWorkspace&, states: ResourceState[>..]&) {
     states.clear();
+    var spec_buf: u8[>..] = [];
     for i in ws.resources.len {
         let r = ws.resources[i];
         let is_oneshot_local = (r.kind == workspace_ctx::RES_LOCAL && r.serve_cmd.len == 0);
         let init_rt = if is_oneshot_local { RT_NOT_APPLICABLE } else { RT_NONE };
         let init_upd = if r.auto_init { UPD_PENDING } else { UPD_NONE };
         let init_gen: i64 = if r.auto_init { 1 } else { 0 };
+        format_resource_spec_json(r, is_oneshot_local, i, spec_buf);
         states.push(ResourceState {
             name: r.name,
             kind: r.kind,
@@ -102,6 +152,7 @@ fn init_resource_states(ws: const workspace_ctx::DevWorkspace&, states: Resource
             active_gen: 0,
             completed_gen: 0,
             force_full_rebuild: r.auto_init,
+            spec_json: kboot_ddd::clip(spec_buf[..], 4095),
             ..
         });
     }

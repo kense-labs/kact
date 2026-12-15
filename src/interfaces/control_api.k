@@ -62,7 +62,10 @@ fn format_resource_json(r: const session_ctx::ResourceState&, out: u8[>..]&) {
     out.append(",\"podIP\":"); json_esc(out, r.last_pod_ip[..]);
     out.append(",\"lastError\":"); json_esc(out, r.last_error[..]);
     out.append(",\"holdReason\":"); json_esc(out, r.hold_reason[..]);
-    format(out, ",\"lastDurationMs\":", r.last_duration_ms, "}");
+    format(out, ",\"lastFinishMs\":", r.last_finish_ms, ",\"lastDurationMs\":", r.last_duration_ms);
+    out.append(",\"spec\":");
+    if r.spec_json.len >= 2 && r.spec_json[0] == '{' && r.spec_json[r.spec_json.len - 1] == '}' { out.append(r.spec_json[..]); } else { out.append("null"); }
+    out.push('}');
 }
 
 fn format_session_json(s: const session_ctx::SessionState&, out: u8[>..]&) {
@@ -71,7 +74,10 @@ fn format_session_json(s: const session_ctx::SessionState&, out: u8[>..]&) {
     out.append(",\"kclPath\":"); json_esc(out, s.kcl_path[..]);
     out.append(",\"kclError\":"); json_esc(out, s.kcl_error[..]);
     format(out, ",\"startedAtMs\":", s.started_at_ms, ",\"globalGen\":", s.global_gen);
-    format(out, ",\"shuttingDown\":", if s.shutting_down { "true" } else { "false" }, "}");
+    format(out, ",\"shuttingDown\":", if s.shutting_down { "true" } else { "false" });
+    out.append(",\"argDefs\":");
+    if s.arg_defs_json.len >= 2 && s.arg_defs_json[0] == '[' && s.arg_defs_json[s.arg_defs_json.len - 1] == ']' { out.append(s.arg_defs_json[..]); } else { out.append("[]"); }
+    out.push('}');
 }
 
 fn format_logs_json(logs: const state_store::LogEntry[:], out: u8[>..]&) {
