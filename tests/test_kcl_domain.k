@@ -113,6 +113,15 @@ fn test_dag_cycle_and_syntax_errors() {
     assert_true(find(berr.message[..], "line 1") >= 0, "diagnostic includes line number");
 }
 
+fn reject_cmd_timeout(source: const u8[:]) {
+    var doc = kcl_ctx::KclDoc { .. };
+    assert_true(!kboot_ddd::is_err(kcl_ctx::parse(source, doc)), "valid KCL syntax");
+    var keys: u8[..63][>..] = []; var vals: u8[..255][>..] = [];
+    var ws = workspace_ctx::DevWorkspace { .. };
+    let err = workspace_ctx::compile_kcl_doc(doc, keys[..], vals[..], keys[..], vals[..], ws);
+    assert_true(kboot_ddd::is_err(err) && err.field[..] == "cmd_timeout_sec", "invalid command timeout rejected");
+}
+
 fn test_live_update_policy_and_session_state() {
     var src: u8[>..] = [];
     src.append("workspace { name = \"lu-test\", ignore = [\"**/*_test.go\"] }\n");
@@ -201,6 +210,10 @@ fn test_live_update_policy_and_session_state() {
 fn main() {
     test_kcl_parse_and_compile();
     test_dag_cycle_and_syntax_errors();
+    reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = 0 }");
+    reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = 2147484 }");
+    reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = \"30\" }");
+    reject_cmd_timeout("k8s_resource \"a\" { cmd_timeout_sec = 30 }");
     test_live_update_policy_and_session_state();
     print("kcl_domain_tests: ALL PASSED");
 }
