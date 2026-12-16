@@ -686,7 +686,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         for ri in ws.resources.len {
             if is_cancelled() { break; }
             if scheduler_ctx::check_resource_runnable(ws, states[..], ri as! i32, 0, hold) {
-                let budget = session_ctx::local_budget_ms(ci_mode, kboot_ddd::now_ms() - sess.started_at_ms, timeout_ms);
+                let budget = session_ctx::local_budget_ms(ci_mode, kboot_ddd::now_ms() - sess.started_at_ms, timeout_ms, ws.resources[ri].cmd_timeout_sec);
                 if budget == 0 { break; }
                 execute_resource_update(db, opts.stream, budget, ws, base_dir, kubectl_bin, kubeconfig,
                                         has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs);
