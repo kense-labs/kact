@@ -564,6 +564,29 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         emit_log(db, opts.stream, "kact", "ok",
                  str("opened browser: http://", browser_host(opts.host[..]), ":", opts.port, "/")[..]);
     }
+    var ep_line: u8[>..] = [];
+    var seen_urls: u8[..255][>..] = [];
+    for ri in ws.resources.len {
+        for li in ws.resources[ri].links.len {
+            let lk = ws.resources[ri].links[li];
+            if lk.url.len == 0 { continue; }
+            var dup = false;
+            for si in seen_urls.len {
+                if seen_urls[si][..] == lk.url[..] { dup = true; break; }
+            }
+            if dup { continue; }
+            seen_urls.push(lk.url);
+            if ep_line.len > 0 { ep_line.append("  |  "); }
+            if lk.name.len > 0 && lk.name[..] != lk.url[..] {
+                ep_line.append(lk.name[..]);
+                ep_line.append(": ");
+            }
+            ep_line.append(lk.url[..]);
+        }
+    }
+    if ep_line.len > 0 {
+        emit_log(db, opts.stream, "kact", "ok", str("endpoints: ", ep_line[..])[..]);
+    }
 
     var prev_snaps: file_watcher::FileStamp[>..] = [];
     var curr_snaps: file_watcher::FileStamp[>..] = [];

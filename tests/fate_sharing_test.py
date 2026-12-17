@@ -80,6 +80,7 @@ time.sleep(120)
 local_resource "svc" {{
     cmd = "true"
     serve_cmd = "exec {PY} {worker}"
+    links = [{{ name = "Gateway", url = "http://127.0.0.1:18080/" }}]
 }}
 """
     else:
@@ -130,6 +131,17 @@ def run_tree_case(name, kill_mode, subcmd="up", extra_args=()):
                 time.sleep(0.05)
             assert opened_file.exists(), f"{name}: kact dev did not auto-open browser"
             assert opened_file.read_text() == f"http://127.0.0.1:{port}/", opened_file.read_text()
+            import urllib.request
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1alpha1/uiresources", timeout=3) as r:
+                ui_res = json.loads(r.read())
+            svc = next(x for x in ui_res["items"] if x["name"] == "svc")
+            assert svc["spec"]["links"] == [{"name": "Gateway", "url": "http://127.0.0.1:18080/"}], svc["spec"]
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3) as r:
+                html = r.read().decode()
+            assert "function declaredLinks(" in html and "topEps.map(endpointLink)" in html
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/control/logs?limit=20", timeout=3) as r:
+                lg = json.loads(r.read())
+            assert any("endpoints: Gateway: http://127.0.0.1:18080/" in x.get("line", "") for x in lg.get("logs", [])), lg
         else:
             assert not opened_file.exists(), f"{name}: unexpected browser open: {opened_file.read_text()}"
         tracked = [pids["child"], pids["grandchild"], pids["escaped"]]
