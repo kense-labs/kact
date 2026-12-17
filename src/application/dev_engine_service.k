@@ -18,8 +18,10 @@ import src.infrastructure.file_watcher;
 import src.infrastructure.kiri_builder;
 import src.infrastructure.k8s_adapter;
 import src.infrastructure.local_process;
+import src.infrastructure.process_guard;
 
 struct EngineOptions {
+    self_exe: u8[..255] = "",
     kcl_file: u8[..255] = "",
     work_dir: u8[..255] = ".",
     kiri_socket: u8[..255] = "",
@@ -151,7 +153,8 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
                            pending: PendingChanges[>..]&,
                            built_tags: u8[..255][>..]&,
                            forwards: k8s_adapter::RunningForward[>..]&,
-                           procs: local_process::RunningProc[>..]&) {
+                           procs: local_process::RunningProc[>..]&,
+                           sg: process_guard::SessionGuard&) {
     let r = ws.resources[idx];
     let now0 = kboot_ddd::now_ms();
     session_ctx::begin_build(states[idx], now0);
@@ -165,7 +168,9 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
         if r.cmd.len > 0 {
             emit_log(db, stream, r.name[..], "info", str("running local cmd: ", r.cmd[..])[..]);
             var out: u8[>..] = [];
-            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", budget, out);
+            var cmd_pgid: u8[>..] = [];
+            process_guard::alloc_pgid_file(sg, cmd_pgid);
+            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", budget, out, sg.session_id[..], cmd_pgid[..]);
             emit_multiline_logs(db, stream, r.name[..], if rc == 0 { "info" } else { "error" }, out[..]);
             if rc != 0 {
                 ok = false;
@@ -175,7 +180,9 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
         if ok && r.serve_cmd.len > 0 {
             stop_resource_proc(r.name[..], procs);
             var rp = local_process::RunningProc { .. };
-            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp) {
+            var srv_pgid: u8[>..] = [];
+            process_guard::alloc_pgid_file(sg, srv_pgid);
+            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp, sg.session_id[..], srv_pgid[..]) {
                 var placed = false;
                 for pi in procs.len {
                     if !procs[pi].active {
@@ -387,6 +394,7 @@ fn run_down(opts: const EngineOptions&) -> i32 {
         return 1;
     }
     let base_dir = kcl_loader::path_dirname(kcl_path[..]);
+    process_guard::reap_stale_sessions(base_dir);
     var has_k8s = ws.k8s_sources.len > 0;
     for i in ws.resources.len {
         if ws.resources[i].kind == workspace_ctx::RES_K8S { has_k8s = true; break; }
@@ -502,6 +510,8 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     for ii in ws.images.len { built_tags.push(ws.images[ii].ref); }
     var forwards: k8s_adapter::RunningForward[>..] = [];
     var procs: local_process::RunningProc[>..] = [];
+    var sg = process_guard::SessionGuard { .. };
+    process_guard::start(opts.self_exe[..], base_dir, sg);
 
     sync_all_states_to_db(db, sess, states[..]);
     emit_log(db, opts.stream, "kact", "ok",
@@ -689,7 +699,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                 let budget = session_ctx::local_budget_ms(ci_mode, kboot_ddd::now_ms() - sess.started_at_ms, timeout_ms, ws.resources[ri].cmd_timeout_sec);
                 if budget == 0 { break; }
                 execute_resource_update(db, opts.stream, budget, ws, base_dir, kubectl_bin, kubeconfig,
-                                        has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs);
+                                        has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs, sg);
             } else if hold.len > 0 && states[ri].hold_reason[..] != hold[..] {
                 states[ri].hold_reason = kboot_ddd::clip(hold[..], 127);
                 let _ = state_store::upsert_resource(db, states[ri]);
@@ -718,10 +728,11 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         sleep_ms(if opts.poll_ms > 50 { opts.poll_ms } else { 250 });
     }
 
-    // 6. Clean teardown of all TCP port-forwards & local background processes (zero orphans!)
+    // 6. Clean teardown of all TCP port-forwards, local background processes, and escaped descendants
     sess.shutting_down = true;
     let _ = state_store::save_session(db, sess);
     for j in forwards.len { k8s_adapter::stop_tcp_forward(forwards[j]); }
     for j in procs.len { local_process::stop_background(procs[j]); }
+    process_guard::stop_clean(sg);
     return exit_code;
 }

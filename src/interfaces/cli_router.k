@@ -17,6 +17,7 @@ import src.infrastructure.kcl_loader;
 import src.infrastructure.state_store;
 import src.infrastructure.kiri_builder;
 import src.infrastructure.k8s_adapter;
+import src.infrastructure.process_guard;
 import src.application.dev_engine_service;
 import src.application.actions_service;
 import .control_api;
@@ -103,9 +104,10 @@ fn build_opts(app: const cordis_cli::App&, inv: const cordis_cli::Invocation&, m
     return opts;
 }
 
-fn run_up_or_ci(app: const cordis_cli::App&, inv: const cordis_cli::Invocation&, mode: const u8[:]) -> i64 {
+fn run_up_or_ci(self_exe: const u8[:], app: const cordis_cli::App&, inv: const cordis_cli::Invocation&, mode: const u8[:]) -> i64 {
     install_cancel_handlers();
     var opts = build_opts(app, inv, mode);
+    opts.self_exe = kboot_ddd::clip(self_exe, 255);
 
     var kcl_path: u8[>..] = [];
     if !kcl_loader::resolve_kcl_path(opts.kcl_file[..], opts.work_dir[..], kcl_path) {
@@ -176,7 +178,7 @@ fn run_up_or_ci(app: const cordis_cli::App&, inv: const cordis_cli::Invocation&,
     return rc;
 }
 
-fn dispatch_dev(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn dispatch_dev(self_exe: const u8[:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     let cmd = inv.command;
     let host = cordis_cli::get(app, inv, F_HOST);
     let port_i, _ = cordis_cli::get_int(app, inv, F_PORT);
@@ -184,8 +186,8 @@ fn dispatch_dev(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     let pos0: const u8[:] = if inv.positionals.len > 0 { inv.positionals[0] } else { "" };
     let pos1: const u8[:] = if inv.positionals.len > 1 { inv.positionals[1] } else { "" };
 
-    if cmd == CMD_UP { return run_up_or_ci(app, inv, "up"); }
-    if cmd == CMD_CI { return run_up_or_ci(app, inv, "ci"); }
+    if cmd == CMD_UP { return run_up_or_ci(self_exe, app, inv, "up"); }
+    if cmd == CMD_CI { return run_up_or_ci(self_exe, app, inv, "ci"); }
     if cmd == CMD_DOWN {
         // Notify running up session if reachable, wait for graceful process teardown, then clean up K8s manifests
         var dummy: u8[>..] = [];
@@ -251,6 +253,12 @@ fn dispatch_dev(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
 }
 
 fn run_main(argv: const u8[:][:]) -> i32 {
+    // 0. Internal fate-sharing watchdog (spawned by `kact up` / `kact ci`)
+    if argv.len == 5 && argv[1] == "__watchdog" {
+        return process_guard::run_watchdog(argv[2], argv[3], argv[4]);
+    }
+    let self_exe: const u8[:] = if argv.len > 0 { argv[0] } else { "kact" };
+
     // 1. If first arg is a Tilt-replacement dev subcommand -> route to Cordis CLI + KBoot DDD Dev Engine
     if argv.len >= 2 && is_dev_subcommand(argv[1]) {
         let commands = [
@@ -279,7 +287,7 @@ fn run_main(argv: const u8[:][:]) -> i32 {
         if inv.action != cordis_cli::EXECUTE {
             return cordis_cli::render_action(app, inv) as! i32;
         }
-        return dispatch_dev(app, inv) as! i32;
+        return dispatch_dev(self_exe, app, inv) as! i32;
     }
 
     // 2. Otherwise -> 100% transparent passthrough to original kact GitHub Actions runner!
