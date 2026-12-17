@@ -140,7 +140,7 @@ make
 build/kact --help
 ```
 
-开发环境为 macOS arm64，使用 K v0.8.3（支持 `>= 0.4.0`）。依赖包（`kboot_ddd`、`kboot_orm`、`cordis_cli`）已内置于 `vendor/`，仓库可完全独立构建。如果只运行本机 Shell 作业或纯本地 `local_resource` 开发栈，无需安装 Kiri 或 Docker。
+开发环境为 macOS arm64，使用 K v0.8.3（支持 `>= 0.8.3`）。依赖包（`kboot_ddd`、`kboot_orm`、`cordis_cli`）已内置于 `vendor/`，仓库可完全独立构建。如果只运行本机 Shell 作业或纯本地 `local_resource` 开发栈，无需安装 Kiri 或 Docker。
 
 ## 快速上手
 
