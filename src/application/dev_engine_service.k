@@ -170,7 +170,7 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
             var out: u8[>..] = [];
             var cmd_pgid: u8[>..] = [];
             process_guard::alloc_pgid_file(sg, cmd_pgid);
-            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", budget, out, sg.session_id[..], cmd_pgid[..]);
+            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", budget, out, sg.session_id[..], cmd_pgid[..], sg.control_port);
             emit_multiline_logs(db, stream, r.name[..], if rc == 0 { "info" } else { "error" }, out[..]);
             if rc != 0 {
                 ok = false;
@@ -182,7 +182,7 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
             var rp = local_process::RunningProc { .. };
             var srv_pgid: u8[>..] = [];
             process_guard::alloc_pgid_file(sg, srv_pgid);
-            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp, sg.session_id[..], srv_pgid[..]) {
+            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp, sg.session_id[..], srv_pgid[..], sg.control_port) {
                 var placed = false;
                 for pi in procs.len {
                     if !procs[pi].active {
@@ -512,6 +512,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     var procs: local_process::RunningProc[>..] = [];
     var sg = process_guard::SessionGuard { .. };
     process_guard::start(opts.self_exe[..], base_dir, sg);
+    sg.control_port = opts.port;
 
     sync_all_states_to_db(db, sess, states[..]);
     emit_log(db, opts.stream, "kact", "ok",

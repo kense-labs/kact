@@ -73,7 +73,7 @@ from pathlib import Path
 out = Path({str(work / 'pids.json')!r})
 gc = subprocess.Popen([{PY!r}, "-c", "import time; time.sleep(120)"])
 esc = subprocess.Popen([{PY!r}, "-c", "import time; time.sleep(120)"], start_new_session=True)
-out.write_text(json.dumps(dict(child=os.getpid(), grandchild=gc.pid, escaped=esc.pid)))
+out.write_text(json.dumps(dict(child=os.getpid(), grandchild=gc.pid, escaped=esc.pid, kact_port=os.getenv("KACT_PORT", ""))))
 time.sleep(120)
 """)
         kcl = f"""workspace {{ name = "fate-test" }}
@@ -99,7 +99,7 @@ local_resource "svc" {{
     (work / "kact.kcl").write_text(kcl)
 
 
-def run_tree_case(name, kill_mode):
+def run_tree_case(name, kill_mode, subcmd="up"):
     work = Path(tempfile.mkdtemp(prefix=f"kact-fate-{name}-", dir="/tmp"))
     unrelated = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"], start_new_session=True)
     proc = None
@@ -108,12 +108,13 @@ def run_tree_case(name, kill_mode):
         write_fixture(work, "tree")
         port = free_port()
         proc = subprocess.Popen(
-            [str(KACT), "up", "-f", str(work / "kact.kcl"), "--port", str(port), "--no-stream"],
+            [str(KACT), subcmd, "-f", str(work / "kact.kcl"), "--port", str(port), "--no-stream"],
             cwd=str(work),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
         pids = wait_file_json(work / "pids.json")
+        assert pids.get("kact_port") == str(port), f"{name}: expected KACT_PORT={port}, got {pids.get('kact_port')!r}"
         tracked = [pids["child"], pids["grandchild"], pids["escaped"]]
         assert all(alive(p) for p in tracked), tracked
         assert alive(unrelated.pid)
@@ -153,7 +154,8 @@ def run_tree_case(name, kill_mode):
         if proc and proc.poll() is None:
             proc.kill()
             proc.wait()
-        for p in pids.values():
+        for k in ("child", "grandchild", "escaped"):
+            p = pids.get(k, 0)
             if alive(p):
                 try:
                     os.kill(p, signal.SIGKILL)
@@ -186,7 +188,8 @@ def run_early_exit_case():
         if proc and proc.poll() is None:
             proc.kill()
             proc.wait()
-        for p in pids.values():
+        for k in ("child", "grandchild", "escaped"):
+            p = pids.get(k, 0)
             if alive(p):
                 try:
                     os.kill(p, signal.SIGKILL)
@@ -221,10 +224,20 @@ def run_stale_reap_case():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def run_dev_help_case():
+    res = subprocess.run([str(KACT), "dev", "--help"], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stderr
+    assert "kact dev" in res.stdout or "dev" in res.stdout, res.stdout
+    assert "Choose a default image" not in res.stdout and "Choose a default image" not in res.stderr
+    print("PASS kact dev --help: routed to Dev Orchestrator (not Actions prompt)", flush=True)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("enable assertions")
     assert KACT.is_file(), f"build {KACT} first"
+    run_dev_help_case()
+    run_tree_case("kact-dev-down", "down", subcmd="dev")
     run_tree_case("kact-down", "down")
     run_tree_case("sigint", "sigint")
     run_tree_case("sigkill-watchdog", "sigkill")

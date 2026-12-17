@@ -21,6 +21,7 @@ struct SessionGuard {
     pids_root: u8[..255] = "",
     watchdog_handle: i64 = -1,
     next_seq: i64 = 0,
+    control_port: i32 = 0,
 }
 
 fn valid_session_id(id: const u8[:]) -> bool {

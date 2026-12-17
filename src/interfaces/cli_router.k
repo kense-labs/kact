@@ -1,6 +1,6 @@
 // Interfaces Layer: Unified Dual-Mode CLI Router
 // - Full Tilt-equivalent subcommands powered by declarative `cordis_cli` (`kact.kcl`, ZERO Tiltfile naming):
-//     up, ci, down, trigger, logs, get, describe, enable, disable, wait, shell, args, docker-prune, doctor, dump
+//     dev, up, ci, down, trigger, logs, get, describe, enable, disable, wait, shell, args, docker-prune, doctor, dump
 // - 100% transparent backward compatibility for original `kact` GitHub Actions invocations
 //     (`kact push`, `kact -l`, `kact -W ...`, `kact --validate`, `kact --version`, `kact --help`, etc.)
 
@@ -42,6 +42,7 @@ let CMD_ARGS: i64         = 12;
 let CMD_DOCKER_PRUNE: i64 = 13;
 let CMD_DOCTOR: i64       = 14;
 let CMD_DUMP: i64         = 15;
+let CMD_DEV: i64          = 16;
 
 // Flag IDs
 let F_FILE: i64        = 0;
@@ -75,7 +76,7 @@ let DEV_FLAGS: const cordis_cli::Flag[13] = [
 ];
 
 fn is_dev_subcommand(s: const u8[:]) -> bool {
-    return s == "up" || s == "ci" || s == "down" || s == "trigger" ||
+    return s == "dev" || s == "up" || s == "ci" || s == "down" || s == "trigger" ||
            s == "logs" || s == "get" || s == "describe" || s == "enable" ||
            s == "disable" || s == "wait" || s == "shell" || s == "args" ||
            s == "docker-prune" || s == "doctor" || s == "dump" || s == "completion";
@@ -186,7 +187,7 @@ fn dispatch_dev(self_exe: const u8[:], app: cordis_cli::App&, inv: cordis_cli::I
     let pos0: const u8[:] = if inv.positionals.len > 0 { inv.positionals[0] } else { "" };
     let pos1: const u8[:] = if inv.positionals.len > 1 { inv.positionals[1] } else { "" };
 
-    if cmd == CMD_UP { return run_up_or_ci(self_exe, app, inv, "up"); }
+    if cmd == CMD_UP || cmd == CMD_DEV { return run_up_or_ci(self_exe, app, inv, "up"); }
     if cmd == CMD_CI { return run_up_or_ci(self_exe, app, inv, "ci"); }
     if cmd == CMD_DOWN {
         // Notify running up session if reachable, wait for graceful process teardown, then clean up K8s manifests
@@ -253,7 +254,7 @@ fn dispatch_dev(self_exe: const u8[:], app: cordis_cli::App&, inv: cordis_cli::I
 }
 
 fn run_main(argv: const u8[:][:]) -> i32 {
-    // 0. Internal fate-sharing watchdog (spawned by `kact up` / `kact ci`)
+    // 0. Internal fate-sharing watchdog (spawned by `kact dev` / `kact up` / `kact ci`)
     if argv.len == 5 && argv[1] == "__watchdog" {
         return process_guard::run_watchdog(argv[2], argv[3], argv[4]);
     }
@@ -278,6 +279,7 @@ fn run_main(argv: const u8[:][:]) -> i32 {
             cordis_cli::Command { name: "docker-prune", summary: "Prune dangling images from Kiri / Docker runtime." },
             cordis_cli::Command { name: "doctor", summary: "Inspect kact.kcl, Kiri socket, kubectl, and local K3s readiness." },
             cordis_cli::Command { name: "dump", summary: "Dump full JSON snapshot of session, resources, and logs." },
+            cordis_cli::Command { name: "dev", summary: "Alias for `up`: start continuous KCL dev loop with file watch, live reload & Web UI." },
         ];
         var app = cordis_cli::App { commands: commands[..], flags: DEV_FLAGS[..], version: DEV_VERSION };
         var inv = cordis_cli::Invocation {};

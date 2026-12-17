@@ -27,7 +27,7 @@ fn build_sh_argv(cmd: const u8[:], record_pgid: bool, out: u8[>..]&) {
     out.push(0);
 }
 
-fn build_guard_env(extra_env_nul: const u8[:], session_id: const u8[:], pgid_file: const u8[:], out: u8[>..]&) {
+fn build_guard_env(extra_env_nul: const u8[:], session_id: const u8[:], pgid_file: const u8[:], control_port: i32, out: u8[>..]&) {
     out.clear();
     // Preserve any existing NUL-terminated entries (strip trailing sentinel NUL).
     var keep = extra_env_nul.len;
@@ -46,18 +46,22 @@ fn build_guard_env(extra_env_nul: const u8[:], session_id: const u8[:], pgid_fil
         out.append(pgid_file);
         out.push(0);
     }
+    if control_port > 0 {
+        out.append(str("KACT_PORT=", control_port)[..]);
+        out.push(0);
+    }
     if out.len > 0 { out.push(0); }
 }
 
 // Run a synchronous command via `/bin/sh -c`, returning exit code and combined stdout+stderr
 fn run_shell_sync(cmd: const u8[:], cwd_dir: const u8[:], extra_env_nul: const u8[:],
                   timeout_ms: i32, out_buf: u8[>..]&,
-                  session_id: const u8[:] = "", pgid_file: const u8[:] = "") -> i32 {
+                  session_id: const u8[:] = "", pgid_file: const u8[:] = "", control_port: i32 = 0) -> i32 {
     out_buf.clear();
     var argv: u8[>..] = [];
     build_sh_argv(cmd, pgid_file.len > 0, argv);
     var env_buf: u8[>..] = [];
-    build_guard_env(extra_env_nul, session_id, pgid_file, env_buf);
+    build_guard_env(extra_env_nul, session_id, pgid_file, control_port, env_buf);
     let h = proc_spawn_ex(argv[..], cwd_dir, env_buf[..], true, "", true, true);
     if h < 0 {
         out_buf.append("failed to spawn /bin/sh");
@@ -102,12 +106,12 @@ fn run_shell_sync(cmd: const u8[:], cwd_dir: const u8[:], extra_env_nul: const u
 
 // Start a long-lived background process (`local_resource.serve_cmd`)
 fn start_background(resource_name: const u8[:], cmd: const u8[:], cwd_dir: const u8[:],
-                    rp: RunningProc&, session_id: const u8[:] = "", pgid_file: const u8[:] = "") -> bool {
+                    rp: RunningProc&, session_id: const u8[:] = "", pgid_file: const u8[:] = "", control_port: i32 = 0) -> bool {
     stop_background(rp);
     var argv: u8[>..] = [];
     build_sh_argv(cmd, pgid_file.len > 0, argv);
     var env_buf: u8[>..] = [];
-    build_guard_env("", session_id, pgid_file, env_buf);
+    build_guard_env("", session_id, pgid_file, control_port, env_buf);
     let h = proc_spawn_ex(argv[..], cwd_dir, env_buf[..], true, "", true, true);
     if h < 0 { return false; }
     rp.resource_name = kboot_ddd::clip(resource_name, 63);
