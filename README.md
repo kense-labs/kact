@@ -129,7 +129,7 @@ On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HO
 
 ## Build
 
-Use a K compiler (`>= 0.4.0`, tested with K v0.4.1), a C toolchain and Make. All K packages (`kboot_ddd`, `kboot_orm`, `cordis_cli`) are vendored in `vendor/`, so the repository builds completely standalone. Container jobs use [Kiri](https://github.com/kense-labs/kiri). Local shell jobs and `local_resource` dev stacks run without Kiri or Docker.
+Use a K compiler (`>= 0.4.0`, tested with K v0.8.3), a C toolchain and Make. All K packages (`kboot_ddd`, `kboot_orm`, `cordis_cli`) are vendored in `vendor/`, so the repository builds completely standalone. Container jobs use [Kiri](https://github.com/kense-labs/kiri). Local shell jobs and `local_resource` dev stacks run without Kiri or Docker.
 
 ```sh
 make
