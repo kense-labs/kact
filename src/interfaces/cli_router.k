@@ -58,8 +58,9 @@ let F_FORCE: i64       = 9;
 let F_CMD: i64         = 10;
 let F_POLL_MS: i64     = 11;
 let F_ARG: i64         = 12;
+let F_NO_OPEN: i64     = 13;
 
-let DEV_FLAGS: const cordis_cli::Flag[13] = [
+let DEV_FLAGS: const cordis_cli::Flag[14] = [
     cordis_cli::Flag { name: "file", short: 'f', kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Path to kact.kcl file" },
     cordis_cli::Flag { name: "dir", short: 'C', kind: cordis_cli::TEXT, value_name: "DIR", default_value: ".", has_default: true, inherit: true, summary: "Workspace working directory" },
     cordis_cli::Flag { name: "host", kind: cordis_cli::TEXT, value_name: "HOST", default_value: "127.0.0.1", has_default: true, inherit: true, summary: "Control API bind/connect host" },
@@ -73,6 +74,7 @@ let DEV_FLAGS: const cordis_cli::Flag[13] = [
     cordis_cli::Flag { name: "cmd", short: 'c', kind: cordis_cli::TEXT, value_name: "CMD", inherit: true, summary: "Command to execute in `kact shell`" },
     cordis_cli::Flag { name: "poll-ms", kind: cordis_cli::INTEGER, value_name: "MS", default_value: "300", has_default: true, inherit: true, summary: "File watch & reconciler poll interval (ms)" },
     cordis_cli::Flag { name: "arg", kind: cordis_cli::TEXT, value_name: "KV", inherit: true, summary: "KCL arg overrides (key=val,key2=val2)" },
+    cordis_cli::Flag { name: "no-open", inherit: true, summary: "Do not auto-open browser dashboard on `kact dev`" },
 ];
 
 fn is_dev_subcommand(s: const u8[:]) -> bool {
@@ -105,7 +107,7 @@ fn build_opts(app: const cordis_cli::App&, inv: const cordis_cli::Invocation&, m
     return opts;
 }
 
-fn run_up_or_ci(self_exe: const u8[:], app: const cordis_cli::App&, inv: const cordis_cli::Invocation&, mode: const u8[:]) -> i64 {
+fn run_up_or_ci(self_exe: const u8[:], app: const cordis_cli::App&, inv: const cordis_cli::Invocation&, mode: const u8[:], auto_open: bool = false) -> i64 {
     install_cancel_handlers();
     var opts = build_opts(app, inv, mode);
     opts.self_exe = kboot_ddd::clip(self_exe, 255);
@@ -173,6 +175,7 @@ fn run_up_or_ci(self_exe: const u8[:], app: const cordis_cli::App&, inv: const c
         write_stderr(str("kact: warning: failed binding Control API on http://", opts.host[..], ":", opts.port, "\n"));
     }
     defer control_api::stop(api_srv);
+    opts.open_browser = auto_open && api_ok && !cordis_cli::get_bool(app, inv, F_NO_OPEN);
 
     let rc = dev_engine_service::run_dev_loop(db, opts, ws, kcl_path[..], base_dir,
                                               kubectl_bin[..], kubeconfig[..], has_kiri, kiri_ep);
@@ -187,8 +190,9 @@ fn dispatch_dev(self_exe: const u8[:], app: cordis_cli::App&, inv: cordis_cli::I
     let pos0: const u8[:] = if inv.positionals.len > 0 { inv.positionals[0] } else { "" };
     let pos1: const u8[:] = if inv.positionals.len > 1 { inv.positionals[1] } else { "" };
 
-    if cmd == CMD_UP || cmd == CMD_DEV { return run_up_or_ci(self_exe, app, inv, "up"); }
-    if cmd == CMD_CI { return run_up_or_ci(self_exe, app, inv, "ci"); }
+    if cmd == CMD_DEV { return run_up_or_ci(self_exe, app, inv, "up", true); }
+    if cmd == CMD_UP { return run_up_or_ci(self_exe, app, inv, "up", false); }
+    if cmd == CMD_CI { return run_up_or_ci(self_exe, app, inv, "ci", false); }
     if cmd == CMD_DOWN {
         // Notify running up session if reachable, wait for graceful process teardown, then clean up K8s manifests
         var dummy: u8[>..] = [];

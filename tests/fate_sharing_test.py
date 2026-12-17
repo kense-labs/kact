@@ -99,7 +99,7 @@ local_resource "svc" {{
     (work / "kact.kcl").write_text(kcl)
 
 
-def run_tree_case(name, kill_mode, subcmd="up"):
+def run_tree_case(name, kill_mode, subcmd="up", extra_args=()):
     work = Path(tempfile.mkdtemp(prefix=f"kact-fate-{name}-", dir="/tmp"))
     unrelated = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"], start_new_session=True)
     proc = None
@@ -107,14 +107,31 @@ def run_tree_case(name, kill_mode, subcmd="up"):
     try:
         write_fixture(work, "tree")
         port = free_port()
+        opened_file = work / "opened_url.txt"
+        fake_browser = work / "fake-browser.sh"
+        fake_browser.write_text(f"#!/bin/sh\nprintf '%s' \"$1\" > {str(opened_file)!r}\n")
+        fake_browser.chmod(0o755)
+        env = dict(os.environ)
+        env.pop("CI", None)
+        env["BROWSER"] = str(fake_browser)
         proc = subprocess.Popen(
-            [str(KACT), subcmd, "-f", str(work / "kact.kcl"), "--port", str(port), "--no-stream"],
+            [str(KACT), subcmd, "-f", str(work / "kact.kcl"), "--port", str(port), "--no-stream", *extra_args],
             cwd=str(work),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
         pids = wait_file_json(work / "pids.json")
         assert pids.get("kact_port") == str(port), f"{name}: expected KACT_PORT={port}, got {pids.get('kact_port')!r}"
+        expect_open = (subcmd == "dev" and "--no-open" not in extra_args)
+        if expect_open:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not opened_file.exists():
+                time.sleep(0.05)
+            assert opened_file.exists(), f"{name}: kact dev did not auto-open browser"
+            assert opened_file.read_text() == f"http://127.0.0.1:{port}/", opened_file.read_text()
+        else:
+            assert not opened_file.exists(), f"{name}: unexpected browser open: {opened_file.read_text()}"
         tracked = [pids["child"], pids["grandchild"], pids["escaped"]]
         assert all(alive(p) for p in tracked), tracked
         assert alive(unrelated.pid)
@@ -238,6 +255,7 @@ def main():
     assert KACT.is_file(), f"build {KACT} first"
     run_dev_help_case()
     run_tree_case("kact-dev-down", "down", subcmd="dev")
+    run_tree_case("kact-dev-no-open", "down", subcmd="dev", extra_args=("--no-open",))
     run_tree_case("kact-down", "down")
     run_tree_case("sigint", "sigint")
     run_tree_case("sigkill-watchdog", "sigkill")

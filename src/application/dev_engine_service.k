@@ -30,6 +30,7 @@ struct EngineOptions {
     port: i32 = 10350,
     mode: u8[..15] = "up", // up | ci
     stream: bool = true,
+    open_browser: bool = false,
     poll_ms: i32 = 300,
     timeout_sec: i32 = 0, // 0 = use settings.ci_timeout_sec
     arg_keys: u8[..63][..16] = [],
@@ -38,6 +39,47 @@ struct EngineOptions {
 
 struct PendingChanges {
     paths: u8[..255][..64] = [],
+}
+
+fn browser_host(host: const u8[:]) -> const u8[:] {
+    if host.len == 0 || host == "0.0.0.0" || host == "::" { return "127.0.0.1"; }
+    return host;
+}
+
+fn launch_browser(host: const u8[:], port: i32) -> bool {
+    if port <= 0 { return false; }
+    var ci_env: u8[>..] = [];
+    if env("CI", ci_env) && ci_env.len > 0 { return false; }
+    let url = str("http://", browser_host(host), ":", port, "/");
+    var opener: u8[>..] = [];
+    var br_env: u8[>..] = [];
+    if env("BROWSER", br_env) && br_env.len > 0 {
+        let br = trim(br_env[..]);
+        if br == "none" { return false; }
+        if file_exists(br) { opener.append(br); }
+    }
+    if opener.len == 0 {
+        if file_exists("/usr/bin/open") {
+            opener.append("/usr/bin/open");
+        } else if file_exists("/usr/bin/xdg-open") {
+            var disp: u8[>..] = [];
+            if (env("DISPLAY", disp) && disp.len > 0) || (env("WAYLAND_DISPLAY", disp) && disp.len > 0) {
+                opener.append("/usr/bin/xdg-open");
+            }
+        }
+    }
+    if opener.len == 0 { return false; }
+    var argv: u8[>..] = [];
+    argv.append(opener[..]); argv.push(0);
+    argv.append(url[..]); argv.push(0);
+    argv.push(0);
+    // Do not tag with KACT_SESSION_ID so kact shutdown never kills the browser.
+    let h = proc_spawn_ex(argv[..], "", "", true, "", true, true);
+    if h < 0 { return false; }
+    let st = proc_poll(h, 500);
+    if st < 0 || (st & 4) != 0 { let _ = proc_wait(h); }
+    proc_close(h);
+    return true;
 }
 
 fn emit_log(db: const kboot_orm::Db&, stream: bool, res_name: const u8[:], level: const u8[:], msg: const u8[:]) {
@@ -518,6 +560,10 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     emit_log(db, opts.stream, "kact", "ok",
              str("started '", ws.name[..], "' (mode=", opts.mode[..], ", resources=", ws.resources.len,
                  ", control-api=http://", opts.host[..], ":", opts.port, ")")[..]);
+    if opts.open_browser && launch_browser(opts.host[..], opts.port) {
+        emit_log(db, opts.stream, "kact", "ok",
+                 str("opened browser: http://", browser_host(opts.host[..]), ":", opts.port, "/")[..]);
+    }
 
     var prev_snaps: file_watcher::FileStamp[>..] = [];
     var curr_snaps: file_watcher::FileStamp[>..] = [];
