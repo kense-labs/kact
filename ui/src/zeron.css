@@ -95,7 +95,8 @@
 * { box-sizing: border-box; }
 html, body, #root {
   min-width: 320px;
-  height: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
   margin: 0;
   overflow: hidden;
   background: var(--surface-base);
@@ -111,7 +112,8 @@ a { color: inherit; text-decoration: none; }
 
 /* KStack AppShell */
 .app-shell {
-  height: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--surface-base);
@@ -181,7 +183,8 @@ a { color: inherit; text-decoration: none; }
 .conn-dot.offline { background: var(--danger-strong); }
 
 .app-body {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  height: calc(100dvh - var(--app-header-height));
   min-height: 0;
   display: flex;
   overflow: hidden;
@@ -191,6 +194,8 @@ a { color: inherit; text-decoration: none; }
 .app-sidebar {
   width: 260px;
   flex: 0 0 260px;
+  height: 100%;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -203,15 +208,25 @@ a { color: inherit; text-decoration: none; }
 .sb-tools { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }
 .app-sidebar.collapsed .sb-tools { display: none; }
 .sb-list {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  height: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-right: 2px;
+  padding-right: 4px;
+  padding-bottom: 12px;
 }
+.sb-list::-webkit-scrollbar { width: 6px; }
+.sb-list::-webkit-scrollbar-track { background: transparent; }
+.sb-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+.sb-list::-webkit-scrollbar-thumb:hover { background: var(--input-hover); }
 .sb-footer {
   flex: 0 0 auto;
   padding-top: 8px;
@@ -338,9 +353,11 @@ a { color: inherit; text-decoration: none; }
   background: var(--surface-floating);
 }
 .panel-body {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  height: 0;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 16px 20px;
   display: flex;
   flex-direction: column;
@@ -477,9 +494,11 @@ a { color: inherit; text-decoration: none; }
   flex-wrap: wrap;
 }
 .logs-scroll {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  height: 0;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 8px 12px;
   font: 12px/1.6 var(--font-mono);
   background: var(--surface-floating);
@@ -640,7 +659,7 @@ a { color: inherit; text-decoration: none; }
 }
 @media (max-width: 760px) {
   .app-body { flex-direction: column; }
-  .app-sidebar { width: 100% !important; flex: 0 0 210px; padding: 6px 10px; }
+  .app-sidebar { width: 100% !important; flex: 0 0 210px; height: 210px; max-height: 210px; padding: 6px 10px; }
   .app-content { margin: 0 8px 8px; }
   .insp-grid { grid-template-columns: 1fr; }
 }
