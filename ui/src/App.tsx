@@ -26,6 +26,7 @@ import {
   Input,
   KenseIcons,
   KenseMark,
+  MetricCard,
   Select,
   SelectContent,
   SelectItem,
@@ -917,7 +918,42 @@ function App() {
                 {tab === "overview" && (
                   <div className="panel-body">
                     {!currentRes ? (
-                      <Card className="border border-border rounded-xl overflow-hidden bg-surface-floating">
+                      <>
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                          <MetricCard
+                            label={t("托管资源", "Managed Resources")}
+                            value={summary.total}
+                            meta={t("点击查看全部", "Click to show all")}
+                            leading={<KenseIcons.layers size={16} />}
+                            onClick={() => setStatusF("all")}
+                          />
+                          <MetricCard
+                            label={t("已就绪", "Ready")}
+                            value={summary.ok}
+                            unit={`/ ${summary.total}`}
+                            tone={summary.ok === summary.total && summary.total > 0 ? "positive" : "default"}
+                            meta={summary.total ? `${Math.round((summary.ok * 100) / summary.total)}%` : "0%"}
+                            leading={<KenseIcons.checkCircle size={16} />}
+                            onClick={() => setStatusF("ok")}
+                          />
+                          <MetricCard
+                            label={t("运行 / 启动中", "Pending")}
+                            value={summary.pending}
+                            tone={summary.pending > 0 ? "warning" : "default"}
+                            meta={t("本地与集群资源", "Local & cluster")}
+                            leading={<KenseIcons.activity size={16} />}
+                            onClick={() => setStatusF("pending")}
+                          />
+                          <MetricCard
+                            label={t("异常", "Errors")}
+                            value={summary.error}
+                            tone={summary.error > 0 ? "critical" : "default"}
+                            meta={errLogCount ? t(`${errLogCount} 条错误日志`, `${errLogCount} error logs`) : t("运行正常", "All healthy")}
+                            leading={<KenseIcons.alertCircle size={16} />}
+                            onClick={() => setStatusF("error")}
+                          />
+                        </div>
+                        <Card className="border border-border rounded-xl overflow-hidden bg-surface-floating">
                         <Table>
                           <TableHeader>
                             <TableRow>
@@ -969,6 +1005,7 @@ function App() {
                           </TableBody>
                         </Table>
                       </Card>
+                      </>
                     ) : (
                       <>
                         {currentRes.holdReason && (
@@ -1282,7 +1319,12 @@ function App() {
             </DialogContent>
           </Dialog>
 
-          {toastMsg && <div className="kact-toast">{toastMsg}</div>}
+          {toastMsg && (
+            <div className="kact-toast inline-flex items-center gap-2" role="status">
+              <KenseIcons.checkCircle size={15} />
+              <span>{toastMsg}</span>
+            </div>
+          )}
         </div>
       </TooltipProvider>
     </SurfaceProvider>
