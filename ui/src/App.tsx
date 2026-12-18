@@ -284,7 +284,7 @@ function App() {
   }, [scopedResources, statusF]);
 
   const groups = useMemo(() => {
-    const raw = groupBy === "label" ? labelGroups(graph) : graph.stages;
+    const raw = groupBy === "label" ? labelGroups(graph) : graph.stages.filter((stage) => stage.some(inSidebar));
     return raw
       .map((stage, i) => {
         const rows = stage.filter((r) => visibleSet.has(r.name));
