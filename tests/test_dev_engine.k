@@ -90,18 +90,16 @@ fn main() {
 
     var body: u8[>..] = [];
     let sc_ui = remote_client::http_call("127.0.0.1", 19355, "GET", "/", "", body);
-    assert_true(find(body[..], "id=\"dev-shell\"") >= 0 && find(body[..], "id=\"actbar\"") < 0 &&
+    assert_true(find(body[..], "dev-shell") >= 0 && find(body[..], "id=\"actbar\"") < 0 &&
         find(body[..], "setAppMode") < 0 && find(body[..], "kact-view") < 0 &&
         find(body[..], "/api/ci/") < 0, "Web Dashboard opens only the development workspace");
-    assert_true(find(body[..], "data-kui-control=\"button\"") >= 0 &&
-        find(body[..], "data-kui-control=\"field\" type=\"search\"") >= 0, "KUI web controls");
-    assert_true(find(body[..], ".map(endpointLink)") >= 0 &&
-        find(body[..], ".ep-chip>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}") >= 0 &&
-        find(body[..], "data-kui-tip=\"${url}\"") >= 0, "Long endpoints keep a single line and expose the full URL");
-    assert_true(find(body[..], "class=\"stage-toggle") >= 0 &&
-        find(body[..], "edgeList(graph.needs.get(cur.name),graph)") >= 0 &&
-        find(body[..], "edgeList(graph.children.get(cur.name),graph,true)") >= 0,
-        "Resource stages and overview dependency navigation");
+    assert_true(find(body[..], "--surface-base") >= 0 &&
+        find(body[..], "--surface-floating") >= 0 &&
+        find(body[..], "--app-header-height") >= 0, "KStack Zeron design tokens embedded");
+    assert_true(find(body[..], "/api/v1alpha1/view") >= 0 &&
+        find(body[..], "/api/control/") >= 0 &&
+        find(body[..], "ep-chip") >= 0 &&
+        find(body[..], "dag-flow") >= 0, "Dashboard exposes view, control API, endpoints, and DAG");
     assert_true(sc_ui == 200 && find(body[..], "kact dev dashboard") >= 0, "GET / returns Web Dashboard");
 
     let sc_h = remote_client::http_call("127.0.0.1", 19355, "GET", "/healthz", "", body);

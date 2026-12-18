@@ -2,8 +2,11 @@ K ?= k
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit bundle-k3s bundle test test-dev e2e-k3s integration verify verify-dev
+.PHONY: all ui lock audit bundle-k3s bundle test test-dev e2e-k3s integration verify verify-dev
 all: lock audit build/kact
+
+ui:
+	node ui/build.mjs
 
 bundle-k3s:
 	bash scripts/bundle_k3s.sh
