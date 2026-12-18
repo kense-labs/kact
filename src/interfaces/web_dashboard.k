@@ -104,8 +104,8 @@ fn append_kui_styles(out: u8[>..]&) {
     out.append(".cmdk-btn .kbd{position:static;margin-left:8px}");
 
     out.append(".shell{flex:1;display:flex;min-width:0;min-height:0;overflow:hidden}");
-    out.append(".sidebar{width:308px;flex:0 0 308px;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--bg);min-height:0}");
-    out.append(".sb-head{padding:10px 12px;border-bottom:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px}");
+    out.append(".sidebar{width:308px;flex:0 0 308px;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--bg);min-height:0;overflow:hidden}");
+    out.append(".sb-head{flex-shrink:0;padding:10px 12px;border-bottom:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px}");
     out.append(".sb-row{display:flex;align-items:center;gap:6px}");
     out.append(".sb-row .search-wrap{flex:1;min-width:0}");
     out.append(".search-wrap{position:relative;display:flex;align-items:center}");
@@ -129,7 +129,7 @@ fn append_kui_styles(out: u8[>..]&) {
     out.append(".seg-cnt{margin-left:3px;font-family:var(--mono);font-size:10.5px;font-variant-numeric:tabular-nums;color:var(--muted)}");
 
     // Whisper-Quiet High-Density Resource List (Linear / Tilt Craft)
-    out.append(".res-list{flex:1;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:2px;overscroll-behavior:contain}.resource-mix{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}.res-stage:has(.rcard.active) .stage-toggle[aria-expanded=false] .stage-name{color:var(--ink);text-decoration:underline;text-underline-offset:3px}");
+    out.append(".res-list{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:2px;overscroll-behavior:contain}.resource-mix{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}.res-stage:has(.rcard.active) .stage-toggle[aria-expanded=false] .stage-name{color:var(--ink);text-decoration:underline;text-underline-offset:3px}");
     out.append(".label-tools{display:grid;grid-template-columns:45% minmax(0,1fr);gap:6px}.label-tools[hidden]{display:none}");
     out.append(".label-tools .kui-sel-lbl,.stage-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stage-count{flex:none}");
     out.append(".resource-tags{display:flex;flex-wrap:wrap;gap:4px;margin:3px 0 0}");
@@ -828,6 +828,7 @@ fn append_kui_script(out: u8[>..]&) {
     out.append("const allRow=`<div class=\"rcard all-row ${sel===''?'active':''}\" tabindex=\"0\" role=\"button\" data-res=\"\"><div class=\"r-top\"><div class=\"r-title\">${IC.term}<span class=\"r-name\">${esc(t(mix?'allResources':'allLogs'))}</span></div><span class=\"resource-mix\">${esc(mix)}</span></div></div>`;");
     out.append("const filterKey=JSON.stringify([f,statusF,labelF,byLabel]);if(filterKey!==lastTreeFilter)filteredStages.clear();lastTreeFilter=filterKey;activeFolds=(labelF||f||statusF!=='all')?filteredStages:foldedStages;");
     out.append("const graph=resourceGraph(rs),matched=new Set(vis);box.classList.toggle('by-stage',!byLabel);");
+    out.append("const prevTop=box.scrollTop;");
     out.append("const focused=box.contains(document.activeElement)?document.activeElement:null;");
     out.append("const focusName=focused?.closest('.rcard')?.dataset.res;");
     out.append("box.innerHTML=allRow+(byLabel?labelGroups(graph):graph.stages).map((stage,i)=>{");
@@ -845,6 +846,7 @@ fn append_kui_script(out: u8[>..]&) {
     out.append("<div class=\"r-top\">"); out.append(kui_web::ghost); out.append(" class=\"r-title\" aria-label=\"${esc(r.name+' · '+sl)}\" data-kui-tip=\"${esc(tip.slice(0,240))}\" aria-pressed=\"${sel===r.name}\"><span class=\"sdot ${st}\"></span><span class=\"r-name\">${esc(r.name)}</span></button><div class=\"r-right\"><div class=\"r-qacts\">"); out.append(kui_web::ghost); out.append(" class=\"r-qbtn\" data-act=\"trigger\" data-res=\"${esc(r.name)}\" title=\"${esc(t('trigger'))}\" aria-label=\"${esc(t('trigger'))}\">${IC.play}</button>"); out.append(kui_web::ghost); out.append(" class=\"r-qbtn\" data-act=\"rebuild\" data-res=\"${esc(r.name)}\" title=\"${esc(t('rebuild'))}\" aria-label=\"${esc(t('rebuild'))}\">${IC.rebuild}</button>"); out.append(kui_web::ghost); out.append(" class=\"r-qbtn\" data-act=\"${enAct}\" data-res=\"${esc(r.name)}\" title=\"${esc(enLbl)}\" aria-label=\"${esc(enLbl)}\">${enIc}</button></div><span class=\"dur\">${st==='ok'?fmtDur(r.lastDurationMs):esc(sl)}</span></div></div>");
     out.append("</div>`;}).join('')+'</div></section>';}).join('')+(disCnt?`<div class=\"sb-dis-note\"><span>${esc(t('disabledCntFmt',{n:disCnt}))}</span></div>`:'');");
 
+    out.append("box.scrollTop=prevTop;");
     out.append("if(focused){");
     out.append("const card=[...box.querySelectorAll('.rcard')].find(c=>c.dataset.res===focusName);");
     out.append("const target=focused.hasAttribute('data-fold')?[...box.querySelectorAll('[data-fold]')].find(h=>h.dataset.fold===focused.dataset.fold):focused.dataset.act?card?.querySelector('[data-act='+CSS.escape(focused.dataset.act)+']'):card?.querySelector('button.r-title')||card;");
