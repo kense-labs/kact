@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@kense/ui";
 import { fmtDur, type ResourceGraph, type ResourceItem, resState } from "./utils";
 
 interface DagViewProps {
@@ -79,76 +80,80 @@ export function DagView({ graph, selected, onSelect, statusLabel, t }: DagViewPr
   }
 
   return (
-    <div className="z-card">
-      <div className="z-card-h">
-        <span>{t("资源依赖拓扑 (DAG)", "Resource Dependency Graph (DAG)")}</span>
-        <span className="muted mono" style={{ fontSize: 11.5 }}>
+    <Card className="border border-border rounded-xl overflow-hidden bg-surface-floating">
+      <CardHeader className="border-b border-border-subtle px-4 py-3">
+        <CardTitle className="text-body font-semibold">{t("资源依赖拓扑 (DAG)", "Resource Dependency Graph (DAG)")}</CardTitle>
+        <CardDescription className="text-label">
           {t("悬停查看上下游 · 点击跳转资源", "Hover for dependencies · Click to inspect")}
-        </span>
-      </div>
-      <div className="dag-flow" ref={flowRef}>
-        <svg className="dag-svg" width={svgSize.w} height={svgSize.h}>
-          <defs>
-            <marker id="dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M1 1.5L6.5 4 1 6.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </marker>
-          </defs>
-          {edges.map((e) => {
-            const hi = hoverId ? (up.has(e.dst) && up.has(e.src)) || (dn.has(e.src) && dn.has(e.dst)) : false;
-            const dim = !!hoverId && !hi;
-            return (
-              <path
-                key={e.src + "->" + e.dst}
-                d={e.d}
-                markerEnd="url(#dag-arrow)"
-                className={"dag-edge" + (hi ? " hi" : dim ? " dim" : "")}
-              />
-            );
-          })}
-        </svg>
-        {graph.stages.map((col, ci) => (
-          <div key={ci} className="dag-stage">
-            <div className="dag-st-h">
-              {col === graph.blocked ? t("未解析依赖", "Unresolved") : t(`阶段 ${ci + 1}`, `Stage ${ci + 1}`)}
-            </div>
-            {col.map((r) => {
-              const st = resState(r);
-              const hi = selected === r.name || (hoverId && related.has(r.name));
-              const dim = !!hoverId && !related.has(r.name);
-              const chipCls = st === "ok" ? "ok" : st === "error" ? "err" : st === "pending" ? "warn" : "";
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="p-0">
+        <div className="dag-flow" ref={flowRef}>
+          <svg className="dag-svg" width={svgSize.w} height={svgSize.h}>
+            <defs>
+              <marker id="dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M1 1.5L6.5 4 1 6.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </marker>
+            </defs>
+            {edges.map((e) => {
+              const hi = hoverId ? (up.has(e.dst) && up.has(e.src)) || (dn.has(e.src) && dn.has(e.dst)) : false;
+              const dim = !!hoverId && !hi;
               return (
-                <div
-                  key={r.name}
-                  data-jid={r.name}
-                  role="button"
-                  tabIndex={0}
-                  className={"dag-node" + (hi ? " hi" : "") + (dim ? " dim" : "")}
-                  onMouseEnter={() => setHoverId(r.name)}
-                  onMouseLeave={() => setHoverId("")}
-                  onClick={() => onSelect(r.name)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSelect(r.name);
-                    }
-                  }}
-                >
-                  <div className="dag-node-t">
-                    <span className="z-row" style={{ gap: 6 }}>
-                      <span className={"sdot " + st} />
-                      <span>{r.name}</span>
-                    </span>
-                    <span className={"z-chip " + chipCls}>{statusLabel(r)}</span>
-                  </div>
-                  <div className="dag-node-s">
-                    {r.kind === "local" ? t("本地进程", "Local") : "K8s"} · {fmtDur(r.lastDurationMs)}
-                  </div>
-                </div>
+                <path
+                  key={e.src + "->" + e.dst}
+                  d={e.d}
+                  markerEnd="url(#dag-arrow)"
+                  className={"dag-edge" + (hi ? " hi" : dim ? " dim" : "")}
+                />
               );
             })}
-          </div>
-        ))}
-      </div>
-    </div>
+          </svg>
+          {graph.stages.map((col, ci) => (
+            <div key={ci} className="dag-stage">
+              <div className="dag-st-h">
+                {col === graph.blocked ? t("未解析依赖", "Unresolved") : t(`阶段 ${ci + 1}`, `Stage ${ci + 1}`)}
+              </div>
+              {col.map((r) => {
+                const st = resState(r);
+                const hi = selected === r.name || (hoverId && related.has(r.name));
+                const dim = !!hoverId && !related.has(r.name);
+                const badgeStatus = st === "ok" ? "success" : st === "error" ? "danger" : st === "pending" ? "warning" : "neutral";
+                return (
+                  <div
+                    key={r.name}
+                    data-jid={r.name}
+                    role="button"
+                    tabIndex={0}
+                    className={"dag-node" + (hi ? " hi" : "") + (dim ? " dim" : "")}
+                    onMouseEnter={() => setHoverId(r.name)}
+                    onMouseLeave={() => setHoverId("")}
+                    onClick={() => onSelect(r.name)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect(r.name);
+                      }
+                    }}
+                  >
+                    <div className="dag-node-t">
+                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                        <span className={"sdot " + st} />
+                        <span className="truncate">{r.name}</span>
+                      </span>
+                      <Badge variant="dot" size="sm" status={badgeStatus}>
+                        {statusLabel(r)}
+                      </Badge>
+                    </div>
+                    <div className="dag-node-s">
+                      {r.kind === "local" ? t("本地进程", "Local") : "K8s"} · {fmtDur(r.lastDurationMs)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
