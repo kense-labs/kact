@@ -253,6 +253,19 @@ function esc(s: string): string {
   );
 }
 
+export const RESOURCE_COLOR_COUNT = 12;
+
+export function resourceColorIndex(name: string, indexMap?: ReadonlyMap<string, number>): number {
+  const mapped = indexMap?.get(name);
+  if (mapped !== undefined) return mapped % RESOURCE_COLOR_COUNT;
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % RESOURCE_COLOR_COUNT;
+}
+
 export function hlJson(raw: string): string {
   let out = "";
   let i = 0;

@@ -56,7 +56,9 @@ import {
   isErrLog,
   isTask,
   labelGroups,
+  RESOURCE_COLOR_COUNT,
   resEndpoints,
+  resourceColorIndex,
   resourceGraph,
   resourceLabels,
   type ResourceItem,
@@ -189,6 +191,11 @@ function App() {
   const resources = snap.resources || [];
   const session = snap.session || {};
   const graph = useMemo(() => resourceGraph(resources), [resources]);
+  const resColorMap = useMemo(() => {
+    const m = new Map<string, number>();
+    resources.forEach((r, i) => m.set(r.name, i % RESOURCE_COLOR_COUNT));
+    return m;
+  }, [resources]);
 
   const statusLabel = useCallback(
     (r: ResourceItem) => {
@@ -897,8 +904,14 @@ function App() {
                         shownLogs.map((l) => {
                           const clean = stripAnsi(l.line);
                           const err = isErrLog(l);
+                          const rc = resourceColorIndex(l.resource, resColorMap);
                           return (
-                            <div key={l.seq} className={"ll lv-" + (l.level || "info")} data-err={err ? "1" : undefined}>
+                            <div
+                              key={l.seq}
+                              className={"ll lv-" + (l.level || "info")}
+                              data-err={err ? "1" : undefined}
+                              data-rcolor={rc}
+                            >
                               <span className="ll-ts">{fmtTs(l.tsMs)}</span>
                               <button type="button" className="ll-res" onClick={() => setSel(l.resource)}>
                                 {l.resource}
