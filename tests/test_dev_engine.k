@@ -20,6 +20,7 @@ import kact.src.infrastructure.ci_scheduler;
 import kact.src.infrastructure.kiri_builder;
 import kact.src.interfaces.control_api;
 import kact.src.interfaces.remote_client;
+import kact.src.application.dev_engine_service;
 
 fn assert_true(cond: bool, msg: const u8[:]) {
     if !cond {
@@ -100,6 +101,14 @@ fn main() {
         find(body[..], "/api/control/") >= 0 &&
         find(body[..], "ep-chip") >= 0 &&
         find(body[..], "dag-flow") >= 0, "Dashboard exposes view, control API, endpoints, and DAG");
+    assert_true(find(body[..], "--kact-rc-0") >= 0 &&
+        find(body[..], "--kact-rc-11") >= 0 &&
+        find(body[..], "data-rcolor") >= 0, "Dashboard embeds 12-tone per-service log module colors");
+    let c_khub = dev_engine_service::resource_ansi_color("khub");
+    let c_kstack = dev_engine_service::resource_ansi_color("kstack");
+    let c_kreg = dev_engine_service::resource_ansi_color("kregistry");
+    assert_true(c_khub == dev_engine_service::resource_ansi_color("khub"), "CLI module color is deterministic");
+    assert_true(c_khub != c_kstack || c_kstack != c_kreg, "CLI distinguishes service module names by color");
     assert_true(sc_ui == 200 && find(body[..], "kact dev dashboard") >= 0, "GET / returns Web Dashboard");
 
     let sc_h = remote_client::http_call("127.0.0.1", 19355, "GET", "/healthz", "", body);

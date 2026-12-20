@@ -82,18 +82,41 @@ fn launch_browser(host: const u8[:], port: i32) -> bool {
     return true;
 }
 
+// Deterministic FNV-1a 32-bit hash -> 12 distinct ANSI 256-color codes matching the Web UI palette.
+fn resource_ansi_color(res_name: const u8[:]) -> const u8[:] {
+    var h: u32 = 2166136261;
+    for i in res_name.len {
+        h = h ^ res_name[i];
+        h = (((h as u64) * 16777619) & 0xffffffff) as! u32;
+    }
+    let idx = (h % 12) as i32;
+    if idx == 0 { return "\x1b[38;5;33m"; }   // blue
+    if idx == 1 { return "\x1b[38;5;35m"; }   // emerald
+    if idx == 2 { return "\x1b[38;5;135m"; }  // violet
+    if idx == 3 { return "\x1b[38;5;172m"; }  // amber
+    if idx == 4 { return "\x1b[38;5;197m"; }  // rose
+    if idx == 5 { return "\x1b[38;5;37m"; }   // cyan
+    if idx == 6 { return "\x1b[38;5;63m"; }   // indigo
+    if idx == 7 { return "\x1b[38;5;70m"; }   // lime
+    if idx == 8 { return "\x1b[38;5;164m"; }  // fuchsia
+    if idx == 9 { return "\x1b[38;5;202m"; }  // orange
+    if idx == 10 { return "\x1b[38;5;30m"; }  // teal
+    return "\x1b[38;5;39m";                   // sky
+}
+
 fn emit_log(db: const kboot_orm::Db&, stream: bool, res_name: const u8[:], level: const u8[:], msg: const u8[:]) {
     state_store::append_log(db, res_name, level, msg);
     if !stream { return; }
     var line: u8[>..] = [];
+    let rc = resource_ansi_color(res_name);
     if level == "error" {
-        format(line, "\x1b[31m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m \x1b[31m", msg, "\x1b[0m\n");
     } else if level == "ok" {
-        format(line, "\x1b[32m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m \x1b[32m", msg, "\x1b[0m\n");
     } else if level == "live" {
-        format(line, "\x1b[36m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m \x1b[36m", msg, "\x1b[0m\n");
     } else {
-        format(line, "\x1b[33m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m ", msg, "\n");
     }
     write_stdout(line[..]);
     flush_stdout();
@@ -798,11 +821,59 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         sleep_ms(if opts.poll_ms > 50 { opts.poll_ms } else { 250 });
     }
 
-    // 6. Clean teardown of all TCP port-forwards, local background processes, and escaped descendants
+    // 6. Clean teardown in reverse DAG order (dependents first, base infra like postgres last)
     sess.shutting_down = true;
     let _ = state_store::save_session(db, sess);
+    process_guard::mark_shutting_down(sg);
     for j in forwards.len { k8s_adapter::stop_tcp_forward(forwards[j]); }
-    for j in procs.len { local_process::stop_background(procs[j]); }
+
+    // Compute topological depth for each workspace resource so waves tear down leaf -> root.
+    var depth: i32[>..] = [];
+    for _ in ws.resources.len { depth.push(0); }
+    var max_depth: i32 = 0;
+    for _ in ws.resources.len {
+        var changed = false;
+        for ri in ws.resources.len {
+            let r = ws.resources[ri];
+            var d: i32 = depth[ri];
+            for di in r.resource_deps.len {
+                let dep_idx = workspace_ctx::find_resource_idx(ws, r.resource_deps[di][..]);
+                if dep_idx >= 0 && depth[dep_idx] + 1 > d {
+                    d = depth[dep_idx] + 1;
+                }
+            }
+            if d != depth[ri] {
+                depth[ri] = d;
+                if d > max_depth { max_depth = d; }
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+    var stopped: bool[>..] = [];
+    for _ in procs.len { stopped.push(false); }
+    var wave: i64[>..] = [];
+    var d = max_depth;
+    while d >= 0 {
+        wave.clear();
+        for j in procs.len {
+            if !procs[j].active || stopped[j] { continue; }
+            let ri = workspace_ctx::find_resource_idx(ws, procs[j].resource_name[..]);
+            let pd = if ri >= 0 { depth[ri] } else { max_depth };
+            if pd == d {
+                wave.push(j as! i64);
+                stopped[j] = true;
+            }
+        }
+        if wave.len > 0 { local_process::stop_batch_background(procs, wave[..]); }
+        d -= 1;
+    }
+    wave.clear();
+    for j in procs.len {
+        if procs[j].active { wave.push(j as! i64); }
+    }
+    if wave.len > 0 { local_process::stop_batch_background(procs, wave[..]); }
+
     process_guard::stop_clean(sg);
     return exit_code;
 }

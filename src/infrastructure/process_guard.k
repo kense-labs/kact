@@ -290,11 +290,24 @@ fn sweep_session_dir(session_dir: const u8[:], session_id: const u8[:], parent_p
             let _ = c_kill(pids[i], 9);
         }
     }
+    // Wait briefly for kernel reaping so ports and lockfiles are released before returning.
+    if pgids.len > 0 || pids.len > 0 {
+        for _ in 20 {
+            var any_alive = false;
+            for i in pgids.len { if pgid_alive(pgids[i]) { any_alive = true; break; } }
+            if !any_alive {
+                for i in pids.len { if pid_alive(pids[i]) { any_alive = true; break; } }
+            }
+            if !any_alive { break; }
+            sleep_ms(25);
+        }
+    }
 
     remove_session_dir(session_dir);
 }
 
-// Reap any leftover session directories whose owning kact PID is no longer alive.
+// Reap any leftover session directories whose owning kact PID is no longer alive
+// (and wait briefly if a previous kact for this workspace is actively shutting down).
 fn reap_stale_sessions(base_dir: const u8[:]) {
     let pids_root = if base_dir.len == 0 || base_dir == "." { str(".kact/pids") } else { str(base_dir, "/.kact/pids") };
     var entries: u8[>..] = [];
@@ -308,8 +321,14 @@ fn reap_stale_sessions(base_dir: const u8[:]) {
         pos = end + 1;
         let old_pid = parse_pos_i32(name);
         if old_pid <= 1 || old_pid == self_pid { continue; }
+        let old_dir = str(pids_root[..], "/", name);
+        if pid_alive(old_pid) && file_exists(str(old_dir[..], "/shutting_down")[..]) {
+            for _ in 100 {
+                if !pid_alive(old_pid) { break; }
+                sleep_ms(100);
+            }
+        }
         if !pid_alive(old_pid) {
-            let old_dir = str(pids_root[..], "/", name);
             var sid_buf: u8[>..] = [];
             let _ = read_file(str(old_dir[..], "/session.id")[..], sid_buf);
             let sid = trim(sid_buf[..]);
@@ -362,6 +381,11 @@ fn alloc_pgid_file(sg: SessionGuard&, out: u8[>..]&) {
     if !sg.active || sg.session_dir.len == 0 { return; }
     sg.next_seq += 1;
     format(out, sg.session_dir[..], "/", sg.next_seq, ".pgid");
+}
+
+fn mark_shutting_down(sg: SessionGuard&) {
+    if !sg.active || sg.session_dir.len == 0 { return; }
+    let _ = write_file(str(sg.session_dir[..], "/shutting_down")[..], "1");
 }
 
 fn stop_clean(sg: SessionGuard&) {

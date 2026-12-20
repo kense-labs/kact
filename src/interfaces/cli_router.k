@@ -198,7 +198,7 @@ fn dispatch_dev(self_exe: const u8[:], app: cordis_cli::App&, inv: cordis_cli::I
         var dummy: u8[>..] = [];
         let down_sc = remote_client::http_call(host, port, "POST", "/api/control/down", "{}", dummy);
         if down_sc == 200 {
-            for _ in 40 {
+            for _ in 100 {
                 sleep_ms(150);
                 if remote_client::http_call(host, port, "GET", "/healthz", "", dummy) < 0 { break; }
             }

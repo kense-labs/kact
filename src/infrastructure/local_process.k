@@ -160,6 +160,92 @@ fn poll_background(rp: RunningProc&, out_buf: u8[>..]&) -> bool {
     return true;
 }
 
+// Stop a wave of background processes in parallel (shared SIGTERM grace -> SIGKILL survivors).
+fn stop_batch_background(procs: RunningProc[>..]&, indices: const i64[:]) {
+    if indices.len == 0 { return; }
+    var active_count: i64 = 0;
+    for k in indices.len {
+        let j = indices[k];
+        if j < 0 || j >= procs.len || !procs[j].active || procs[j].handle < 0 { continue; }
+        if procs[j].pgid <= 1 && procs[j].pgid_file.len > 0 {
+            procs[j].pgid = process_guard::read_pgid_file(procs[j].pgid_file[..]);
+        }
+        let _ = proc_kill(procs[j].handle, 15);
+        if procs[j].pgid > 1 { process_guard::kill_pgid_sig(procs[j].pgid, 15); }
+        active_count += 1;
+    }
+    if active_count == 0 { return; }
+
+    var done: bool[>..] = [];
+    for _ in indices.len { done.push(false); }
+    var drain: u8[>..] = [];
+    // Shared 3s SIGTERM grace across all processes in this wave.
+    for _ in 60 {
+        var remaining: i64 = 0;
+        for k in indices.len {
+            if done[k] { continue; }
+            let j = indices[k];
+            if j < 0 || j >= procs.len || !procs[j].active || procs[j].handle < 0 {
+                done[k] = true;
+                continue;
+            }
+            drain.clear();
+            let _ = proc_read_out(procs[j].handle, drain, 8192);
+            let _ = proc_read_err(procs[j].handle, drain, 8192);
+            let st = proc_poll(procs[j].handle, 0);
+            if (st < 0 || (st & 4) != 0) && (procs[j].pgid <= 1 || !process_guard::pgid_alive(procs[j].pgid)) {
+                done[k] = true;
+            } else {
+                remaining += 1;
+            }
+        }
+        if remaining == 0 { break; }
+        sleep_ms(50);
+    }
+
+    // SIGKILL any stubborn survivors in parallel, then wait briefly for kernel reaping.
+    var killed_any = false;
+    for k in indices.len {
+        if done[k] { continue; }
+        let j = indices[k];
+        if j < 0 || j >= procs.len || !procs[j].active || procs[j].handle < 0 { continue; }
+        let _ = proc_kill(procs[j].handle, 9);
+        if procs[j].pgid > 1 { process_guard::kill_pgid_sig(procs[j].pgid, 9); }
+        killed_any = true;
+    }
+    if killed_any {
+        for _ in 20 {
+            var any_alive = false;
+            for k in indices.len {
+                if done[k] { continue; }
+                let j = indices[k];
+                if j < 0 || j >= procs.len || !procs[j].active || procs[j].handle < 0 { continue; }
+                if procs[j].pgid > 1 && process_guard::pgid_alive(procs[j].pgid) {
+                    any_alive = true;
+                    break;
+                }
+            }
+            if !any_alive { break; }
+            sleep_ms(25);
+        }
+    }
+
+    for k in indices.len {
+        let j = indices[k];
+        if j < 0 || j >= procs.len || !procs[j].active || procs[j].handle < 0 { continue; }
+        let _ = proc_wait(procs[j].handle);
+        proc_close(procs[j].handle);
+        if procs[j].pgid > 1 && process_guard::pgid_alive(procs[j].pgid) {
+            process_guard::kill_pgid_sig(procs[j].pgid, 9);
+        }
+        if procs[j].pgid_file.len > 0 { let _ = delete_file(procs[j].pgid_file[..]); }
+        procs[j].handle = -1;
+        procs[j].active = false;
+        procs[j].pgid = 0;
+        procs[j].pgid_file = "";
+    }
+}
+
 fn stop_background(rp: RunningProc&) {
     if !rp.active || rp.handle < 0 { return; }
     if rp.pgid <= 1 && rp.pgid_file.len > 0 {

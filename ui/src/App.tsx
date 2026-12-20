@@ -32,6 +32,7 @@ import {
   SelectItem,
   SelectTrigger,
   SurfaceProvider,
+  Switch,
   TabItem,
   Table,
   TableBody,
@@ -89,14 +90,6 @@ function App() {
   const dark = theme === "dark";
   const t = useCallback((zh: string, english: string) => (en ? english : zh), [en]);
 
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem("kact.navCollapsed") === "1";
-    } catch {
-      return false;
-    }
-  });
-
   const [snap, setSnap] = useState<ViewSnapshot>({});
   const [loaded, setLoaded] = useState(false);
   const [online, setOnline] = useState(true);
@@ -126,6 +119,7 @@ function App() {
   const [showTs, setShowTs] = useState(true);
   const logsRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
+  const cmdkListRef = useRef<HTMLDivElement>(null);
 
   const [modal, setModal] = useState<"" | "cmdk" | "args" | "keys" | "stop">("");
   const [cmdkQ, setCmdkQ] = useState("");
@@ -370,13 +364,29 @@ function App() {
   }, [follow, shownLogs.length, tab]);
 
   const cmdkItems = useMemo(() => {
-    const items: Array<{ grp: string; lbl: string; hint: string; run: () => void }> = [];
+    const items: Array<{
+      grp: string;
+      kind: "resource" | "action" | "system";
+      lbl: string;
+      hint: string;
+      state?: string;
+      sysIcon?: "theme" | "lang";
+      run: () => void;
+    }> = [];
     for (const r of resources) {
-      items.push({ grp: t("资源", "Resources"), lbl: r.name, hint: statusLabel(r), run: () => setSel(r.name) });
+      items.push({
+        grp: t("资源", "Resources"),
+        kind: "resource",
+        lbl: r.name,
+        hint: statusLabel(r),
+        state: resState(r),
+        run: () => setSel(r.name),
+      });
     }
     for (const r of resources) {
       items.push({
         grp: t("操作", "Actions"),
+        kind: "action",
         lbl: `${t("触发", "Trigger")} ${r.name}`,
         hint: "POST /trigger",
         run: () => {
@@ -385,11 +395,31 @@ function App() {
         },
       });
     }
-    items.push({ grp: t("快捷", "System"), lbl: t("切换明暗主题", "Toggle theme"), hint: dark ? "Light" : "Dark", run: toggleTheme });
-    items.push({ grp: t("快捷", "System"), lbl: t("切换中英文", "Switch language"), hint: "EN / 中文", run: toggleLocale });
+    items.push({ grp: t("快捷", "System"), kind: "system", sysIcon: "theme", lbl: t("切换明暗主题", "Toggle theme"), hint: dark ? "Light" : "Dark", run: toggleTheme });
+    items.push({ grp: t("快捷", "System"), kind: "system", sysIcon: "lang", lbl: t("切换中英文", "Switch language"), hint: "EN / 中文", run: toggleLocale });
     const q = cmdkQ.trim().toLowerCase();
-    return (q ? items.filter((i) => `${i.lbl} ${i.hint} ${i.grp}`.toLowerCase().includes(q)) : items).slice(0, 24);
+    return (q ? items.filter((i) => `${i.lbl} ${i.hint} ${i.grp}`.toLowerCase().includes(q)) : items).slice(0, 30);
   }, [cmdkQ, dark, resources, runAction, statusLabel, t, toggleLocale, toggleTheme]);
+
+  const cmdkGroups = useMemo(() => {
+    const groups: Array<{ grp: string; items: Array<{ item: (typeof cmdkItems)[number]; idx: number }> }> = [];
+    const byName = new Map<string, (typeof groups)[number]>();
+    cmdkItems.forEach((item, idx) => {
+      let g = byName.get(item.grp);
+      if (!g) {
+        g = { grp: item.grp, items: [] };
+        byName.set(item.grp, g);
+        groups.push(g);
+      }
+      g.items.push({ item, idx });
+    });
+    return groups;
+  }, [cmdkItems]);
+
+  useEffect(() => {
+    if (modal !== "cmdk") return;
+    cmdkListRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [cmdkIdx, modal]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -545,15 +575,15 @@ function App() {
           )}
 
           <div className="kact-body">
-            <aside className={"kact-sidebar" + (collapsed ? " collapsed" : "")} data-state={collapsed ? "collapsed" : "expanded"}>
+            <aside className="kact-sidebar">
               <div className="sb-tools">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <Input
                     ref={filterRef}
                     id="filter"
                     size="sm"
                     variant="outline"
-                    className="flex-1 bg-surface-floating"
+                    className="flex-1 min-w-0 bg-surface-floating"
                     placeholder={t("筛选资源 (/)", "Filter resources (/)")}
                     value={resFilter}
                     onChange={(e) => setResFilter(e.target.value)}
@@ -573,18 +603,22 @@ function App() {
 
                 <Tabs variant="segment" color="default" value={statusF} onValueChange={(v) => setStatusF(v as StatusFilter)}>
                   <TabsList className="w-full grid grid-cols-4">
-                    <TabItem value="all" label={`${t("全部", "All")} ${scopedCounts.all}`} className="px-1 text-label justify-center" />
-                    <TabItem value="ok" label={`${t("就绪", "OK")} ${scopedCounts.ok}`} className="px-1 text-label justify-center" />
-                    <TabItem value="pending" label={`${t("运行", "Run")} ${scopedCounts.pending}`} className="px-1 text-label justify-center" />
-                    <TabItem value="error" label={`${t("异常", "Err")} ${scopedCounts.error}`} className="px-1 text-label justify-center" />
+                    <TabItem value="all" label={`${t("全部", "All")} ${scopedCounts.all}`} className="min-w-0 px-1 text-label justify-center whitespace-nowrap" />
+                    <TabItem value="ok" label={`${t("就绪", "OK")} ${scopedCounts.ok}`} className="min-w-0 px-1 text-label justify-center whitespace-nowrap" />
+                    <TabItem value="pending" label={`${t("运行", "Run")} ${scopedCounts.pending}`} className="min-w-0 px-1 text-label justify-center whitespace-nowrap" />
+                    <TabItem value="error" label={`${t("异常", "Err")} ${scopedCounts.error}`} className="min-w-0 px-1 text-label justify-center whitespace-nowrap" />
                   </TabsList>
                 </Tabs>
 
                 {(allLabels.length > 0 || sidebarAll.some(isTask)) && (
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className={"grid gap-1.5 min-w-0 " + (allLabels.length > 0 ? "grid-cols-2" : "grid-cols-1")}>
                     <Select size="sm" value={groupBy} onValueChange={(v) => setGroupBy(v as "stage" | "label")}>
-                      <SelectTrigger aria-label="Group mode" className="bg-surface-floating" />
-                      <SelectContent>
+                      <SelectTrigger
+                        aria-label="Group mode"
+                        wrapperClassName="min-w-0 w-full"
+                        className="w-full min-w-0 bg-surface-floating"
+                      />
+                      <SelectContent align="start" className="min-w-[132px]">
                         <SelectItem value="stage">{t("按阶段分组", "By Stage")}</SelectItem>
                         <SelectItem value="label">{t("按标签分组", "By Label")}</SelectItem>
                       </SelectContent>
@@ -595,8 +629,12 @@ function App() {
                         value={labelF || ALL_LABELS_SENTINEL}
                         onValueChange={(v) => setLabelF(v === ALL_LABELS_SENTINEL ? "" : v)}
                       >
-                        <SelectTrigger aria-label="Label filter" className="bg-surface-floating" />
-                        <SelectContent>
+                        <SelectTrigger
+                          aria-label="Label filter"
+                          wrapperClassName="min-w-0 w-full"
+                          className="w-full min-w-0 bg-surface-floating"
+                        />
+                        <SelectContent align="end" className="min-w-[152px] max-h-72 overflow-y-auto">
                           <SelectItem value={ALL_LABELS_SENTINEL}>{t("全部标签", "All Labels")}</SelectItem>
                           {allLabels.map(([lb, cnt]) => (
                             <SelectItem key={lb} value={lb}>
@@ -621,9 +659,9 @@ function App() {
                 >
                   <div className="r-main">
                     <span className="sdot ok" />
-                    {!collapsed && <span className="r-name">{t("全部资源日志", "All Resources")}</span>}
+                    <span className="r-name">{t("全部资源日志", "All Resources")}</span>
                   </div>
-                  {!collapsed && <span className="r-dur">{resources.length}</span>}
+                  <span className="r-dur">{resources.length}</span>
                 </div>
 
                 {!loaded ? (
@@ -635,29 +673,27 @@ function App() {
                     const open = !folded.has(g.key) || !!resFilter || !!labelF || statusF !== "all";
                     return (
                       <section key={g.key} className="stage-sec">
-                        {!collapsed && (
-                          <button
-                            type="button"
-                            className={"stage-btn" + (g.errors ? " err" : "")}
-                            aria-expanded={open}
-                            onClick={() => {
-                              setFolded((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(g.key)) next.delete(g.key);
-                                else next.add(g.key);
-                                return next;
-                              });
-                            }}
-                          >
-                            {open ? <KenseIcons.arrowDown size={12} /> : <KenseIcons.arrowRight size={12} />}
-                            <span>{g.label}</span>
-                            <span className="stage-cnt">
-                              {g.errors ? `${g.errors} err · ` : ""}
-                              {g.ready}/{g.rows.length}
-                            </span>
-                          </button>
-                        )}
-                        {(collapsed || open) &&
+                        <button
+                          type="button"
+                          className={"stage-btn" + (g.errors ? " err" : "")}
+                          aria-expanded={open}
+                          onClick={() => {
+                            setFolded((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(g.key)) next.delete(g.key);
+                              else next.add(g.key);
+                              return next;
+                            });
+                          }}
+                        >
+                          {open ? <KenseIcons.arrowDown size={12} /> : <KenseIcons.arrowRight size={12} />}
+                          <span>{g.label}</span>
+                          <span className="stage-cnt">
+                            {g.errors ? `${g.errors} err · ` : ""}
+                            {g.ready}/{g.rows.length}
+                          </span>
+                        </button>
+                        {open &&
                           g.rows.map((r) => {
                             const st = resState(r);
                             const active = sel === r.name;
@@ -666,43 +702,40 @@ function App() {
                                 key={r.name}
                                 data-res={r.name}
                                 className={"rcard" + (active ? " active" : "") + (r.disabled ? " disabled" : "")}
-                                title={collapsed ? `${r.name} · ${statusLabel(r)}` : undefined}
                               >
                                 <button type="button" className="r-main" aria-pressed={active} onClick={() => setSel(r.name)}>
                                   <span className={"sdot " + st} />
-                                  {!collapsed && <span className="r-name">{r.name}</span>}
+                                  <span className="r-name">{r.name}</span>
                                 </button>
-                                {!collapsed && (
-                                  <div className="r-right">
-                                    <div className="r-qacts">
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        iconOnly
-                                        title={t("触发", "Trigger")}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          runAction("trigger", r.name);
-                                        }}
-                                      >
-                                        <KenseIcons.play />
-                                      </Button>
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        iconOnly
-                                        title={t("强制重建", "Rebuild")}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          runAction("rebuild", r.name);
-                                        }}
-                                      >
-                                        <KenseIcons.refresh />
-                                      </Button>
-                                    </div>
-                                    <span className="r-dur">{st === "ok" ? fmtDur(r.lastDurationMs) : statusLabel(r)}</span>
+                                <div className="r-right">
+                                  <div className="r-qacts">
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      iconOnly
+                                      title={t("触发", "Trigger")}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        runAction("trigger", r.name);
+                                      }}
+                                    >
+                                      <KenseIcons.play />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      iconOnly
+                                      title={t("强制重建", "Rebuild")}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        runAction("rebuild", r.name);
+                                      }}
+                                    >
+                                      <KenseIcons.refresh />
+                                    </Button>
                                   </div>
-                                )}
+                                  <span className="r-dur">{st === "ok" ? fmtDur(r.lastDurationMs) : statusLabel(r)}</span>
+                                </div>
                               </div>
                             );
                           })}
@@ -710,30 +743,6 @@ function App() {
                     );
                   })
                 )}
-              </div>
-
-              <div className="sb-footer">
-                <Button
-                  variant="ghost"
-                  size="md"
-                  iconOnly={collapsed}
-                  leadingIcon={collapsed ? undefined : KenseIcons.sidebar}
-                  contentClassName={collapsed ? "justify-center" : "w-full justify-start gap-2"}
-                  className="w-full px-2 text-fg-muted [&_svg]:size-4!"
-                  aria-label={collapsed ? t("展开菜单", "Expand") : t("收起菜单", "Collapse")}
-                  aria-expanded={!collapsed}
-                  onClick={() => {
-                    setCollapsed((v) => {
-                      const nx = !v;
-                      try {
-                        localStorage.setItem("kact.navCollapsed", nx ? "1" : "0");
-                      } catch {}
-                      return nx;
-                    });
-                  }}
-                >
-                  {collapsed ? <KenseIcons.sidebar /> : t("收起菜单", "Collapse")}
-                </Button>
               </div>
             </aside>
 
@@ -841,15 +850,11 @@ function App() {
                         </Tabs>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Button variant="tertiary" size="sm" active={showTs} aria-pressed={showTs} onClick={() => setShowTs((v) => !v)}>
-                          {t("时间", "Time")}
-                        </Button>
-                        <Button variant="tertiary" size="sm" active={follow} aria-pressed={follow} onClick={() => setFollow((v) => !v)}>
-                          {t("跟随", "Follow")}
-                        </Button>
-                        <Button variant="tertiary" size="sm" active={wrap} aria-pressed={wrap} onClick={() => setWrap((v) => !v)}>
-                          {t("换行", "Wrap")}
-                        </Button>
+                        <div className="flex items-center gap-1 mr-1">
+                          <Switch checked={showTs} onCheckedChange={setShowTs} label={t("时间", "Time")} className="px-1.5 py-1 gap-1.5" />
+                          <Switch checked={follow} onCheckedChange={setFollow} label={t("跟随", "Follow")} className="px-1.5 py-1 gap-1.5" />
+                          <Switch checked={wrap} onCheckedChange={setWrap} label={t("换行", "Wrap")} className="px-1.5 py-1 gap-1.5" />
+                        </div>
                         <Button
                           variant="tertiary"
                           size="sm"
@@ -1170,56 +1175,127 @@ function App() {
           </div>
 
           <Dialog open={modal === "cmdk"} onOpenChange={(o) => !o && setModal("")}>
-            <DialogContent aria-label="Quick Jump" className="max-w-lg p-4 gap-3">
-              <DialogHeader>
-                <DialogTitle>{t("快速跳转", "Quick Jump")}</DialogTitle>
-              </DialogHeader>
-              <Input
-                autoFocus
-                size="lg"
-                variant="outline"
-                placeholder={t("搜索资源或操作…", "Search resources or actions…")}
-                value={cmdkQ}
-                onChange={(e) => {
-                  setCmdkQ(e.target.value);
-                  setCmdkIdx(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowDown" && cmdkItems.length) {
-                    e.preventDefault();
-                    setCmdkIdx((i) => (i + 1) % cmdkItems.length);
-                  } else if (e.key === "ArrowUp" && cmdkItems.length) {
-                    e.preventDefault();
-                    setCmdkIdx((i) => (i - 1 + cmdkItems.length) % cmdkItems.length);
-                  } else if (e.key === "Enter" && cmdkItems[cmdkIdx]) {
-                    e.preventDefault();
-                    const item = cmdkItems[cmdkIdx];
-                    setModal("");
-                    item.run();
-                  }
-                }}
-              />
-              <div className="max-h-[45vh] overflow-y-auto flex flex-col gap-1">
-                {cmdkItems.length ? (
-                  cmdkItems.map((it, i) => (
-                    <Button
-                      key={it.grp + it.lbl + i}
-                      variant={i === cmdkIdx ? "secondary" : "ghost"}
-                      size="md"
-                      contentClassName="w-full justify-between"
-                      className="w-full"
-                      onClick={() => {
-                        setModal("");
-                        it.run();
-                      }}
-                    >
-                      <span>{it.lbl}</span>
-                      <span className="text-label text-fg-subtle">{it.hint}</span>
-                    </Button>
+            <DialogContent
+              aria-label={t("快速跳转", "Quick Jump")}
+              size="lg"
+              showCloseButton={false}
+              className="cmdk-dialog p-0 overflow-hidden"
+            >
+              <DialogTitle className="sr-only">{t("快速跳转", "Quick Jump")}</DialogTitle>
+              <div className="cmdk-bar">
+                <KenseIcons.search className="cmdk-search-ico" />
+                <input
+                  autoFocus
+                  role="combobox"
+                  aria-expanded={true}
+                  aria-controls="kact-cmdk-list"
+                  className="cmdk-input"
+                  placeholder={t("搜索资源、触发操作或快捷命令…", "Search resources, actions, or commands…")}
+                  value={cmdkQ}
+                  onChange={(e) => {
+                    setCmdkQ(e.target.value);
+                    setCmdkIdx(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown" && cmdkItems.length) {
+                      e.preventDefault();
+                      setCmdkIdx((i) => (i + 1) % cmdkItems.length);
+                    } else if (e.key === "ArrowUp" && cmdkItems.length) {
+                      e.preventDefault();
+                      setCmdkIdx((i) => (i - 1 + cmdkItems.length) % cmdkItems.length);
+                    } else if (e.key === "Enter" && cmdkItems[cmdkIdx]) {
+                      e.preventDefault();
+                      const item = cmdkItems[cmdkIdx];
+                      setModal("");
+                      item.run();
+                    }
+                  }}
+                />
+                {cmdkQ && (
+                  <button
+                    type="button"
+                    className="cmdk-clear"
+                    aria-label={t("清空搜索", "Clear search")}
+                    onClick={() => {
+                      setCmdkQ("");
+                      setCmdkIdx(0);
+                    }}
+                  >
+                    <KenseIcons.close className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button type="button" className="kbd cmdk-esc" onClick={() => setModal("")}>
+                  ESC
+                </button>
+              </div>
+              <div id="kact-cmdk-list" ref={cmdkListRef} role="listbox" className="cmdk-list">
+                {cmdkGroups.length ? (
+                  cmdkGroups.map((g) => (
+                    <div key={g.grp} className="cmdk-group">
+                      <div className="cmdk-group-label">{g.grp}</div>
+                      {g.items.map(({ item: it, idx }) => {
+                        const active = idx === cmdkIdx;
+                        const SysIcon = it.sysIcon === "theme" ? (dark ? KenseIcons.sun : KenseIcons.moon) : KenseIcons.globe;
+                        return (
+                          <button
+                            key={`${it.grp}-${it.lbl}-${idx}`}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            data-active={active ? "true" : undefined}
+                            className={`cmdk-item${active ? " active" : ""}`}
+                            onMouseEnter={() => setCmdkIdx(idx)}
+                            onClick={() => {
+                              setModal("");
+                              it.run();
+                            }}
+                          >
+                            <span className="cmdk-item-l">
+                              {it.kind === "resource" ? (
+                                <span className={`sdot ${it.state || ""}`} />
+                              ) : it.kind === "action" ? (
+                                <KenseIcons.refresh className="cmdk-item-ico" />
+                              ) : (
+                                <SysIcon className="cmdk-item-ico" />
+                              )}
+                              <span className={`cmdk-item-name${it.kind === "resource" ? " font-mono" : ""}`}>{it.lbl}</span>
+                            </span>
+                            <span className="cmdk-item-r">
+                              {it.kind === "resource" ? (
+                                <Badge variant="dot" size="sm" status={statusToBadge(it.state || "")}>
+                                  {it.hint}
+                                </Badge>
+                              ) : (
+                                <span className="cmdk-item-hint">{it.hint}</span>
+                              )}
+                              {active && <kbd className="kbd cmdk-enter">↵</kbd>}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   ))
                 ) : (
-                  <div className="py-6 text-center text-label text-fg-subtle">{t("无匹配项", "No matches")}</div>
+                  <div className="cmdk-empty">
+                    <KenseIcons.search className="w-5 h-5 text-fg-subtle" />
+                    <span>{t("无匹配项", "No matching commands")}</span>
+                  </div>
                 )}
+              </div>
+              <div className="cmdk-foot">
+                <div className="cmdk-foot-keys">
+                  <span>
+                    <kbd className="kbd">↑</kbd>
+                    <kbd className="kbd">↓</kbd> {t("选择", "Navigate")}
+                  </span>
+                  <span>
+                    <kbd className="kbd">↵</kbd> {t("执行", "Select")}
+                  </span>
+                  <span>
+                    <kbd className="kbd">Esc</kbd> {t("关闭", "Close")}
+                  </span>
+                </div>
+                <span className="cmdk-foot-cnt">{t(`共 ${cmdkItems.length} 项`, `${cmdkItems.length} results`)}</span>
               </div>
             </DialogContent>
           </Dialog>
