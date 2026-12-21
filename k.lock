@@ -1,10 +1,10 @@
 KLOCK	1
-project	kact	.	0.4.0	12211376b38c7b47fa703e04c2098bc37b9e4d7f708a19c20b3c4624efc10380
+project	kact	.	0.4.0	5c5566492a209bf51e6446c029f709ab9fbbf52502342e5d0d65a96ae140c481
 path	kboot_ddd	vendor/kboot-ddd	0.5.0		a26f09351e01ef6779ff8198b83e426a4fde2b30333423dd8e2b4c30cf3ae99b	
 path	kboot_orm	vendor/kboot-orm	0.5.0		baa3e404218324bde3449d1e372f95c503396402fac03e0568f134343149e518	
-path	cordis_cli	vendor/cordis	1.0.0		f6fa62ff4c137de8c356581123272e5c121a41a74b9e623e0f6b93f934466c07	
+path	kcli	vendor/kcli	1.0.0		735da176640242fce0c48d2cf272cdc5c774286d2dcafe5a340b4f13d8b48505	
 edge	0	1	run	
 edge	0	2	run	
 edge	0	3	run	
 edge	2	1	run	
-checksum	3c9e7fbca3b0f0eca7e8fce8a7c96d1ad47d2773542dd406052adeee27ab8dad
+checksum	de26387c48e9066acbc0102e1ff2a3984bfa91080e43d4149a1fd9ecb77c22d1

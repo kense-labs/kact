@@ -19,16 +19,29 @@ import kboot_ddd;
 import kboot_orm;
 import src.domain.workspace_ctx;
 import src.domain.session_ctx;
+import src.domain.resource_budget_ctx;
 import src.infrastructure.state_store;
+import src.infrastructure.build_store;
+import src.infrastructure.host_metrics;
+import src.infrastructure.qemu_manager;
+import src.infrastructure.env_manager;
+import src.infrastructure.github_release;
+import src.infrastructure.build_workspace;
+import src.infrastructure.build_config;
+import src.infrastructure.executor;
 import src.infrastructure.k3s_admin;
 import src.infrastructure.ci_scheduler;
+import src.infrastructure.ssh_runners;
+import src.application.build_orchestrator;
 import .web_dashboard;
+import .web_build_console;
 
 struct ControlServerCfg {
     host: u8[..63] = "127.0.0.1",
     port: i32 = 10350,
     db_path: u8[..255] = "",
     cancel_slot: i64 = -1,
+    build_ui_default: bool = false,
     k3s_target: k3s_admin::K3sTarget = k3s_admin::K3sTarget { .. },
 }
 
@@ -198,10 +211,10 @@ fn is_allowed_origin(origin_hdr: const u8[:], bound_host: const u8[:], port: i32
     return false;
 }
 
-// Validate CSRF / DNS-rebinding defenses for mutating POST /api/control/* requests
+// Validate CSRF / DNS-rebinding defenses for mutating POST /api/* requests
 fn is_control_post_authorized(hdr_block: const u8[:], bound_host: const u8[:], port: i32) -> bool {
     var host_v: u8[>..] = [];
-    if get_hdr(hdr_block, "Host", host_v) && !is_allowed_host(host_v[..], bound_host) {
+    if !get_hdr(hdr_block, "Host", host_v) || !is_allowed_host(host_v[..], bound_host) {
         return false;
     }
     var orig_v: u8[>..] = [];
@@ -212,13 +225,17 @@ fn is_control_post_authorized(hdr_block: const u8[:], bound_host: const u8[:], p
     if !get_hdr(hdr_block, "Content-Type", ct_v) || !starts_with_ci(ct_v[..], "application/json") {
         return false;
     }
+    var ctl_v: u8[>..] = [];
+    if !get_hdr(hdr_block, "X-Kact-Control", ctl_v) || ctl_v[..] != "1" {
+        return false;
+    }
     return true;
 }
 
 fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
     let reason = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 403 { "Forbidden" } else if status == 404 { "Not Found" } else if status == 413 { "Payload Too Large" } else { "Internal Server Error" };
     var resp: u8[>..] = [];
-    format(resp, "HTTP/1.1 ", status, " ", reason, "\r\nContent-Type: ", ctype, "\r\nContent-Length: ", body.len, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+    format(resp, "HTTP/1.1 ", status, " ", reason, "\r\nContent-Type: ", ctype, "\r\nContent-Length: ", body.len, "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
     resp.append(body);
     var off: i64 = 0;
     while off < resp.len {
@@ -234,10 +251,21 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
     let path = if qidx >= 0 { full_target[..qidx] } else { full_target };
     let qs = if qidx >= 0 { full_target[qidx + 1..] } else { "" };
 
-    // 1. Embedded Single-File Web Dashboard
+    // 1. Embedded Single-File Web Dashboard (`/` opens Dev Workspace in `kact up`, or Build Console in `kact ui`)
     if method == "GET" && (path == "/" || path == "/index.html") {
         var html: u8[>..] = [];
-        web_dashboard::render_html(html);
+        if cfg.build_ui_default {
+            web_build_console::render_html(html);
+        } else {
+            web_dashboard::render_html(html);
+        }
+        send_http(fd, 200, "text/html; charset=utf-8", html[..]);
+        return;
+    }
+
+    if method == "GET" && (path == "/build" || path == "/ui") {
+        var html: u8[>..] = [];
+        web_build_console::render_html(html);
         send_http(fd, 200, "text/html; charset=utf-8", html[..]);
         return;
     }
@@ -246,6 +274,15 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
     if method == "GET" && path == "/healthz" {
         send_http(fd, 200, "application/json", "{\"status\":\"ok\"}");
         return;
+    }
+
+    // DNS-rebinding protection for all /api/* routes (blocks cross-domain Host exfiltration of secrets/kubeconfig)
+    if starts_with(path, "/api/") {
+        var host_v: u8[>..] = [];
+        if !get_hdr(hdr_block, "Host", host_v) || !is_allowed_host(host_v[..], cfg.host[..]) {
+            send_http(fd, 403, "application/json", "{\"error\":\"forbidden: invalid Host header\"}");
+            return;
+        }
     }
 
     // 3. Unified View Snapshot (`session` + `resources` + incremental `logs`)
@@ -355,7 +392,11 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         }
         let action = path[13..];
         var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
-        let root, _ = json::parse(body, nodes, jbuf);
+        let root, jerr = json::parse(body, nodes, jbuf);
+        if body.len > 0 && jerr.len > 0 {
+            send_http(fd, 400, "application/json", "{\"error\":\"invalid json body\"}");
+            return;
+        }
         var name: u8[..63] = "";
         var payload: u8[..511] = "";
         if root {
@@ -368,6 +409,21 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             } else if okf && force_b {
                 payload = "full";
             }
+        }
+        if action == "trigger-all" {
+            var rlist: session_ctx::ResourceState[>..] = [];
+            state_store::list_resources(db, rlist);
+            var n_enq: i64 = 0;
+            for i in rlist.len {
+                if !rlist[i].disabled {
+                    let _ = state_store::enqueue_command(db, "trigger", rlist[i].name[..], payload[..]);
+                    n_enq += 1;
+                }
+            }
+            var ob: u8[>..] = [];
+            format(ob, "{\"ok\":true,\"count\":", n_enq, "}");
+            send_http(fd, 200, "application/json", ob[..]);
+            return;
         }
         if action == "trigger" || action == "enable" || action == "disable" || action == "args" || action == "down" {
             let cerr = state_store::enqueue_command(db, action, name[..], payload[..]);
@@ -397,18 +453,35 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             send_http(fd, st, "application/json", kout[..]);
             return;
         }
+        if path == "/api/k3s/events" {
+            var ns_v: u8[>..] = [];
+            var name_v: u8[>..] = [];
+            let _ = query_param(qs, "ns", ns_v);
+            let _ = query_param(qs, "name", name_v);
+            let st = k3s_admin::query_object_events_json(cfg.k3s_target, ns_v[..], name_v[..], kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
         if path == "/api/k3s/pod-logs" {
             var ns_v: u8[>..] = [];
             var name_v: u8[>..] = [];
             var tail_s: u8[>..] = [];
+            var ctr_v: u8[>..] = [];
+            var prev_v: u8[>..] = [];
+            var ts_v: u8[>..] = [];
             let _ = query_param(qs, "ns", ns_v);
             let _ = query_param(qs, "name", name_v);
+            let _ = query_param(qs, "container", ctr_v);
+            let _ = query_param(qs, "previous", prev_v);
+            let _ = query_param(qs, "timestamps", ts_v);
             var tail: i64 = 200;
             if query_param(qs, "tail", tail_s) {
                 let tv, ok = parse_int(tail_s[..]);
                 if ok { tail = tv; }
             }
-            let st = k3s_admin::query_pod_logs_json(cfg.k3s_target, ns_v[..], name_v[..], tail, kout);
+            let prev_b = prev_v[..] == "true" || prev_v[..] == "1";
+            let ts_b = ts_v[..] == "true" || ts_v[..] == "1";
+            let st = k3s_admin::query_pod_logs_json(cfg.k3s_target, ns_v[..], name_v[..], tail, ctr_v[..], prev_b, ts_b, kout);
             send_http(fd, st, "application/json", kout[..]);
             return;
         }
@@ -428,11 +501,16 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             return;
         }
         var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
-        let root, _ = json::parse(body, nodes, jbuf);
+        let root, jerr = json::parse(body, nodes, jbuf);
+        if body.len > 0 && jerr.len > 0 {
+            send_http(fd, 400, "application/json", "{\"ok\":false,\"error\":\"invalid json body\"}");
+            return;
+        }
         var kout: u8[>..] = [];
         if path == "/api/k3s/apply" {
             let yml, _ = json::as_string(json::member(root, "yaml"));
-            let st = k3s_admin::apply_yaml_json(cfg.k3s_target, yml, kout);
+            let dry, okd = json::as_bool(json::member(root, "dryRun"));
+            let st = k3s_admin::apply_yaml_json(cfg.k3s_target, yml, okd && dry, kout);
             send_http(fd, st, "application/json", kout[..]);
             return;
         }
@@ -452,6 +530,14 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             send_http(fd, st, "application/json", kout[..]);
             return;
         }
+        if path == "/api/k3s/restart" {
+            let ns, _ = json::as_string(json::member(root, "ns"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let knd, _ = json::as_string(json::member(root, "kind"));
+            let st = k3s_admin::restart_deployment_json(cfg.k3s_target, ns, nm, knd, kout);
+            send_http(fd, st, "application/json", kout[..]);
+            return;
+        }
         if path == "/api/k3s/node-action" {
             let nm, _ = json::as_string(json::member(root, "name"));
             let act, _ = json::as_string(json::member(root, "action"));
@@ -468,8 +554,9 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         if path == "/api/k3s/exec" {
             let ns, _ = json::as_string(json::member(root, "ns"));
             let nm, _ = json::as_string(json::member(root, "name"));
+            let ctr, _ = json::as_string(json::member(root, "container"));
             let cmd, _ = json::as_string(json::member(root, "cmd"));
-            let st = k3s_admin::exec_pod_json(cfg.k3s_target, ns, nm, cmd, kout);
+            let st = k3s_admin::exec_pod_json(cfg.k3s_target, ns, nm, ctr, cmd, kout);
             send_http(fd, st, "application/json", kout[..]);
             return;
         }
@@ -530,6 +617,11 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             send_http(fd, st, "application/json", cout[..]);
             return;
         }
+        if path == "/api/ci/ssh-config-hosts" {
+            ssh_runners::list_ssh_config_hosts_json(cout);
+            send_http(fd, 200, "application/json", cout[..]);
+            return;
+        }
     }
 
     // 10. Unified CI Scheduler Mutations (`POST /api/ci/*`, CSRF protected)
@@ -539,7 +631,11 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             return;
         }
         var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
-        let root, _ = json::parse(body, nodes, jbuf);
+        let root, jerr = json::parse(body, nodes, jbuf);
+        if body.len > 0 && jerr.len > 0 {
+            send_http(fd, 400, "application/json", "{\"ok\":false,\"error\":\"invalid json body\"}");
+            return;
+        }
         var cout: u8[>..] = [];
         if path == "/api/ci/validate" {
             let wf_f, _ = json::as_string(json::member(root, "file"));
@@ -583,9 +679,400 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
             send_http(fd, st, "application/json", cout[..]);
             return;
         }
+        if path == "/api/ci/ssh-runner/add" {
+            let eid, oke = json::as_i64(json::member(root, "id"));
+            let nm, _ = json::as_string(json::member(root, "name"));
+            let hst, _ = json::as_string(json::member(root, "host"));
+            let prt, okp = json::as_i64(json::member(root, "port"));
+            let usr, _ = json::as_string(json::member(root, "username"));
+            let keyp, _ = json::as_string(json::member(root, "authKeyPath"));
+            let jh, _ = json::as_string(json::member(root, "jumpHost"));
+            let jm, _ = json::as_string(json::member(root, "jumpMode"));
+            let osk, _ = json::as_string(json::member(root, "os"));
+            let arc, _ = json::as_string(json::member(root, "arch"));
+            let lbl, _ = json::as_string(json::member(root, "labels"));
+            let wd, _ = json::as_string(json::member(root, "workDir"));
+            let kb, _ = json::as_string(json::member(root, "kactBin"));
+            let st = ssh_runners::add_runner_json(if oke { eid } else { 0 }, nm, hst, if okp { prt } else { 0 }, usr, keyp, jh, jm, osk, arc, lbl, wd, kb, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/ssh-runner/delete" {
+            let rid, okr = json::as_i64(json::member(root, "id"));
+            let st = ssh_runners::delete_runner_json(if okr { rid } else { -1 }, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+        if path == "/api/ci/ssh-runner/probe" {
+            let rid, okr = json::as_i64(json::member(root, "id"));
+            let st = ssh_runners::probe_runner_json(if okr { rid } else { -1 }, cout);
+            send_http(fd, st, "application/json", cout[..]);
+            return;
+        }
+    }
+
+    // 11. Cross-Platform Build Control Plane Read APIs (`GET /api/metrics/*`, `/api/build/*`, `/api/vms*`, `/api/envs`, `/api/releases/*`)
+    if method == "GET" && handle_build_get(cfg, path, qs, fd) {
+        return;
+    }
+
+    // 12. Cross-Platform Build Control Plane Mutations (`POST /api/build/*`, `/api/vms/*`, `/api/projects/*`, `/api/artifacts/*`, `/api/releases/*`, CSRF protected)
+    if method == "POST" && (starts_with(path, "/api/build/") || starts_with(path, "/api/vms/") ||
+                            starts_with(path, "/api/projects/") || starts_with(path, "/api/artifacts/") ||
+                            starts_with(path, "/api/releases/")) {
+        handle_build_post(cfg, path, hdr_block, body, fd);
+        return;
     }
 
     send_http(fd, 404, "application/json", "{\"error\":\"not found\"}");
+}
+
+fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u8[:], fd: i64) -> bool {
+    var bout: u8[>..] = [];
+    if path == "/api/metrics/host" {
+        var tel = host_metrics::HostTelemetry { .. };
+        host_metrics::sample_host(cfg.k3s_target.base_dir[..], tel);
+        let pol = resource_budget_ctx::HostBudgetPolicy { .. };
+        host_metrics::format_telemetry_json(tel, pol, bout);
+        send_http(fd, 200, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/build/overview" {
+        let st = build_orchestrator::query_build_overview_json(bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/build/run" {
+        var id_s: u8[>..] = []; var af_s: u8[>..] = [];
+        var rid: i64 = 0; var aseq: i64 = 0;
+        if query_param(qs, "id", id_s) { let v, ok = parse_int(id_s[..]); if ok { rid = v; } }
+        if query_param(qs, "after", af_s) { let v, ok = parse_int(af_s[..]); if ok { aseq = v; } }
+        let st = build_orchestrator::query_run_detail_json(rid, aseq, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/build/stream" {
+        var id_s: u8[>..] = []; var af_s: u8[>..] = [];
+        var rid: i64 = 0; var aseq: i64 = 0;
+        if query_param(qs, "id", id_s) { let v, ok = parse_int(id_s[..]); if ok { rid = v; } }
+        if query_param(qs, "after", af_s) { let v, ok = parse_int(af_s[..]); if ok { aseq = v; } }
+        let st = build_orchestrator::query_run_detail_json(rid, aseq, bout);
+        var sse: u8[>..] = [];
+        sse.append("retry: 1000\nevent: snapshot\ndata: ");
+        sse.append(bout[..]);
+        sse.append("\n\n");
+        if st != 200 || find(bout[..], "\"status\":\"succeeded\"") >= 0 ||
+           find(bout[..], "\"status\":\"failed\"") >= 0 || find(bout[..], "\"status\":\"cancelled\"") >= 0 {
+            sse.append("event: done\ndata: {\"done\":true}\n\n");
+        }
+        send_http(fd, 200, "text/event-stream; charset=utf-8", sse[..]);
+        return true;
+    }
+    if path == "/api/vms" {
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) {
+            send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(bdb);
+        qemu_manager::list_vms_json(bdb, bout);
+        send_http(fd, 200, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/vms/console" {
+        var nm: u8[>..] = [];
+        let _ = query_param(qs, "name", nm);
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) {
+            send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(bdb);
+        let st = qemu_manager::query_vm_console_json(bdb, nm[..], bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/envs" {
+        var probes: env_manager::ToolProbe[>..] = [];
+        env_manager::probe_host_toolchains(probes);
+        env_manager::format_env_probes_json(probes[..], bout);
+        send_http(fd, 200, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/releases/verify" {
+        var pj: u8[>..] = []; var tg: u8[>..] = []; var cm: u8[>..] = [];
+        let _ = query_param(qs, "project", pj);
+        let _ = query_param(qs, "tag", tg);
+        let _ = query_param(qs, "commit", cm);
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) {
+            send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(bdb);
+        let st = github_release::verify_release_matrix_json(bdb, pj[..], tg[..], cm[..], true, false, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/releases/probe-gh" {
+        var rp: u8[>..] = []; var tg: u8[>..] = [];
+        let _ = query_param(qs, "repo", rp);
+        let _ = query_param(qs, "tag", tg);
+        let st = github_release::probe_github_release_json(rp[..], tg[..], bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/projects" || path == "/api/projects/config" || path == "/api/workflows" ||
+       path == "/api/workflows/yaml" || path == "/api/runners" || path == "/api/artifacts" || path == "/api/vms/probe" {
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) {
+            send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(bdb);
+        if path == "/api/projects" {
+            let st = build_workspace::list_projects_json(bdb, cfg.k3s_target.base_dir[..], bout);
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
+        if path == "/api/projects/config" {
+            handle_project_config_get(bdb, cfg.k3s_target.base_dir[..], qs, bout);
+            send_http(fd, 200, "application/json", bout[..]);
+            return true;
+        }
+        if path == "/api/workflows" {
+            var pj: u8[>..] = [];
+            let _ = query_param(qs, "project", pj);
+            let st = build_workspace::list_workflows_json(bdb, pj[..], cfg.k3s_target.base_dir[..], bout);
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
+        if path == "/api/workflows/yaml" {
+            var pj: u8[>..] = []; var fl: u8[>..] = [];
+            let _ = query_param(qs, "project", pj);
+            let _ = query_param(qs, "file", fl);
+            let st = build_workspace::read_workflow_yaml_json(bdb, pj[..], fl[..], cfg.k3s_target.base_dir[..], bout);
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
+        if path == "/api/runners" {
+            let st = build_workspace::query_runners_json(bdb, cfg.k3s_target.base_dir[..], bout);
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
+        if path == "/api/artifacts" {
+            var rs: u8[>..] = [];
+            var rid: i64 = 0;
+            if query_param(qs, "runId", rs) { let v, ok = parse_int(rs[..]); if ok { rid = v; } }
+            let st = build_workspace::list_artifacts_json(bdb, rid, bout);
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
+        if path == "/api/vms/probe" {
+            var nm: u8[>..] = [];
+            let _ = query_param(qs, "name", nm);
+            let st = qemu_manager::probe_vm_json(bdb, nm[..], bout);
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
+    }
+    if path == "/api/cache" {
+        var dp: u8[>..] = [];
+        let _ = query_param(qs, "deep", dp);
+        let st = build_workspace::query_cache_json(dp[..] == "1" || dp[..] == "true", bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    return false;
+}
+
+fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block: const u8[:], body: const u8[:], fd: i64) {
+    if !is_control_post_authorized(hdr_block, cfg.host[..], cfg.port) {
+        send_http(fd, 403, "application/json", "{\"error\":\"forbidden: cross-origin or missing application/json Content-Type\"}");
+        return;
+    }
+    var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+    let root, jerr = json::parse(body, nodes, jbuf);
+    if body.len > 0 && jerr.len > 0 {
+        send_http(fd, 400, "application/json", "{\"ok\":false,\"error\":\"invalid json body\"}");
+        return;
+    }
+    var bout: u8[>..] = [];
+    if path == "/api/build/start" {
+        let pj, _ = json::as_string(json::member(root, "project"));
+        let vr, _ = json::as_string(json::member(root, "version"));
+        let rf, _ = json::as_string(json::member(root, "gitRef"));
+        let md, _ = json::as_string(json::member(root, "mode"));
+        let tg, _ = json::as_string(json::member(root, "targets"));
+        let conc, okc = json::as_i64(json::member(root, "concurrency"));
+        let rt, okrt = json::as_bool(json::member(root, "runTests"));
+        let cs, okcs = json::as_bool(json::member(root, "codeSign"));
+        let ar, okar = json::as_bool(json::member(root, "autoRelease"));
+        let dr, okdr = json::as_bool(json::member(root, "dryRun"));
+        let st = build_orchestrator::start_cross_build_json(pj, vr, rf, md, tg,
+            if okc { conc } else { 2 }, if okrt { rt } else { true },
+            okcs && cs, okar && ar, okdr && dr, cfg.k3s_target.base_dir[..], bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/build/retry" {
+        let rid, okr = json::as_i64(json::member(root, "id"));
+        let dr, okdr = json::as_bool(json::member(root, "dryRun"));
+        let st = build_orchestrator::retry_failed_run_json(if okr { rid } else { 0 }, cfg.k3s_target.base_dir[..], okdr && dr, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/build/cancel" {
+        let rid, okr = json::as_i64(json::member(root, "id"));
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) { send_http(fd, 500, "application/json", "{\"ok\":false}"); return; }
+        defer kboot_orm::db_close(bdb);
+        let ok = okr && rid > 0 && build_store::request_build_cancel(bdb, rid);
+        send_http(fd, if ok { 200 } else { 400 }, "application/json", if ok { "{\"ok\":true}" } else { "{\"ok\":false}" });
+        return;
+    }
+    var bdb, berr = build_store::open_build_db();
+    if kboot_ddd::is_err(berr) {
+        send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+        return;
+    }
+    defer kboot_orm::db_close(bdb);
+    if path == "/api/vms/import-root" {
+        let vr, _ = json::as_string(json::member(root, "vmRoot"));
+        let st = qemu_manager::import_vm_root_dir(bdb, vr, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/create" {
+        let st = handle_vm_create_post(bdb, body, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/clone" {
+        let sn, _ = json::as_string(json::member(root, "source"));
+        let nn, _ = json::as_string(json::member(root, "name"));
+        let sp, oksp = json::as_i64(json::member(root, "sshPort"));
+        let nd, _ = json::as_string(json::member(root, "vmDir"));
+        let st = qemu_manager::clone_vm_json(bdb, sn, nn, if oksp { sp as! i32 } else { 22699 }, nd, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/start" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let st = qemu_manager::start_vm(bdb, nm, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/stop" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let fc, okf = json::as_bool(json::member(root, "force"));
+        let st = qemu_manager::stop_vm(bdb, nm, okf && fc, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/stop-all" {
+        let fc, okf = json::as_bool(json::member(root, "force"));
+        let st = qemu_manager::stop_all_vms(bdb, okf && fc, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/snapshot" || path == "/api/vms/restore" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let sn, _ = json::as_string(json::member(root, "snapshot"));
+        let st = qemu_manager::snapshot_vm(bdb, nm, sn, path == "/api/vms/restore", bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/reap-idle" {
+        let st = qemu_manager::reap_idle_vms_json(bdb, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/exec-smoke" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let st = executor::exec_vm_readonly_smoke_json(bdb, nm, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/projects/discover" {
+        let bd, _ = json::as_string(json::member(root, "baseDir"));
+        let eff_bd = if bd.len > 0 { bd } else { cfg.k3s_target.base_dir[..] };
+        let st = build_workspace::discover_projects_json(bdb, eff_bd, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/artifacts/register" {
+        let rid, okr = json::as_i64(json::member(root, "runId"));
+        let pj, _ = json::as_string(json::member(root, "project"));
+        let vr, _ = json::as_string(json::member(root, "version"));
+        let tg, _ = json::as_string(json::member(root, "targetId"));
+        let kd, _ = json::as_string(json::member(root, "kind"));
+        let fp, _ = json::as_string(json::member(root, "path"));
+        let ss, _ = json::as_string(json::member(root, "signStatus"));
+        let st = build_workspace::register_artifact_json(bdb, if okr { rid } else { 0 }, pj, vr, tg, kd, fp, ss, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/releases/stage-checksums" {
+        let pj, _ = json::as_string(json::member(root, "project"));
+        let tg, _ = json::as_string(json::member(root, "tag"));
+        let cm, _ = json::as_string(json::member(root, "commit"));
+        let sd, _ = json::as_string(json::member(root, "stageDir"));
+        let st = github_release::stage_checksums_and_feeds_json(bdb, pj, tg, cm, sd, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    send_http(fd, 404, "application/json", "{\"error\":\"not found\"}");
+}
+
+fn handle_vm_create_post(bdb: const kboot_orm::Db&, body: const u8[:], bout: u8[>..]&) -> i32 {
+    var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+    let root, jerr = json::parse(body, nodes, jbuf);
+    if body.len > 0 && jerr.len > 0 {
+        bout.append("{\"ok\":false,\"error\":\"invalid json body\"}");
+        return 400;
+    }
+    let nm, _ = json::as_string(json::member(root, "name"));
+    let os_k, _ = json::as_string(json::member(root, "os"));
+    let ar, _ = json::as_string(json::member(root, "arch"));
+    let ac, _ = json::as_string(json::member(root, "accel"));
+    let vc, okvc = json::as_i64(json::member(root, "vcpus"));
+    let rm, okrm = json::as_i64(json::member(root, "ramMb"));
+    let dg, okdg = json::as_i64(json::member(root, "diskGb"));
+    let sp, oksp = json::as_i64(json::member(root, "sshPort"));
+    let tp, oktp = json::as_bool(json::member(root, "tpm"));
+    let vd, _ = json::as_string(json::member(root, "vmDir"));
+    let bt, _ = json::as_string(json::member(root, "baseTemplate"));
+    let rl, _ = json::as_string(json::member(root, "role"));
+    return qemu_manager::create_vm_json(bdb, nm, os_k, ar, ac,
+        if okvc { vc as! i32 } else { 4 },
+        if okrm { rm as! i32 } else { 6144 },
+        if okdg { dg as! i32 } else { 40 },
+        if oksp { sp as! i32 } else { 22664 },
+        oktp && tp, vd, bt, rl, bout);
+}
+
+fn handle_project_config_get(bdb: const kboot_orm::Db&, base_dir: const u8[:], qs: const u8[:], bout: u8[>..]&) {
+    var pj: u8[>..] = [];
+    let _ = query_param(qs, "project", pj);
+    var projs: build_store::ProjectRecord[>..] = [];
+    build_store::list_projects(bdb, projs);
+    if projs.len == 0 {
+        var tmp: u8[>..] = [];
+        let _ = build_workspace::discover_projects_json(bdb, base_dir, tmp);
+        build_store::list_projects(bdb, projs);
+    }
+    var target_dir: u8[>..] = [];
+    for i in projs.len {
+        if pj.len == 0 || projs[i].name[..] == pj[..] {
+            target_dir.append(projs[i].root_dir[..]);
+            break;
+        }
+    }
+    if target_dir.len == 0 { target_dir.append(base_dir); }
+    var bcfg = build_config::LocalBuildConfig { .. };
+    let _ = build_config::load_for_project_dir(target_dir[..], bcfg);
+    build_config::format_config_json(bcfg, bout);
 }
 
 fn find_hdr_end(buf: const u8[:]) -> i64 {
@@ -631,7 +1118,8 @@ fn serve_connection(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, fd: 
     var hend: i64 = -1;
     var clen: i64 = 0;
     var too_large = false;
-    for _ in 64 {
+    let rstart = kboot_ddd::now_ms();
+    while (kboot_ddd::now_ms() - rstart) < 5000 {
         let n = net::read(fd, raw, 16384);
         if n <= 0 { break; }
         if hend < 0 {
@@ -649,6 +1137,8 @@ fn serve_connection(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, fd: 
     }
     if too_large {
         send_http(fd, 413, "application/json", "{\"error\":\"request body too large\"}");
+    } else if hend > 0 && raw.len < hend + 4 + clen {
+        send_http(fd, 400, "application/json", "{\"error\":\"incomplete request body\"}");
     } else if hend > 0 {
         let nl = find(raw[..hend], "\r\n");
         let rline = if nl >= 0 { raw[..nl] } else { raw[..hend] };
@@ -757,6 +1247,39 @@ fn start_with_k3s(host: const u8[:], port: i32, db_path: const u8[:],
 
 fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControlApi&) -> bool {
     return start_with_k3s(host, port, db_path, "", "", "", srv);
+}
+
+fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv: RunningControlApi&) -> bool {
+    let eff_h = if host.len > 0 { host } else { "127.0.0.1" };
+    let lfd = net::listen_tcp(eff_h, port);
+    if lfd <= 0 { return false; }
+    let cslot = cancel_slot_alloc();
+    var db_p: u8[>..] = [];
+    build_store::resolve_build_db_path(db_p);
+    var bdb, berr = build_store::open_build_db_at(db_p[..]);
+    if !kboot_ddd::is_err(berr) {
+        let _ = build_store::recover_interrupted_runs(bdb);
+        kboot_orm::db_close(bdb);
+    }
+    let cfg = ControlServerCfg {
+        host: kboot_ddd::clip(eff_h, 63),
+        port: port,
+        db_path: ":memory:",
+        cancel_slot: cslot,
+        build_ui_default: true,
+        k3s_target: k3s_admin::K3sTarget {
+            base_dir: kboot_ddd::clip(base_dir, 255),
+            ..
+        },
+    };
+    let tid = thread_spawn(control_api_worker, cfg, lfd);
+    srv.host = kboot_ddd::clip(eff_h, 63);
+    srv.port = port;
+    srv.listen_fd = lfd;
+    srv.cancel_slot = cslot;
+    srv.thread_id = tid;
+    srv.active = true;
+    return true;
 }
 
 fn stop(srv: RunningControlApi&) {

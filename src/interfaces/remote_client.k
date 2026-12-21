@@ -8,6 +8,7 @@ import os;
 import net;
 import json;
 import kboot_ddd;
+import kcli;
 import src.kiri;
 import src.infrastructure.kcl_loader;
 import src.infrastructure.k8s_adapter;
@@ -87,16 +88,7 @@ fn post_control(host: const u8[:], port: i32, action: const u8[:], name: const u
     return 0;
 }
 
-fn pad_col(out: u8[>..]&, s: const u8[:], width: i64) {
-    out.append(s);
-    var n = s.len;
-    while n < width {
-        out.push(' ');
-        n += 1;
-    }
-}
-
-fn cmd_get(host: const u8[:], port: i32, kind_arg: const u8[:], name_arg: const u8[:], output_fmt: const u8[:]) -> i32 {
+fn cmd_get(ctx: kcli::Context&, host: const u8[:], port: i32, kind_arg: const u8[:], name_arg: const u8[:], output_fmt: const u8[:]) -> i32 {
     var path: u8[>..] = [];
     if kind_arg == "uisession" || kind_arg == "uisessions" || kind_arg == "session" {
         path.append("/api/v1alpha1/uisessions");
@@ -108,34 +100,34 @@ fn cmd_get(host: const u8[:], port: i32, kind_arg: const u8[:], name_arg: const 
     var body: u8[>..] = [];
     let sc = http_call(host, port, "GET", path[..], "", body);
     if sc < 0 {
-        write_stderr(str("kact get: cannot connect to control API at http://", host, ":", port, "\n"));
+        kcli::ctx_write_err(ctx, str("kact get: cannot connect to control API at http://", host, ":", port, "\n"));
+        kcli::ctx_flush(ctx);
         return 1;
     }
     if sc != 200 {
-        write_stderr(str("kact get: HTTP ", sc, " ", body[..], "\n"));
+        kcli::ctx_write_err(ctx, str("kact get: HTTP ", sc, " ", body[..], "\n"));
+        kcli::ctx_flush(ctx);
         return 1;
     }
     if output_fmt == "json" || kind_arg == "uisession" || kind_arg == "uisessions" || kind_arg == "session" {
-        write_stdout(body[..]);
-        write_stdout("\n");
+        kcli::ctx_write_out(ctx, body[..]);
+        kcli::ctx_write_out(ctx, "\n");
+        kcli::ctx_flush(ctx);
         return 0;
     }
 
     var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, jbuf);
     if perr.len > 0 || !root {
-        write_stdout(body[..]); write_stdout("\n");
+        kcli::ctx_write_out(ctx, body[..]);
+        kcli::ctx_write_out(ctx, "\n");
+        kcli::ctx_flush(ctx);
         return 0;
     }
 
-    var tbl: u8[>..] = [];
-    pad_col(tbl, "NAME", 20);
-    pad_col(tbl, "KIND", 8);
-    pad_col(tbl, "UPDATE", 13);
-    pad_col(tbl, "RUNTIME", 15);
-    pad_col(tbl, "MODE", 13);
-    pad_col(tbl, "POD / IP", 28);
-    tbl.append("DURATION\n");
+    var t = kcli::Table { .. };
+    let hdrs: (const u8[:])[7] = ["NAME", "KIND", "UPDATE", "RUNTIME", "MODE", "POD / IP", "DURATION"];
+    kcli::table_init(t, hdrs[..]);
 
     let items = json::member(root, "items");
     if items {
@@ -150,14 +142,18 @@ fn cmd_get(host: const u8[:], port: i32, kind_arg: const u8[:], name_arg: const 
             let pi, _ = json::as_string(json::member(cur, "podIP"));
             let dis, _ = json::as_bool(json::member(cur, "disabled"));
             let dur, _ = json::as_i64(json::member(cur, "lastDurationMs"));
-            pad_col(tbl, nm, 20);
-            pad_col(tbl, kd, 8);
-            pad_col(tbl, if dis { "disabled" } else { us }, 13);
-            pad_col(tbl, if dis { "disabled" } else { rs }, 15);
-            pad_col(tbl, bm, 13);
             let pip_s = if pn.len > 0 { str(pn, " (", pi, ")") } else { str("-") };
-            pad_col(tbl, pip_s[..], 28);
-            format(tbl, dur, "ms\n");
+            let dur_s = str(dur, "ms");
+            let row: (const u8[:])[7] = [
+                nm,
+                kd,
+                if dis { "disabled" } else { us },
+                if dis { "disabled" } else { rs },
+                bm,
+                pip_s[..],
+                dur_s[..],
+            ];
+            kcli::table_add_row(t, row[..]);
             cur .= cur.next;
         }
     } else {
@@ -168,11 +164,12 @@ fn cmd_get(host: const u8[:], port: i32, kind_arg: const u8[:], name_arg: const 
         let bm, _ = json::as_string(json::member(root, "lastBuildMode"));
         let pn, _ = json::as_string(json::member(root, "podName"));
         let dur, _ = json::as_i64(json::member(root, "lastDurationMs"));
-        pad_col(tbl, nm, 20); pad_col(tbl, kd, 8); pad_col(tbl, us, 13);
-        pad_col(tbl, rs, 15); pad_col(tbl, bm, 13); pad_col(tbl, pn, 28);
-        format(tbl, dur, "ms\n");
+        let dur_s = str(dur, "ms");
+        let row: (const u8[:])[7] = [nm, kd, us, rs, bm, if pn.len > 0 { pn } else { "-" }, dur_s[..]];
+        kcli::table_add_row(t, row[..]);
     }
-    write_stdout(tbl[..]);
+    kcli::table_render(t, ctx);
+    kcli::ctx_flush(ctx);
     return 0;
 }
 

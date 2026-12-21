@@ -77,9 +77,11 @@ fn run_bin(bin_path: const u8[:], extra_args: const u8[:], stdin_data: const u8[
         return -1;
     }
     let start = kboot_ddd::now_ms();
+    let max_out: i64 = 8388608;
+    let max_err: i64 = 1048576;
     while true {
-        let _ = proc_read_out(h, stdout_out, 65536);
-        let _ = proc_read_err(h, stderr_out, 32768);
+        if stdout_out.len < max_out { let _ = proc_read_out(h, stdout_out, 65536); }
+        if stderr_out.len < max_err { let _ = proc_read_err(h, stderr_out, 32768); }
         let st = proc_poll(h, 40);
         if st < 0 || (st & 4) != 0 { break; }
         if is_cancelled() { let _ = proc_kill(h, 15); break; }
@@ -89,8 +91,12 @@ fn run_bin(bin_path: const u8[:], extra_args: const u8[:], stdin_data: const u8[
             break;
         }
     }
-    let _ = proc_read_out(h, stdout_out, 262144);
-    let _ = proc_read_err(h, stderr_out, 65536);
+    while stdout_out.len < max_out {
+        if proc_read_out(h, stdout_out, 65536) <= 0 { break; }
+    }
+    while stderr_out.len < max_err {
+        if proc_read_err(h, stderr_out, 32768) <= 0 { break; }
+    }
     let rc = proc_wait(h);
     proc_close(h);
     return rc;
@@ -264,15 +270,15 @@ fn build_resource_api_path(kind: const u8[:], ns: const u8[:], path_out: u8[>..]
         return true;
     }
     if kind == "replicasets" {
-        format(path_out, "/apis/apps/v1/namespaces/", eff_ns, "/replicasets");
+        if ns.len > 0 { format(path_out, "/apis/apps/v1/namespaces/", ns, "/replicasets"); } else { path_out.append("/apis/apps/v1/replicasets"); }
         return true;
     }
     if kind == "jobs" {
-        format(path_out, "/apis/batch/v1/namespaces/", eff_ns, "/jobs");
+        if ns.len > 0 { format(path_out, "/apis/batch/v1/namespaces/", ns, "/jobs"); } else { path_out.append("/apis/batch/v1/jobs"); }
         return true;
     }
     if kind == "cronjobs" {
-        format(path_out, "/apis/batch/v1/namespaces/", eff_ns, "/cronjobs");
+        if ns.len > 0 { format(path_out, "/apis/batch/v1/namespaces/", ns, "/cronjobs"); } else { path_out.append("/apis/batch/v1/cronjobs"); }
         return true;
     }
     if kind == "services" {
@@ -316,14 +322,16 @@ fn build_resource_api_path(kind: const u8[:], ns: const u8[:], path_out: u8[>..]
 
 fn is_deletable_kind(kind: const u8[:]) -> bool {
     return kind == "pod" || kind == "deployment" || kind == "daemonset" ||
-           kind == "job" || kind == "cronjob" || kind == "service" ||
-           kind == "ingress" || kind == "networkpolicy" || kind == "configmap" ||
-           kind == "secret" || kind == "pvc" || kind == "serviceaccount" ||
-           kind == "namespace" || kind == "node";
+           kind == "replicaset" || kind == "job" || kind == "cronjob" ||
+           kind == "service" || kind == "ingress" || kind == "networkpolicy" ||
+           kind == "configmap" || kind == "secret" || kind == "pvc" ||
+           kind == "pv" || kind == "storageclass" || kind == "crd" ||
+           kind == "serviceaccount" || kind == "namespace" || kind == "node";
 }
 
 fn is_cluster_scoped_kind(kind: const u8[:]) -> bool {
-    return kind == "namespace" || kind == "node";
+    return kind == "namespace" || kind == "node" || kind == "pv" ||
+           kind == "storageclass" || kind == "crd";
 }
 
 fn read_kubeconfig_context(kc_path: const u8[:], ctx_out: u8[>..]&) {
@@ -356,21 +364,22 @@ fn query_overview_json(cfg: const K3sTarget&, out: u8[>..]&) {
     var ctx: u8[>..] = [];
     read_kubeconfig_context(t.kubeconfig[..], ctx);
 
-    // 2 fast kubectl calls total (~55ms) instead of 10 serial spawns (~370ms):
+    // 2 fast kubectl calls total (~65ms) instead of 10 serial spawns (~370ms):
     //   1) /version (doubles as connectivity/healthz probe)
-    //   2) single batched `kubectl get nodes,namespaces,pods,deployments,services -A -o json`
+    //   2) single batched `kubectl get nodes,namespaces,pods,deployments,services,events -A -o json`
     var ver_out: u8[>..] = []; var ver_err: u8[>..] = [];
     let connected = kubectl_raw_get(t, "/version", ver_out, ver_err, 3000);
 
     var bnd_out: u8[>..] = []; var bnd_err: u8[>..] = [];
+    var bnd_rc: i32 = 0;
     if connected {
         var args: u8[>..] = [];
         push_arg(args, "get");
-        push_arg(args, "nodes,namespaces,pods,deployments,services");
+        push_arg(args, "nodes,namespaces,pods,deployments,services,events");
         push_arg(args, "-A");
         push_arg(args, "-o");
         push_arg(args, "json");
-        let _ = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], args[..], "", bnd_out, bnd_err, 4000);
+        bnd_rc = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], args[..], "", bnd_out, bnd_err, 4500);
     }
 
     out.clear();
@@ -382,7 +391,7 @@ fn query_overview_json(cfg: const K3sTarget&, out: u8[>..]&) {
     out.append(",\"kubeconfig\":"); jesc(out, t.kubeconfig[..]);
     out.append(",\"dataDir\":"); jesc(out, t.data_dir[..]);
     out.append(",\"healthz\":"); jesc(out, if connected { "ok" } else { "" });
-    out.append(",\"error\":"); jesc(out, if connected { "" } else { trim(ver_err[..]) });
+    out.append(",\"error\":"); jesc(out, if !connected { trim(ver_err[..]) } else if bnd_rc != 0 { trim(bnd_err[..]) } else { "" });
     out.append(",\"version\":");
     if connected && looks_like_json_obj_or_arr(ver_out[..]) { out.append(trim(ver_out[..])); } else { out.append("null"); }
     out.append(",\"bundle\":");
@@ -400,7 +409,19 @@ fn query_resources_json(cfg: const K3sTarget&, kind: const u8[:], ns: const u8[:
     var t = K3sTarget { .. };
     resolve_live_target(cfg, t);
     var sout: u8[>..] = []; var serr: u8[>..] = [];
-    let ok = kubectl_raw_get(t, path[..], sout, serr, 5000);
+    var ok = kubectl_raw_get(t, path[..], sout, serr, 5000);
+    // Fallback for k3s control planes that only register namespaced routes for replicasets/jobs/cronjobs
+    if !ok && ns.len == 0 && (kind == "replicasets" || kind == "jobs" || kind == "cronjobs") && (find(serr[..], "404") >= 0 || find(serr[..], "NotFound") >= 0) {
+        var fb_path: u8[>..] = [];
+        if build_resource_api_path(kind, "default", fb_path) {
+            var fb_out: u8[>..] = []; var fb_err: u8[>..] = [];
+            if kubectl_raw_get(t, fb_path[..], fb_out, fb_err, 4000) {
+                ok = true;
+                sout.clear(); sout.append(fb_out[..]);
+                serr.clear();
+            }
+        }
+    }
     out.append("{\"ok\":"); out.append(if ok { "true" } else { "false" });
     out.append(",\"kind\":"); jesc(out, kind);
     out.append(",\"ns\":"); jesc(out, ns);
@@ -412,23 +433,52 @@ fn query_resources_json(cfg: const K3sTarget&, kind: const u8[:], ns: const u8[:
     return 200;
 }
 
-fn query_pod_logs_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], tail: i64, out: u8[>..]&) -> i32 {
+fn query_object_events_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], out: u8[>..]&) -> i32 {
     out.clear();
+    if name.len == 0 || !is_safe_k8s_name(name) || (ns.len > 0 && !is_safe_k8s_name(ns)) {
+        out.append("{\"ok\":false,\"error\":\"invalid namespace or object name\"}");
+        return 400;
+    }
+    var path: u8[>..] = [];
+    if ns.len > 0 {
+        format(path, "/api/v1/namespaces/", ns, "/events?fieldSelector=involvedObject.name=", name);
+    } else {
+        format(path, "/api/v1/events?fieldSelector=involvedObject.name=", name);
+    }
+    var t = K3sTarget { .. };
+    resolve_live_target(cfg, t);
+    var sout: u8[>..] = []; var serr: u8[>..] = [];
+    let ok = kubectl_raw_get(t, path[..], sout, serr, 4000);
+    out.append("{\"ok\":"); out.append(if ok { "true" } else { "false" });
+    out.append(",\"data\":");
+    if ok && looks_like_json_obj_or_arr(sout[..]) { out.append(trim(sout[..])); } else { out.append("null"); }
+    out.append(",\"error\":"); jesc(out, trim(serr[..]));
+    out.push('}');
+    return 200;
+}
+
+fn query_pod_logs_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], tail: i64, container: const u8[:], previous: bool, timestamps: bool, out: u8[>..]&) -> i32 {
     let eff_ns = if ns.len > 0 { ns } else { "default" };
-    if !is_safe_k8s_name(eff_ns) || !is_safe_k8s_name(name) {
-        out.append("{\"ok\":false,\"error\":\"invalid namespace or pod name\"}");
+    if !is_safe_k8s_name(eff_ns) || !is_safe_k8s_name(name) || (container.len > 0 && !is_safe_k8s_name(container)) {
+        out.clear();
+        out.append("{\"ok\":false,\"error\":\"invalid namespace, pod, or container name\"}");
         return 400;
     }
     let lim = if tail <= 0 { 200 } else if tail > 2000 { 2000 } else { tail };
     var path: u8[>..] = [];
     format(path, "/api/v1/namespaces/", eff_ns, "/pods/", name, "/log?tailLines=", lim);
+    if container.len > 0 { format(path, "&container=", container); }
+    if previous { path.append("&previous=true"); }
+    if timestamps { path.append("&timestamps=true"); }
     var t = K3sTarget { .. };
     resolve_live_target(cfg, t);
     var sout: u8[>..] = []; var serr: u8[>..] = [];
     let ok = kubectl_raw_get(t, path[..], sout, serr, 6000);
+    out.clear();
     out.append("{\"ok\":"); out.append(if ok { "true" } else { "false" });
     out.append(",\"ns\":"); jesc(out, eff_ns);
     out.append(",\"name\":"); jesc(out, name);
+    out.append(",\"container\":"); jesc(out, container);
     out.append(",\"logs\":"); jesc(out, sout[..]);
     out.append(",\"error\":"); jesc(out, trim(serr[..]));
     out.push('}');
@@ -507,7 +557,7 @@ fn query_op_json(cfg: const K3sTarget&, op: const u8[:], out: u8[>..]&) -> i32 {
     return 200;
 }
 
-fn apply_yaml_json(cfg: const K3sTarget&, yaml_text: const u8[:], out: u8[>..]&) -> i32 {
+fn apply_yaml_json(cfg: const K3sTarget&, yaml_text: const u8[:], dry_run: bool, out: u8[>..]&) -> i32 {
     if yaml_text.len == 0 || yaml_text.len > 524288 {
         out.clear();
         out.append("{\"ok\":false,\"error\":\"yaml payload empty or too large\"}");
@@ -517,6 +567,8 @@ fn apply_yaml_json(cfg: const K3sTarget&, yaml_text: const u8[:], out: u8[>..]&)
     resolve_live_target(cfg, t);
     var args: u8[>..] = [];
     push_arg(args, "apply");
+    push_arg(args, "--validate=false");
+    if dry_run { push_arg(args, "--dry-run=client"); }
     push_arg(args, "-f");
     push_arg(args, "-");
     var sout: u8[>..] = []; var serr: u8[>..] = [];
@@ -563,16 +615,82 @@ fn scale_deployment_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[
     }
     var t = K3sTarget { .. };
     resolve_live_target(cfg, t);
-    var target: u8[>..] = []; format(target, "deployment/", name);
-    var rep_flag: u8[>..] = []; format(rep_flag, "--replicas=", replicas);
+    var patch_json: u8[>..] = [];
+    format(patch_json, "{\"spec\":{\"replicas\":", replicas, "}}");
     var args: u8[>..] = [];
-    push_arg(args, "scale");
+    push_arg(args, "patch");
+    push_arg(args, "deployment");
+    push_arg(args, name);
+    push_arg(args, "-n");
+    push_arg(args, eff_ns);
+    push_arg(args, "--type=merge");
+    push_arg(args, "-p");
+    push_arg(args, patch_json[..]);
+    var sout: u8[>..] = []; var serr: u8[>..] = [];
+    let rc = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], args[..], "", sout, serr, 10000);
+    format_cmd_result(rc == 0, rc, sout[..], serr[..], out);
+    return 200;
+}
+
+fn restart_deployment_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], kind: const u8[:], out: u8[>..]&) -> i32 {
+    let eff_ns = if ns.len > 0 { ns } else { "default" };
+    let eff_kind = if kind == "daemonset" { "daemonset" } else { "deployment" };
+    if !is_safe_k8s_name(eff_ns) || !is_safe_k8s_name(name) {
+        out.clear();
+        out.append("{\"ok\":false,\"error\":\"invalid workload restart parameters\"}");
+        return 400;
+    }
+    var t = K3sTarget { .. };
+    resolve_live_target(cfg, t);
+    var target: u8[>..] = []; format(target, eff_kind, "/", name);
+    var args: u8[>..] = [];
+    push_arg(args, "rollout");
+    push_arg(args, "restart");
     push_arg(args, target[..]);
     push_arg(args, "-n");
     push_arg(args, eff_ns);
-    push_arg(args, rep_flag[..]);
     var sout: u8[>..] = []; var serr: u8[>..] = [];
-    let rc = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], args[..], "", sout, serr, 10000);
+    var rc = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], args[..], "", sout, serr, 10000);
+    // Pure-K K3s validates spec.replicas on Deployment merge-patch; preserve replicas and stamp restartedAt.
+    if rc != 0 && eff_kind == "deployment" && find(serr[..], "replicas must be") >= 0 {
+        var gargs: u8[>..] = [];
+        push_arg(gargs, "get");
+        push_arg(gargs, "deployment");
+        push_arg(gargs, name);
+        push_arg(gargs, "-n");
+        push_arg(gargs, eff_ns);
+        push_arg(gargs, "-o");
+        push_arg(gargs, "jsonpath={.spec.replicas}");
+        var gsout: u8[>..] = []; var gserr: u8[>..] = [];
+        let grc = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], gargs[..], "", gsout, gserr, 6000);
+        var cur_rep: i64 = 1;
+        if grc == 0 {
+            let trimmed = trim(gsout[..]);
+            if trimmed.len > 0 {
+                var parsed: i64 = 0; var ok_num = true;
+                for i in trimmed.len {
+                    let c = trimmed[i];
+                    if c >= '0' && c <= '9' { parsed = parsed * 10 + (c - '0'); }
+                    else { ok_num = false; break; }
+                }
+                if ok_num && parsed >= 0 && parsed <= 1024 { cur_rep = parsed; }
+            }
+        }
+        var pjson: u8[>..] = [];
+        let ts = kboot_ddd::now_ms();
+        format(pjson, "{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"", ts, "\"}},\"spec\":{\"replicas\":", cur_rep, ",\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"", ts, "\"}}}}}");
+        var pargs: u8[>..] = [];
+        push_arg(pargs, "patch");
+        push_arg(pargs, "deployment");
+        push_arg(pargs, name);
+        push_arg(pargs, "-n");
+        push_arg(pargs, eff_ns);
+        push_arg(pargs, "--type=merge");
+        push_arg(pargs, "-p");
+        push_arg(pargs, pjson[..]);
+        sout.clear(); serr.clear();
+        rc = k8s_adapter::run_kubectl(t.kubectl_bin[..], t.kubeconfig[..], pargs[..], "", sout, serr, 10000);
+    }
     format_cmd_result(rc == 0, rc, sout[..], serr[..], out);
     return 200;
 }
@@ -618,9 +736,9 @@ fn create_namespace_json(cfg: const K3sTarget&, name: const u8[:], out: u8[>..]&
     return 200;
 }
 
-fn exec_pod_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], cmd: const u8[:], out: u8[>..]&) -> i32 {
+fn exec_pod_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], container: const u8[:], cmd: const u8[:], out: u8[>..]&) -> i32 {
     let eff_ns = if ns.len > 0 { ns } else { "default" };
-    if !is_safe_k8s_name(eff_ns) || !is_safe_k8s_name(name) || cmd.len == 0 || cmd.len > 2048 {
+    if !is_safe_k8s_name(eff_ns) || !is_safe_k8s_name(name) || (container.len > 0 && !is_safe_k8s_name(container)) || cmd.len == 0 || cmd.len > 2048 {
         out.clear();
         out.append("{\"ok\":false,\"error\":\"invalid exec parameters\"}");
         return 400;
@@ -632,6 +750,10 @@ fn exec_pod_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:], cmd:
     push_arg(args, "-n");
     push_arg(args, eff_ns);
     push_arg(args, name);
+    if container.len > 0 {
+        push_arg(args, "-c");
+        push_arg(args, container);
+    }
     push_arg(args, "--");
     push_arg(args, "/bin/sh");
     push_arg(args, "-c");
@@ -663,10 +785,18 @@ fn mint_sa_token_json(cfg: const K3sTarget&, ns: const u8[:], name: const u8[:],
     return 200;
 }
 
+fn is_safe_rbac_resource(r: const u8[:]) -> bool {
+    if r == "*" { return true; }
+    let sl = find(r, "/");
+    if sl < 0 { return is_safe_k8s_name(r); }
+    if sl == 0 || sl + 1 >= r.len { return false; }
+    return is_safe_k8s_name(r[0..sl]) && is_safe_k8s_name(r[(sl + 1)..r.len]);
+}
+
 fn can_i_json(cfg: const K3sTarget&, verb: const u8[:], resource: const u8[:], ns: const u8[:], out: u8[>..]&) -> i32 {
     let ok_v = verb == "get" || verb == "list" || verb == "watch" || verb == "create" ||
                verb == "update" || verb == "patch" || verb == "delete" || verb == "*";
-    if !ok_v || !is_safe_k8s_name(resource) || (ns.len > 0 && !is_safe_k8s_name(ns)) {
+    if !ok_v || !is_safe_rbac_resource(resource) || (ns.len > 0 && !is_safe_k8s_name(ns)) {
         out.clear();
         out.append("{\"ok\":false,\"error\":\"invalid RBAC verb, resource, or namespace\"}");
         return 400;
@@ -706,9 +836,18 @@ fn mutate_op_json(cfg: const K3sTarget&, op: const u8[:], arg1: const u8[:], arg
     var args: u8[>..] = [];
     if op == "token-create" {
         push_arg(args, "token"); push_arg(args, "create");
-        if arg1.len > 0 && is_safe_flag_val(arg1, 64) { push_arg(args, "--role"); push_arg(args, arg1); }
-        if arg2.len > 0 && is_safe_flag_val(arg2, 32) { push_arg(args, "--ttl"); push_arg(args, arg2); }
-        if arg3.len > 0 && is_safe_flag_val(arg3, 128) { push_arg(args, "--description"); push_arg(args, arg3); }
+        if arg1.len > 0 {
+            if !is_safe_flag_val(arg1, 64) { out.clear(); out.append("{\"ok\":false,\"error\":\"invalid token role\"}"); return 400; }
+            push_arg(args, "--role"); push_arg(args, arg1);
+        }
+        if arg2.len > 0 {
+            if !is_safe_flag_val(arg2, 32) { out.clear(); out.append("{\"ok\":false,\"error\":\"invalid token ttl\"}"); return 400; }
+            push_arg(args, "--ttl"); push_arg(args, arg2);
+        }
+        if arg3.len > 0 {
+            if !is_safe_flag_val(arg3, 128) { out.clear(); out.append("{\"ok\":false,\"error\":\"invalid token description\"}"); return 400; }
+            push_arg(args, "--description"); push_arg(args, arg3);
+        }
     } else if op == "token-delete" {
         if !is_safe_flag_val(arg1, 128) {
             out.clear(); out.append("{\"ok\":false,\"error\":\"invalid token id\"}"); return 400;
@@ -735,10 +874,17 @@ fn mutate_op_json(cfg: const K3sTarget&, op: const u8[:], arg1: const u8[:], arg
         push_arg(args, "secrets-encrypt"); push_arg(args, "rotate-keys");
     } else if op == "snapshot-save" {
         push_arg(args, "etcd-snapshot"); push_arg(args, "save");
-        if arg1.len > 0 && is_safe_k8s_name(arg1) { push_arg(args, "--name"); push_arg(args, arg1); }
+        if arg1.len > 0 {
+            if !is_safe_k8s_name(arg1) { out.clear(); out.append("{\"ok\":false,\"error\":\"invalid snapshot name\"}"); return 400; }
+            push_arg(args, "--name"); push_arg(args, arg1);
+        }
     } else if op == "snapshot-prune" {
         push_arg(args, "etcd-snapshot"); push_arg(args, "prune");
-        if arg1.len > 0 && is_safe_flag_val(arg1, 8) { push_arg(args, "--snapshot-retention"); push_arg(args, arg1); }
+        if arg1.len > 0 {
+            let rv, okr = parse_int(arg1);
+            if !okr || rv < 1 || rv > 1000 { out.clear(); out.append("{\"ok\":false,\"error\":\"snapshot retention must be 1..1000\"}"); return 400; }
+            push_arg(args, "--snapshot-retention"); push_arg(args, arg1);
+        }
     } else if op == "snapshot-delete" {
         if !is_safe_k8s_name(arg1) {
             out.clear(); out.append("{\"ok\":false,\"error\":\"invalid snapshot name\"}"); return 400;

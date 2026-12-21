@@ -3,6 +3,7 @@ namespace cli;
 import std;
 import os;
 import net;
+import kcli;
 import .val;
 import .crypto;
 import .glob;
@@ -480,61 +481,158 @@ fn prompt_default_image_if_needed(p: val::Pool&, cfg: runner_env::Config&, actrc
     let _ = write_file(actrc_path, saved);
 }
 
-fn print_man_page() {
-    var m: u8[>..] = [];
-    m.append(".TH KACT 1 \"\" \"kact ");
-    m.append(VERSION);
-    m.append("\" \"User Commands\"\n");
-    m.append(".SH NAME\nkact \\- Run GitHub Actions locally\n");
-    m.append(".SH SYNOPSIS\n.B kact\n[\\fIEVENT\\fR] [\\fIFLAGS\\fR]\n");
-    m.append(".SH DESCRIPTION\nRun GitHub Actions locally by specifying the event name (e.g. \\fBpush\\fR) or a job filter with \\fB\\-j\\fR.\n");
-    m.append(".SH OPTIONS\n");
-    print_options(m, "man");
-    m.append(".SH SEE ALSO\n.BR kiri (1), git (1)\n");
-    write_stdout(m);
+fn default_concurrent_jobs() -> i64 {
+    let hw = hardware_threads();
+    return if hw < 1 { 1 } else if hw > 8 { 8 } else { hw };
 }
 
-fn print_help() {
-    var out = str("Run GitHub Actions locally.\n\nUsage:\n  kact [event] [flags]\n\nFlags:\n");
-    print_options(out, "help");
-    write_stdout(out);
+fn is_array_action_option(name: const u8[:]) -> bool {
+    return name == "container-cap-add" || name == "container-cap-drop" ||
+           name == "env" || name == "input" || name == "local-repository" ||
+           name == "matrix" || name == "platform" ||
+           name == "replace-ghe-action-with-github-com" || name == "secret" || name == "var";
 }
 
-fn print_list_options() {
-    var out = str("[");
-    print_options(out, "json");
-    out.append("]\n");
-    write_stdout(out);
+fn add_act_flag(app: kcli::AppSpec&, short_ch: u8, name: const u8[:], kind: i64,
+                val_name: const u8[:], def_val: const u8[:], has_def: bool,
+                summary: const u8[:], sensitive: bool = false) {
+    var f = kcli::FlagSpec {
+        command: 0,
+        short: short_ch,
+        kind: kind,
+        has_default: has_def,
+        repeatable: true,
+        sensitive: sensitive,
+        ..
+    };
+    f.name = kcli::clip_str(name, 63);
+    f.value_name = kcli::clip_str(val_name, 31);
+    if has_def { f.default_value = kcli::clip_str(def_val, 255); }
+    f.summary = kcli::clip_str(summary, 191);
+    let _ = kcli::app_add_flag(app, f);
 }
 
-fn option(out: u8[>..]&, mode: const u8[:], short: const u8[:], name: const u8[:],
-          kind: const u8[:], initial: const u8[:], description: const u8[:]) {
-    if mode == "bool" {
-        if kind == "bool" {
-            format(out, " --", name, " ");
-            if short.len > 0 { format(out, short, " "); }
-        }
-        return;
-    }
+fn register_actions_root(app: kcli::AppSpec&) {
+    kcli::app_init(app, "kact", VERSION,
+                   "Pure-K Dev Orchestrator (kact.kcl + K3s/Kiri Live Update) & Local GitHub Actions Runner.");
+    app.commands[0].min_args = 0;
+    app.commands[0].max_args = -1;
+    app.commands[0].arguments = "[EVENT]";
+    var ev_pos = kcli::PositionalSpec { command: 0, required: false, variadic: true, .. };
+    ev_pos.name = "EVENT";
+    ev_pos.summary = "GitHub Actions event name (e.g. push, pull_request)";
+    let _ = kcli::app_add_positional(app, ev_pos);
+
+    let S = kcli::KIND_SWITCH;
+    let T = kcli::KIND_TEXT;
+    let I = kcli::KIND_INTEGER;
+    let cj_def = str(default_concurrent_jobs());
+
+    add_act_flag(app, 0,   "action-cache-path",                        T, "PATH",   "",                     false, "Directory for downloaded actions");
+    add_act_flag(app, 0,   "action-offline-mode",                      S, "",       "false",                true,  "Prefer cached actions and images");
+    add_act_flag(app, 'a', "actor",                                    T, "USER",   runner_env::DEFAULT_ACTOR, true, "User that triggered the event");
+    add_act_flag(app, 0,   "artifact-server-addr",                     T, "ADDR",   "",                     false, "Address for the artifact server");
+    add_act_flag(app, 0,   "artifact-server-path",                     T, "PATH",   "",                     false, "Enable artifact storage in this directory");
+    add_act_flag(app, 0,   "artifact-server-port",                     I, "PORT",   "34567",                true,  "Port for the artifact server");
+    add_act_flag(app, 'b', "bind",                                     S, "",       "false",                true,  "Bind working directory to container, rather than copy");
+    add_act_flag(app, 0,   "bug-report",                               S, "",       "false",                true,  "Display system information for bug report");
+    add_act_flag(app, 0,   "cache-server-addr",                        T, "ADDR",   "",                     false, "Address for the cache server");
+    add_act_flag(app, 0,   "cache-server-external-url",                T, "URL",    "",                     false, "Cache URL advertised to jobs");
+    add_act_flag(app, 0,   "cache-server-path",                        T, "PATH",   "",                     false, "Directory for cached files");
+    add_act_flag(app, 0,   "cache-server-port",                        I, "PORT",   "0",                    true,  "Port for the cache server");
+    add_act_flag(app, 0,   "concurrent-jobs",                          I, "N",      cj_def[..],             true,  "Limit simultaneous jobs and matrix entries");
+    add_act_flag(app, 0,   "container-architecture",                   T, "ARCH",   "",                     false, "Image platform such as linux/amd64");
+    add_act_flag(app, 0,   "container-cap-add",                        T, "CAP",    "",                     false, "Add a container capability");
+    add_act_flag(app, 0,   "container-cap-drop",                       T, "CAP",    "",                     false, "Drop a container capability");
+    add_act_flag(app, 0,   "container-daemon-socket",                  T, "PATH",   "",                     false, "Kiri socket path or - to disable mounting");
+    add_act_flag(app, 0,   "container-options",                        T, "OPTS",   "",                     false, "Extra Kiri container options");
+    add_act_flag(app, 0,   "container-options-policy",                 T, "POLICY", "auto",                 true,  "Workflow container policy (auto, restrict, allow)");
+    add_act_flag(app, 0,   "defaultbranch",                            T, "BRANCH", "",                     false, "Default Git branch");
+    add_act_flag(app, 0,   "detect-event",                             S, "",       "false",                true,  "Select the first available workflow event");
+    add_act_flag(app, 'C', "directory",                                T, "DIR",    ".",                    true,  "Working directory");
+    add_act_flag(app, 'n', "dryrun",                                   S, "",       "false",                true,  "Disable container creation, validates only workflow correctness");
+    add_act_flag(app, 0,   "env",                                      T, "KV",     "",                     false, "Env to make available to actions (e.g. --env myenv=foo)");
+    add_act_flag(app, 0,   "env-file",                                 T, "PATH",   ".env",                 true,  "Environment file to read");
+    add_act_flag(app, 'e', "eventpath",                                T, "PATH",   "",                     false, "Path to event JSON file");
+    add_act_flag(app, 0,   "github-instance",                          T, "HOST",   "github.com",           true,  "GitHub hostname");
+    add_act_flag(app, 'g', "graph",                                    S, "",       "false",                true,  "Draw workflows");
+    add_act_flag(app, 0,   "input",                                    T, "KV",     "",                     false, "Action input to make available (e.g. --input myinput=foo)");
+    add_act_flag(app, 0,   "input-file",                               T, "PATH",   ".input",               true,  "Input file to read");
+    add_act_flag(app, 0,   "insecure-secrets",                         S, "",       "false",                true,  "Disable log masking and expose secret values");
+    add_act_flag(app, 'j', "job",                                      T, "JOB",    "",                     false, "Run a job and its dependencies");
+    add_act_flag(app, 0,   "json",                                     S, "",       "false",                true,  "Output logs in json format");
+    add_act_flag(app, 'l', "list",                                     S, "",       "false",                true,  "List workflows");
+    add_act_flag(app, 0,   "list-options",                             S, "",       "false",                true,  "Print a json structure of compatible options");
+    add_act_flag(app, 0,   "local-repository",                         T, "SPEC",   "",                     false, "Replace repository@ref with local folder");
+    add_act_flag(app, 0,   "log-prefix-job-id",                        S, "",       "false",                true,  "Prefix logs with the job ID");
+    add_act_flag(app, 0,   "man-page",                                 S, "",       "false",                true,  "Print a generated manual page to stdout");
+    add_act_flag(app, 0,   "matrix",                                   T, "KV",     "",                     false, "Select matrix entries (KEY:VALUE)");
+    add_act_flag(app, 0,   "network",                                  T, "NET",    "host",                 true,  "Sets a Kiri network name");
+    add_act_flag(app, 0,   "no-cache-server",                          S, "",       "false",                true,  "Disable cache server");
+    add_act_flag(app, 0,   "no-recurse",                               S, "",       "false",                true,  "Disable recursive workflow discovery");
+    add_act_flag(app, 0,   "no-skip-checkout",                         S, "",       "false",                true,  "Use actions/checkout instead of local copy");
+    add_act_flag(app, 'P', "platform",                                 T, "SPEC",   "",                     false, "Map a runner label to an image (LABEL=IMAGE)");
+    add_act_flag(app, 0,   "privileged",                               S, "",       "false",                true,  "Use privileged mode");
+    add_act_flag(app, 'p', "pull",                                     S, "",       "true",                 true,  "Pull container image(s) even if already present");
+    add_act_flag(app, 'q', "quiet",                                    S, "",       "false",                true,  "Disable logging of output from steps");
+    add_act_flag(app, 0,   "rebuild",                                  S, "",       "true",                 true,  "Rebuild local action container image(s)");
+    add_act_flag(app, 0,   "remote-name",                              T, "NAME",   "origin",               true,  "Git remote used to determine the repository");
+    add_act_flag(app, 0,   "replace-ghe-action-token-with-github-com", T, "TOKEN",  "",                     false, "Token for replacement actions", true);
+    add_act_flag(app, 0,   "replace-ghe-action-with-github-com",       T, "SPEC",   "",                     false, "Fetch this enterprise action from github.com");
+    add_act_flag(app, 'r', "reuse",                                    S, "",       "false",                true,  "Don't remove container(s) on completed workflow(s)");
+    add_act_flag(app, 0,   "rm",                                       S, "",       "false",                true,  "Automatically remove container(s)/volume(s) after failure");
+    add_act_flag(app, 's', "secret",                                   T, "KV",     "",                     false, "Supply a secret (KEY or KEY=VALUE)", true);
+    add_act_flag(app, 0,   "secret-file",                              T, "PATH",   ".secrets",             true,  "File with list of secrets");
+    add_act_flag(app, 0,   "strict",                                   S, "",       "false",                true,  "Enforce workflow schema validation before running");
+    add_act_flag(app, 0,   "trust-project-actrc",                      S, "",       "false",                true,  "Allow all flags from the project .actrc");
+    add_act_flag(app, 0,   "use-gitignore",                            S, "",       "true",                 true,  "Respect .gitignore when copying and watching");
+    add_act_flag(app, 0,   "use-new-action-cache",                     S, "",       "false",                true,  "Compatibility flag for the built-in action cache");
+    add_act_flag(app, 0,   "userns",                                   T, "MODE",   "",                     false, "Container user namespace mode");
+    add_act_flag(app, 0,   "validate",                                 S, "",       "false",                true,  "Check workflow schemas and exit");
+    add_act_flag(app, 0,   "var",                                      T, "KV",     "",                     false, "Variable to make available to actions");
+    add_act_flag(app, 0,   "var-file",                                 T, "PATH",   ".vars",                true,  "File with list of vars");
+    add_act_flag(app, 'v', "verbose",                                  S, "",       "false",                true,  "Verbose output");
+    add_act_flag(app, 'w', "watch",                                    S, "",       "false",                true,  "Reload workflows on workspace changes");
+    add_act_flag(app, 'W', "workflows",                                T, "PATH",   "./.github/workflows/", true,  "Path to workflow file(s)");
+}
+
+fn opt_str(app: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:]) -> const u8[:] {
+    let idx = kcli::find_flag_by_name(app, 0, name);
+    return kcli::resolved_text(inv, idx);
+}
+
+fn opt_bool(app: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:], def_val: bool) -> bool {
+    let idx = kcli::find_flag_by_name(app, 0, name);
+    if !kcli::resolved_present(inv, idx) { return def_val; }
+    return kcli::resolved_active(inv, idx);
+}
+
+fn opt_int(app: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:], def_val: i64) -> i64 {
+    let idx = kcli::find_flag_by_name(app, 0, name);
+    let raw = kcli::resolved_text(inv, idx);
+    var n: i64 = def_val;
+    if raw.len > 0 && kcli::strict_parse_i64(raw, n) { return n; }
+    return def_val;
+}
+
+fn format_option_entry(out: u8[>..]&, mode: const u8[:], short_ch: u8, name: const u8[:],
+                       kind: const u8[:], initial: const u8[:], description: const u8[:]) {
     if mode == "json" {
         if out.len > 1 { out.push(','); }
         format(out, "{\"name\":\"", name, "\",\"default\":\"", initial, "\",\"type\":\"", kind, "\"}");
         return;
     }
     var label: u8[>..] = [];
-    if short.len > 0 { format(label, short, ", "); }
-    else if mode == "help" { label.append("    "); }
+    if short_ch != 0 {
+        label.push('-');
+        label.push(short_ch);
+        label.append(", ");
+    }
     format(label, "--", name);
     if kind != "bool" { format(label, " ", kind); }
-    if mode == "man" {
-        out.append(".TP\n.B ");
-        val::replace_all(label, "-", "\\-", out);
-        out.push('\n');
-    } else {
-        format(out, "  ", label);
-        if label.len >= 39 { out.append("\n  "); label.clear(); }
-        for i in label.len..40 { out.push(' '); }
-    }
+    out.append(".TP\n.B ");
+    val::replace_all(label, "-", "\\-", out);
+    out.push('\n');
     out.append(description);
     if initial.len > 0 && initial != "false" && initial != "[]" {
         format(out, " (default ", initial, ")");
@@ -542,76 +640,53 @@ fn option(out: u8[>..]&, mode: const u8[:], short: const u8[:], name: const u8[:
     out.push('\n');
 }
 
-fn print_options(out: u8[>..]&, mode: const u8[:]) {
-    option(out, mode, "", "action-cache-path", "string", "", "Directory for downloaded actions");
-    option(out, mode, "", "action-offline-mode", "bool", "false", "Prefer cached actions and images");
-    option(out, mode, "-a", "actor", "string", runner_env::DEFAULT_ACTOR, "user that triggered the event");
-    option(out, mode, "", "artifact-server-addr", "string", "", "Address for the artifact server");
-    option(out, mode, "", "artifact-server-path", "string", "", "Enable artifact storage in this directory");
-    option(out, mode, "", "artifact-server-port", "int", "34567", "Port for the artifact server");
-    option(out, mode, "-b", "bind", "bool", "false", "bind working directory to container, rather than copy");
-    option(out, mode, "", "bug-report", "bool", "false", "Display system information for bug report");
-    option(out, mode, "", "cache-server-addr", "string", "", "Address for the cache server");
-    option(out, mode, "", "cache-server-external-url", "string", "", "Cache URL advertised to jobs");
-    option(out, mode, "", "cache-server-path", "string", "", "Directory for cached files");
-    option(out, mode, "", "cache-server-port", "int", "0", "Port for the cache server");
-    let hw = hardware_threads();
-    option(out, mode, "", "concurrent-jobs", "int", str(if hw < 1 { 1 } else if hw > 8 { 8 } else { hw }), "Limit simultaneous jobs and matrix entries");
-    option(out, mode, "", "container-architecture", "string", "", "Image platform such as linux/amd64");
-    option(out, mode, "", "container-cap-add", "stringArray", "[]", "Add a container capability");
-    option(out, mode, "", "container-cap-drop", "stringArray", "[]", "Drop a container capability");
-    option(out, mode, "", "container-daemon-socket", "string", "", "Kiri socket path or - to disable mounting");
-    option(out, mode, "", "container-options", "string", "", "Extra Kiri container options");
-    option(out, mode, "", "container-options-policy", "string", "auto", "Workflow container policy (auto, restrict, allow)");
-    option(out, mode, "", "defaultbranch", "string", "", "Default Git branch");
-    option(out, mode, "", "detect-event", "bool", "false", "Select the first available workflow event");
-    option(out, mode, "-C", "directory", "string", ".", "working directory");
-    option(out, mode, "-n", "dryrun", "bool", "false", "disable container creation, validates only workflow correctness");
-    option(out, mode, "", "env", "stringArray", "[]", "env to make available to actions (e.g. --env myenv=foo)");
-    option(out, mode, "", "env-file", "string", ".env", "environment file to read");
-    option(out, mode, "-e", "eventpath", "string", "", "path to event JSON file");
-    option(out, mode, "", "github-instance", "string", "github.com", "GitHub hostname");
-    option(out, mode, "-g", "graph", "bool", "false", "draw workflows");
-    option(out, mode, "-h", "help", "bool", "false", "Show this help");
-    option(out, mode, "", "input", "stringArray", "[]", "action input to make available (e.g. --input myinput=foo)");
-    option(out, mode, "", "input-file", "string", ".input", "input file to read");
-    option(out, mode, "", "insecure-secrets", "bool", "false", "Disable log masking and expose secret values");
-    option(out, mode, "-j", "job", "string", "", "Run a job and its dependencies");
-    option(out, mode, "", "json", "bool", "false", "Output logs in json format");
-    option(out, mode, "-l", "list", "bool", "false", "list workflows");
-    option(out, mode, "", "list-options", "bool", "false", "Print a json structure of compatible options");
-    option(out, mode, "", "local-repository", "stringArray", "[]", "Replace repository@ref with local folder");
-    option(out, mode, "", "log-prefix-job-id", "bool", "false", "Prefix logs with the job ID");
-    option(out, mode, "", "man-page", "bool", "false", "Print a generated manual page to stdout");
-    option(out, mode, "", "matrix", "stringArray", "[]", "Select matrix entries (KEY:VALUE)");
-    option(out, mode, "", "network", "string", "host", "Sets a Kiri network name");
-    option(out, mode, "", "no-cache-server", "bool", "false", "Disable cache server");
-    option(out, mode, "", "no-recurse", "bool", "false", "Disable recursive workflow discovery");
-    option(out, mode, "", "no-skip-checkout", "bool", "false", "Use actions/checkout instead of local copy");
-    option(out, mode, "-P", "platform", "stringArray", "[]", "Map a runner label to an image (LABEL=IMAGE)");
-    option(out, mode, "", "privileged", "bool", "false", "use privileged mode");
-    option(out, mode, "-p", "pull", "bool", "true", "pull container image(s) even if already present");
-    option(out, mode, "-q", "quiet", "bool", "false", "disable logging of output from steps");
-    option(out, mode, "", "rebuild", "bool", "true", "rebuild local action container image(s)");
-    option(out, mode, "", "remote-name", "string", "origin", "Git remote used to determine the repository");
-    option(out, mode, "", "replace-ghe-action-token-with-github-com", "string", "", "Token for replacement actions");
-    option(out, mode, "", "replace-ghe-action-with-github-com", "stringArray", "[]", "Fetch this enterprise action from github.com");
-    option(out, mode, "-r", "reuse", "bool", "false", "don't remove container(s) on completed workflow(s)");
-    option(out, mode, "", "rm", "bool", "false", "automatically remove container(s)/volume(s) after failure");
-    option(out, mode, "-s", "secret", "stringArray", "[]", "Supply a secret (KEY or KEY=VALUE)");
-    option(out, mode, "", "secret-file", "string", ".secrets", "file with list of secrets");
-    option(out, mode, "", "strict", "bool", "false", "Enforce workflow schema validation before running");
-    option(out, mode, "", "trust-project-actrc", "bool", "false", "Allow all flags from the project .actrc");
-    option(out, mode, "", "use-gitignore", "bool", "true", "Respect .gitignore when copying and watching");
-    option(out, mode, "", "use-new-action-cache", "bool", "false", "Compatibility flag for the built-in action cache");
-    option(out, mode, "", "userns", "string", "", "Container user namespace mode");
-    option(out, mode, "", "validate", "bool", "false", "Check workflow schemas and exit");
-    option(out, mode, "", "var", "stringArray", "[]", "variable to make available to actions");
-    option(out, mode, "", "var-file", "string", ".vars", "file with list of vars");
-    option(out, mode, "-v", "verbose", "bool", "false", "verbose output");
-    option(out, mode, "", "version", "bool", "false", "version for kact");
-    option(out, mode, "-w", "watch", "bool", "false", "Reload workflows on workspace changes");
-    option(out, mode, "-W", "workflows", "string", "./.github/workflows/", "path to workflow file(s)");
+fn render_schema_options(app: const kcli::AppSpec&, out: u8[>..]&, mode: const u8[:]) {
+    for f in app.flags {
+        if f.command != 0 { continue; }
+        let kind: const u8[:] = if is_array_action_option(f.name[..]) {
+            "stringArray"
+        } else if f.kind == kcli::KIND_SWITCH {
+            "bool"
+        } else if f.kind == kcli::KIND_INTEGER {
+            "int"
+        } else {
+            "string"
+        };
+        let initial: const u8[:] = if is_array_action_option(f.name[..]) {
+            "[]"
+        } else if f.has_default {
+            f.default_value[..]
+        } else {
+            ""
+        };
+        format_option_entry(out, mode, f.short, f.name[..], kind, initial, f.summary[..]);
+    }
+    // Include kcli built-ins so --list-options, --help, and --man-page stay 100% consistent.
+    format_option_entry(out, mode, 'h', "help", "bool", "false", "Show this help message");
+    format_option_entry(out, mode, 0, "version", "bool", "false", "Print version information");
+}
+
+fn print_man_page(app: const kcli::AppSpec&, ctx: kcli::Context&) {
+    var m: u8[>..] = [];
+    m.append(".TH KACT 1 \"\" \"kact ");
+    m.append(VERSION);
+    m.append("\" \"User Commands\"\n");
+    m.append(".SH NAME\nkact \\- Run GitHub Actions locally and orchestrate KCL dev stacks\n");
+    m.append(".SH SYNOPSIS\n.B kact\n[\\fICOMMAND\\fR | \\fIEVENT\\fR] [\\fIFLAGS\\fR]\n");
+    m.append(".SH DESCRIPTION\nRun GitHub Actions locally by specifying an event name (e.g. \\fBpush\\fR) or job filter (\\fB\\-j\\fR), or manage a KCL dev stack with subcommands like \\fBup\\fR, \\fBci\\fR, \\fBdown\\fR, \\fBget\\fR, and \\fBdoctor\\fR.\n");
+    m.append(".SH OPTIONS\n");
+    render_schema_options(app, m, "man");
+    m.append(".SH SEE ALSO\n.BR kiri (1), git (1)\n");
+    kcli::ctx_write_out(ctx, m[..]);
+    kcli::ctx_flush(ctx);
+}
+
+fn print_list_options(app: const kcli::AppSpec&, ctx: kcli::Context&) {
+    var out = str("[");
+    render_schema_options(app, out, "json");
+    out.append("]\n");
+    kcli::ctx_write_out(ctx, out[..]);
+    kcli::ctx_flush(ctx);
 }
 
 fn print_bug_report(p: val::Pool&, override_uri: const u8[:]) {
@@ -640,11 +715,13 @@ fn print_bug_report(p: val::Pool&, override_uri: const u8[:]) {
     write_stdout(out);
 }
 
-fn print_list_plan(p: const val::Pool&, ms: const model::Store&, plan: const planner::Plan&) {
-    var out: u8[>..] = [];
-    out.append("Stage  Job ID                Job name              Workflow name         Workflow file         Events\n");
+fn print_list_plan(ctx: kcli::Context&, p: const val::Pool&, ms: const model::Store&, plan: const planner::Plan&) {
+    var t = kcli::Table { .. };
+    let hdrs: (const u8[:])[6] = ["Stage", "Job ID", "Job name", "Workflow name", "Workflow file", "Events"];
+    kcli::table_init(t, hdrs[..]);
     for s_idx in plan.stages.len {
         let st = plan.stages[s_idx];
+        let s_str = str(s_idx);
         for r_off in st.run_count {
             let r = plan.runs[st.run_start + r_off];
             let wf = ms.workflows[r.wf_id];
@@ -655,11 +732,19 @@ fn print_list_plan(p: const val::Pool&, ms: const model::Store&, plan: const pla
                 if ei > 0 { ev_s.push(','); }
                 ev_s.append(val::sget(p, evs[ei]));
             }
-            format(out, s_idx, "      ", val::sget(p, job.job_id), "  ", val::sget(p, job.name), "  ",
-                   val::sget(p, wf.name), "  ", val::sget(p, wf.file), "  ", ev_s, "\n");
+            let row: (const u8[:])[6] = [
+                s_str[..],
+                val::sget(p, job.job_id),
+                val::sget(p, job.name),
+                val::sget(p, wf.name),
+                val::sget(p, wf.file),
+                ev_s[..],
+            ];
+            kcli::table_add_row(t, row[..]);
         }
     }
-    write_stdout(out);
+    kcli::table_render(t, ctx);
+    kcli::ctx_flush(ctx);
 }
 
 fn print_graph_plan(p: const val::Pool&, ms: const model::Store&, plan: const planner::Plan&) {
@@ -685,16 +770,57 @@ fn parse_bool_val(s: const u8[:]) -> bool {
     return val::eq_fold(s, "true") || s == "1" || val::eq_fold(s, "yes") || val::eq_fold(s, "t");
 }
 
-// During the trust scan, a value such as "--trust-project-actrc" must
-// remain an argument to the preceding option, even in a short flag cluster.
-fn takes_next_value(arg: const u8[:], bools: const u8[:]) -> bool {
-    if !starts_with(arg, "-") || find(arg, "=") >= 0 { return false; }
-    if starts_with(arg, "--") { return find(bools, str(" ", arg, " ")) < 0; }
+// Query the kcli AppSpec to determine whether `arg` expects its value in the following token.
+fn takes_next_value(app: const kcli::AppSpec&, arg: const u8[:]) -> bool {
+    if !starts_with(arg, "-") || arg == "-" || find(arg, "=") >= 0 { return false; }
+    if starts_with(arg, "--") {
+        let idx = kcli::find_flag_by_name(app, 0, arg[2..]);
+        return idx >= 0 && app.flags[idx].kind != kcli::KIND_SWITCH;
+    }
     for i in 1..arg.len {
-        if is_short_value_flag(arg[i]) { return i + 1 == arg.len; }
-        if !is_short_bool_flag(arg[i]) { break; }
+        let idx = kcli::find_flag_by_short(app, 0, arg[i]);
+        if idx < 0 { return false; }
+        if app.flags[idx].kind != kcli::KIND_SWITCH {
+            return i + 1 == arg.len;
+        }
     }
     return false;
+}
+
+// Attach `=` when a value-taking flag is followed by a dash-prefixed value (e.g. `-a --trust-project-actrc`
+// or `--container-options --privileged`) so pflag-style values pass cleanly through kcli without losing validation.
+fn build_normalized_argv(app: const kcli::AppSpec&, p: const val::Pool&, all_args: i64,
+                         pool_out: u8[>..]&, spans_out: kcli::Span[>..]&) {
+    pool_out.clear();
+    spans_out.clear();
+    let n = val::arr_len(p, all_args);
+    var literal = false;
+    var i: i64 = 0;
+    while i < n {
+        let tok = val::as_str(p, val::arr_get(p, all_args, i));
+        if literal {
+            spans_out.push(kcli::pool_push(pool_out, tok));
+            i += 1;
+            continue;
+        }
+        if tok == "--" {
+            literal = true;
+            spans_out.push(kcli::pool_push(pool_out, tok));
+            i += 1;
+            continue;
+        }
+        if i + 1 < n && takes_next_value(app, tok) {
+            let nxt = val::as_str(p, val::arr_get(p, all_args, i + 1));
+            if nxt.len > 1 && nxt[0] == '-' {
+                let merged = str(tok, "=", nxt);
+                spans_out.push(kcli::pool_push(pool_out, merged[..]));
+                i += 2;
+                continue;
+            }
+        }
+        spans_out.push(kcli::pool_push(pool_out, tok));
+        i += 1;
+    }
 }
 
 // Main CLI entrypoint. Returns process exit code.
@@ -715,7 +841,7 @@ fn run_cli(raw_args: u8[:][:]) -> i32 {
             }
         }
     }
-    return 130;
+    return kcli::EXIT_CANCELED;
 }
 
 root struct WatchState {
@@ -725,6 +851,11 @@ root struct WatchState {
 }
 
 fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
+    var app = kcli::AppSpec { .. };
+    register_actions_root(app);
+    var ctx = kcli::Context { .. };
+    kcli::ctx_init_stdio(ctx);
+
     var p = val::Pool { .. };
     var ms = model::Store { .. };
     var cfg = runner_env::Config { .. };
@@ -735,8 +866,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
     cfg.force_rebuild = true;
     cfg.auto_remove = false;
     cfg.network_mode.append("host");
-    let hw = hardware_threads();
-    cfg.concurrent_jobs = if hw > 0 && hw <= 8 { hw as! i32 } else if hw > 8 { 8 } else { 1 };
+    cfg.concurrent_jobs = default_concurrent_jobs() as! i32;
 
     // Default platform mappings (can be overridden by .actrc or -P)
     val::obj_set_str(p, cfg.platforms_obj, "ubuntu-latest", "catthehacker/ubuntu:act-latest");
@@ -748,16 +878,24 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
     // Check early if --help / -h / --version / --trust-project-actrc passed on CLI
     var trust_project_actrc = false;
     var cli_trust_set = false;
-    var bools: u8[>..] = [];
-    print_options(bools, "bool");
     var skip_value = false;
     for i in 1..raw_args.len {
         let a = raw_args[i];
         if skip_value { skip_value = false; continue; }
         if a == "--" { break; }
-        skip_value = takes_next_value(a, bools);
-        if a == "-h" || a == "--help" { print_help(); return 0; }
-        if a == "--version" { write_stdout(str("kact version ", VERSION, "\n")); return 0; }
+        skip_value = takes_next_value(app, a);
+        if a == "-h" || a == "--help" {
+            var hbuf: u8[>..] = [];
+            kcli::render_help(app, 0, ctx.cols, ctx.color_out, hbuf);
+            kcli::ctx_write_out(ctx, hbuf[..]);
+            kcli::ctx_flush(ctx);
+            return 0;
+        }
+        if a == "--version" {
+            kcli::ctx_write_out(ctx, str("kact ", VERSION, "\n"));
+            kcli::ctx_flush(ctx);
+            return 0;
+        }
         if a == "--trust-project-actrc" { trust_project_actrc = true; cli_trust_set = true; }
         else if starts_with(a, "--trust-project-actrc=") {
             trust_project_actrc = parse_bool_val(a[22..]);
@@ -796,7 +934,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
             let ua = val::as_str(p, val::arr_get(p, all_args, ui));
             if skip_value { skip_value = false; continue; }
             if ua == "--" { break; }
-            skip_value = takes_next_value(ua, bools);
+            skip_value = takes_next_value(app, ua);
             if ua == "--trust-project-actrc" { trust_project_actrc = true; }
             else if starts_with(ua, "--trust-project-actrc=") { trust_project_actrc = parse_bool_val(ua[22..]); }
         }
@@ -820,252 +958,190 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
         val::arr_push(p, all_args, val::new_str(p, raw_args[i]));
     }
 
-    // CLI option variables
-    var workdir = str(".");
-    var wf_path = str("./.github/workflows/");
-    var job_filter: u8[>..] = [];
-    var event_arg: u8[>..] = [];
-    var flag_list = false;
-    var flag_graph = false;
-    var flag_validate = false;
-    var flag_strict = false;
-    var flag_bug_report = false;
-    var flag_man_page = false;
-    var flag_list_options = false;
-    var flag_no_recurse = false;
-    var flag_detect_event = false;
-    var flag_no_cache_server = false;
-    var flag_watch = false;
-    var had_platform_flag = false;
-    var env_file = str(".env");
-    var secret_file = str(".secrets");
-    var var_file = str(".vars");
-    var input_file = str(".input");
-    var explicit_env_file = false;
-    var explicit_secret_file = false;
-    var explicit_var_file = false;
-    var explicit_input_file = false;
-    var art_addr_explicit = false;
-    var art_port_i: i32 = 34567;
-    var cache_path: u8[>..] = [];
-    var cache_addr: u8[>..] = [];
-    var cache_port: i32 = 0;
-    var cache_ext_url: u8[>..] = [];
+    // 4. Parse & bind combined arguments via kcli
+    var norm_pool: u8[>..] = [];
+    var norm_spans: kcli::Span[>..] = [];
+    build_normalized_argv(app, p, all_args, norm_pool, norm_spans);
+    var norm_words: (const u8[:])[>..] = [];
+    for sp in norm_spans {
+        norm_words.push(kcli::pool_get(norm_pool[..], sp));
+    }
 
-    // Deferred CLI kv lists (so env_file/secret_file load first, then CLI flags override!)
+    let empty_cfg: kcli::ConfigEntry[0] = [];
+    var inv = kcli::Invocation { .. };
+    var ok = kcli::parse_argv(app, norm_words[..], inv);
+    if ok && inv.action == kcli::ACTION_EXECUTE {
+        ok = kcli::resolve_and_check(app, ctx, empty_cfg[..], inv);
+    }
+    let brc = kcli::handle_builtin_or_error(app, ctx, inv, ok);
+    if brc >= 0 {
+        return if brc == kcli::EXIT_USAGE { 1 } else { brc };
+    }
+
+    // Validate numeric ranges
+    let art_port_64 = opt_int(app, inv, "artifact-server-port", 34567);
+    if art_port_64 < 0 || art_port_64 > 65535 {
+        write_stderr("Error: --artifact-server-port must be in 0..65535\n");
+        return 1;
+    }
+    let cache_port_64 = opt_int(app, inv, "cache-server-port", 0);
+    if cache_port_64 < 0 || cache_port_64 > 65535 {
+        write_stderr("Error: --cache-server-port must be in 0..65535\n");
+        return 1;
+    }
+    let idx_cj = kcli::find_flag_by_name(app, 0, "concurrent-jobs");
+    if kcli::resolved_present(inv, idx_cj) {
+        let cj_val = opt_int(app, inv, "concurrent-jobs", 0);
+        if cj_val < 1 || cj_val > 2147483647 {
+            write_stderr("Error: --concurrent-jobs requires a positive 32-bit integer\n");
+            return 1;
+        }
+        cfg.concurrent_jobs = cj_val as! i32;
+    }
+
+    // Apply resolved kcli flags onto Runner Config
+    cfg.bind_workdir = opt_bool(app, inv, "bind", false);
+    cfg.reuse_containers = opt_bool(app, inv, "reuse", false);
+    cfg.force_pull = opt_bool(app, inv, "pull", true);
+    cfg.force_rebuild = opt_bool(app, inv, "rebuild", true);
+    cfg.dryrun = opt_bool(app, inv, "dryrun", false);
+    cfg.verbose = opt_bool(app, inv, "verbose", false);
+    cfg.quiet = opt_bool(app, inv, "quiet", false);
+    cfg.json_logger = opt_bool(app, inv, "json", false);
+    cfg.log_prefix_job_id = opt_bool(app, inv, "log-prefix-job-id", false);
+    cfg.insecure_secrets = opt_bool(app, inv, "insecure-secrets", false);
+    cfg.privileged = opt_bool(app, inv, "privileged", false);
+    cfg.use_gitignore = opt_bool(app, inv, "use-gitignore", true);
+    cfg.auto_remove = opt_bool(app, inv, "rm", false);
+    cfg.no_skip_checkout = opt_bool(app, inv, "no-skip-checkout", false);
+    cfg.action_offline_mode = opt_bool(app, inv, "action-offline-mode", false);
+    if cfg.action_offline_mode { cfg.force_pull = false; }
+
+    let ev_p = opt_str(app, inv, "eventpath");
+    if ev_p.len > 0 { cfg.event_path.clear(); cfg.event_path.append(ev_p); }
+    cfg.actor.clear(); cfg.actor.append(opt_str(app, inv, "actor"));
+    let def_br = opt_str(app, inv, "defaultbranch");
+    if def_br.len > 0 { cfg.default_branch.clear(); cfg.default_branch.append(def_br); }
+    cfg.remote_name.clear(); cfg.remote_name.append(opt_str(app, inv, "remote-name"));
+    cfg.github_instance.clear(); cfg.github_instance.append(opt_str(app, inv, "github-instance"));
+    let u_ns = opt_str(app, inv, "userns");
+    if u_ns.len > 0 { cfg.userns_mode.clear(); cfg.userns_mode.append(u_ns); }
+    let c_arch = opt_str(app, inv, "container-architecture");
+    if c_arch.len > 0 { cfg.container_arch.clear(); cfg.container_arch.append(c_arch); }
+    let c_sock = opt_str(app, inv, "container-daemon-socket");
+    if c_sock.len > 0 { cfg.container_daemon_socket.clear(); cfg.container_daemon_socket.append(c_sock); }
+    let c_opts = opt_str(app, inv, "container-options");
+    if c_opts.len > 0 { cfg.container_options.clear(); cfg.container_options.append(c_opts); }
+    cfg.container_options_policy.clear(); cfg.container_options_policy.append(opt_str(app, inv, "container-options-policy"));
+    cfg.network_mode.clear(); cfg.network_mode.append(opt_str(app, inv, "network"));
+    let ac_p = opt_str(app, inv, "action-cache-path");
+    if ac_p.len > 0 { cfg.action_cache_dir.clear(); cfg.action_cache_dir.append(ac_p); }
+    let as_p = opt_str(app, inv, "artifact-server-path");
+    if as_p.len > 0 { cfg.artifact_server_path.clear(); cfg.artifact_server_path.append(as_p); }
+    let as_a = opt_str(app, inv, "artifact-server-addr");
+    if as_a.len > 0 { cfg.artifact_server_addr.clear(); cfg.artifact_server_addr.append(as_a); }
+    let rg_t = opt_str(app, inv, "replace-ghe-action-token-with-github-com");
+    if rg_t.len > 0 { cfg.replace_ghe_token.clear(); cfg.replace_ghe_token.append(rg_t); }
+
+    // Apply repeatable array occurrences in exact CLI order (unlimited value length via inv.pool)
+    let idx_env = kcli::find_flag_by_name(app, 0, "env");
+    let idx_sec = kcli::find_flag_by_name(app, 0, "secret");
+    let idx_var = kcli::find_flag_by_name(app, 0, "var");
+    let idx_inp = kcli::find_flag_by_name(app, 0, "input");
+    let idx_plat = kcli::find_flag_by_name(app, 0, "platform");
+    let idx_mat = kcli::find_flag_by_name(app, 0, "matrix");
+    let idx_lrepo = kcli::find_flag_by_name(app, 0, "local-repository");
+    let idx_cadd = kcli::find_flag_by_name(app, 0, "container-cap-add");
+    let idx_cdrop = kcli::find_flag_by_name(app, 0, "container-cap-drop");
+    let idx_rghe = kcli::find_flag_by_name(app, 0, "replace-ghe-action-with-github-com");
+
     let cli_envs = val::new_arr(p);
     let cli_secrets = val::new_arr(p);
     let cli_vars = val::new_arr(p);
     let cli_inputs = val::new_arr(p);
+    var had_platform_flag = false;
 
-    let total_args = val::arr_len(p, all_args);
-    let pending_short = val::new_arr(p);
-    var pend_i: i64 = 0;
-    var ai: i64 = 0;
-    while pend_i < val::arr_len(p, pending_short) || ai < total_args {
-        var raw: u8[>..] = [];
-        let from_pending = pend_i < val::arr_len(p, pending_short);
-        if from_pending {
-            raw = str(val::as_str(p, val::arr_get(p, pending_short, pend_i)));
-            pend_i += 1;
-        } else {
-            raw = str(val::as_str(p, val::arr_get(p, all_args, ai)));
-            ai += 1;
-        }
-
-        if raw == "--" {
-            while ai < total_args {
-                if event_arg.len == 0 { event_arg = str(val::as_str(p, val::arr_get(p, all_args, ai))); }
-                ai += 1;
-            }
-            break;
-        }
-
-        if !starts_with(raw, "-") || raw == "-" {
-            if event_arg.len == 0 {
-                event_arg = copy(raw);
-            }
-            continue;
-        }
-
-        // Expand bundled/attached short flags ONLY when in flag position (never touches flag values!)
-        if !from_pending && !starts_with(raw, "--") && raw.len > 2 {
-            let before_len = val::arr_len(p, pending_short);
-            expand_short_flag_token(p, raw, pending_short);
-            if val::arr_len(p, pending_short) > before_len + 1 ||
-               val::as_str(p, val::arr_get(p, pending_short, before_len)) != raw {
-                continue;
-            }
-            // Unknown short flag returned verbatim -> pop it and fall through to unknown-flag error
-            pend_i += 1;
-        }
-
-        var flag = str(raw);
-        var fval: u8[>..] = [];
-        var has_eq = false;
-        let eq = find(raw, "=");
-        if eq > 0 {
-            flag = str(raw[..eq]);
-            fval = str(raw[eq + 1..]);
-            has_eq = true;
-        }
-
-        if flag == "-h" || flag == "--help" { print_help(); return 0; }
-        if has_eq && find(bools, str(" ", flag, " ")) >= 0 &&
-           !parse_bool_val(fval) && !val::eq_fold(fval, "false") && !val::eq_fold(fval, "no") &&
-           !val::eq_fold(fval, "f") && fval != "0" {
-            write_stderr(str("Error: invalid boolean for ", flag, "\n"));
-            return 1;
-        }
-        // Boolean flags
-        if flag == "-l" || flag == "--list" { flag_list = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-g" || flag == "--graph" { flag_graph = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--validate" { flag_validate = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--strict" { flag_strict = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--bug-report" { flag_bug_report = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--man-page" { flag_man_page = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--list-options" { flag_list_options = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--no-recurse" { flag_no_recurse = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--detect-event" { flag_detect_event = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-b" || flag == "--bind" { cfg.bind_workdir = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-r" || flag == "--reuse" { cfg.reuse_containers = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-p" || flag == "--pull" { cfg.force_pull = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--rebuild" { cfg.force_rebuild = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-n" || flag == "--dryrun" { cfg.dryrun = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-v" || flag == "--verbose" { cfg.verbose = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "-q" || flag == "--quiet" { cfg.quiet = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--json" { cfg.json_logger = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--log-prefix-job-id" { cfg.log_prefix_job_id = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--insecure-secrets" { cfg.insecure_secrets = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--privileged" { cfg.privileged = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--use-gitignore" { cfg.use_gitignore = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--rm" { cfg.auto_remove = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--no-skip-checkout" { cfg.no_skip_checkout = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--no-cache-server" { flag_no_cache_server = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--action-offline-mode" {
-            cfg.action_offline_mode = if has_eq { parse_bool_val(fval) } else { true };
-            if cfg.action_offline_mode { cfg.force_pull = false; }
-            continue;
-        }
-        if flag == "-w" || flag == "--watch" { flag_watch = if has_eq { parse_bool_val(fval) } else { true }; continue; }
-        if flag == "--use-new-action-cache" || flag == "--trust-project-actrc" {
-            continue;
-        }
-
-        // Value flags
-        if !has_eq {
-            if pend_i < val::arr_len(p, pending_short) {
-                fval = str(val::as_str(p, val::arr_get(p, pending_short, pend_i)));
-                pend_i += 1;
-            } else if ai < total_args {
-                fval = str(val::as_str(p, val::arr_get(p, all_args, ai)));
-                ai += 1;
-            } else {
-                write_stderr(str("Error: flag needs an argument: ", flag, "\n"));
-                return 1;
-            }
-        }
-
-        if flag == "-C" || flag == "--directory" { workdir = copy(fval); }
-        else if flag == "-W" || flag == "--workflows" { wf_path = copy(fval); }
-        else if flag == "-j" || flag == "--job" { job_filter = copy(fval); }
-        else if flag == "-e" || flag == "--eventpath" { cfg.event_path.clear(); cfg.event_path.append(fval); }
-        else if flag == "-a" || flag == "--actor" { cfg.actor.clear(); cfg.actor.append(fval); }
-        else if flag == "--defaultbranch" { cfg.default_branch.clear(); cfg.default_branch.append(fval); }
-        else if flag == "--remote-name" { cfg.remote_name.clear(); cfg.remote_name.append(fval); }
-        else if flag == "--github-instance" { cfg.github_instance.clear(); cfg.github_instance.append(fval); }
-        else if flag == "--userns" { cfg.userns_mode.clear(); cfg.userns_mode.append(fval); }
-        else if flag == "--container-architecture" { cfg.container_arch.clear(); cfg.container_arch.append(fval); }
-        else if flag == "--container-daemon-socket" { cfg.container_daemon_socket.clear(); cfg.container_daemon_socket.append(fval); }
-        else if flag == "--container-options" { cfg.container_options.clear(); cfg.container_options.append(fval); }
-        else if flag == "--container-options-policy" { cfg.container_options_policy.clear(); cfg.container_options_policy.append(fval); }
-        else if flag == "--network" { cfg.network_mode.clear(); cfg.network_mode.append(fval); }
-        else if flag == "--action-cache-path" { cfg.action_cache_dir.clear(); cfg.action_cache_dir.append(fval); }
-        else if flag == "--artifact-server-path" { cfg.artifact_server_path.clear(); cfg.artifact_server_path.append(fval); }
-        else if flag == "--artifact-server-addr" { cfg.artifact_server_addr.clear(); cfg.artifact_server_addr.append(fval); art_addr_explicit = true; }
-        else if flag == "--artifact-server-port" {
-            let pn, ok = parse_int(fval, 10);
-            if !ok || pn < 0 || pn > 65535 {
-                write_stderr("Error: --artifact-server-port must be in 0..65535\n");
-                return 1;
-            }
-            art_port_i = pn as! i32;
-        }
-        else if flag == "--cache-server-path" { cache_path = copy(fval); }
-        else if flag == "--cache-server-addr" { cache_addr = copy(fval); }
-        else if flag == "--cache-server-external-url" { cache_ext_url = copy(fval); }
-        else if flag == "--cache-server-port" {
-            let pn, ok = parse_int(fval, 10);
-            if !ok || pn < 0 || pn > 65535 {
-                write_stderr("Error: --cache-server-port must be in 0..65535\n");
-                return 1;
-            }
-            cache_port = pn as! i32;
-        }
-        else if flag == "--env-file" { env_file = copy(fval); explicit_env_file = true; }
-        else if flag == "--secret-file" { secret_file = copy(fval); explicit_secret_file = true; }
-        else if flag == "--var-file" { var_file = copy(fval); explicit_var_file = true; }
-        else if flag == "--input-file" { input_file = copy(fval); explicit_input_file = true; }
-        else if flag == "--env" { val::arr_push(p, cli_envs, val::new_str(p, fval)); }
-        else if flag == "-s" || flag == "--secret" { val::arr_push(p, cli_secrets, val::new_str(p, fval)); }
-        else if flag == "--var" { val::arr_push(p, cli_vars, val::new_str(p, fval)); }
-        else if flag == "--input" { val::arr_push(p, cli_inputs, val::new_str(p, fval)); }
-        else if flag == "-P" || flag == "--platform" {
+    for occ in inv.values {
+        let fval = kcli::pool_get(inv.pool[..], occ.span);
+        if occ.flag == idx_env {
+            val::arr_push(p, cli_envs, val::new_str(p, fval));
+        } else if occ.flag == idx_sec {
+            val::arr_push(p, cli_secrets, val::new_str(p, fval));
+        } else if occ.flag == idx_var {
+            val::arr_push(p, cli_vars, val::new_str(p, fval));
+        } else if occ.flag == idx_inp {
+            val::arr_push(p, cli_inputs, val::new_str(p, fval));
+        } else if occ.flag == idx_plat {
             had_platform_flag = true;
             let peq = find(fval, "=");
             if peq <= 0 || peq + 1 == fval.len {
                 write_stderr("Error: --platform requires LABEL=IMAGE\n");
                 return 1;
-            } else {
-                var lowk: u8[>..] = [];
-                val::lower_into(fval[..peq], lowk);
-                val::obj_set_str(p, cfg.platforms_obj, lowk, fval[peq + 1..]);
             }
-        }
-        else if flag == "--matrix" {
+            var lowk: u8[>..] = [];
+            val::lower_into(fval[..peq], lowk);
+            val::obj_set_str(p, cfg.platforms_obj, lowk, fval[peq + 1..]);
+        } else if occ.flag == idx_mat {
             let col = find(fval, ":");
             if col <= 0 || col + 1 == fval.len {
                 write_stderr("Error: --matrix requires KEY:VALUE\n");
                 return 1;
-            } else {
-                let mk = fval[..col];
-                let mv = fval[col + 1..];
-                var mset = val::obj_get(p, cfg.matrix_filter_obj, mk);
-                if mset < 0 { mset = val::new_obj(p); val::obj_set(p, cfg.matrix_filter_obj, mk, mset); }
-                val::obj_set_bool(p, mset, mv, true);
             }
-        }
-        else if flag == "--local-repository" {
+            let mk = fval[..col];
+            let mv = fval[col + 1..];
+            var mset = val::obj_get(p, cfg.matrix_filter_obj, mk);
+            if mset < 0 { mset = val::new_obj(p); val::obj_set(p, cfg.matrix_filter_obj, mk, mset); }
+            val::obj_set_bool(p, mset, mv, true);
+        } else if occ.flag == idx_lrepo {
             let leq = find(fval, "=");
             if leq <= 0 || leq + 1 == fval.len {
                 write_stderr("Error: --local-repository requires REPOSITORY@REF=PATH\n");
                 return 1;
-            } else {
-                val::obj_set_str(p, cfg.local_repos_obj, fval[..leq], fval[leq + 1..]);
             }
-        }
-        else if flag == "--container-cap-add" { val::arr_push(p, cfg.cap_add_arr, val::new_str(p, fval)); }
-        else if flag == "--container-cap-drop" { val::arr_push(p, cfg.cap_drop_arr, val::new_str(p, fval)); }
-        else if flag == "--replace-ghe-action-with-github-com" { val::arr_push(p, cfg.replace_ghe_arr, val::new_str(p, fval)); }
-        else if flag == "--replace-ghe-action-token-with-github-com" { cfg.replace_ghe_token.clear(); cfg.replace_ghe_token.append(fval); }
-        else if flag == "--concurrent-jobs" {
-            let cj, ok = parse_int(fval, 10);
-            if !ok || cj < 1 || cj > 2147483647 {
-                write_stderr("Error: --concurrent-jobs requires a positive 32-bit integer\n");
-                return 1;
-            }
-            cfg.concurrent_jobs = cj as! i32;
-        }
-        else {
-            write_stderr(str("Error: unknown flag: ", flag, "\n"));
-            return 1;
+            val::obj_set_str(p, cfg.local_repos_obj, fval[..leq], fval[leq + 1..]);
+        } else if occ.flag == idx_cadd {
+            val::arr_push(p, cfg.cap_add_arr, val::new_str(p, fval));
+        } else if occ.flag == idx_cdrop {
+            val::arr_push(p, cfg.cap_drop_arr, val::new_str(p, fval));
+        } else if occ.flag == idx_rghe {
+            val::arr_push(p, cfg.replace_ghe_arr, val::new_str(p, fval));
         }
     }
 
+    let workdir = opt_str(app, inv, "directory");
+    let wf_path = opt_str(app, inv, "workflows");
+    let job_filter = opt_str(app, inv, "job");
+    let event_arg: const u8[:] = if inv.positionals.len > 0 { kcli::positional_text(inv, 0) } else { "" };
+    let flag_list = opt_bool(app, inv, "list", false);
+    let flag_graph = opt_bool(app, inv, "graph", false);
+    let flag_validate = opt_bool(app, inv, "validate", false);
+    let flag_strict = opt_bool(app, inv, "strict", false);
+    let flag_bug_report = opt_bool(app, inv, "bug-report", false);
+    let flag_man_page = opt_bool(app, inv, "man-page", false);
+    let flag_list_options = opt_bool(app, inv, "list-options", false);
+    let flag_no_recurse = opt_bool(app, inv, "no-recurse", false);
+    let flag_detect_event = opt_bool(app, inv, "detect-event", false);
+    let flag_no_cache_server = opt_bool(app, inv, "no-cache-server", false);
+    let flag_watch = opt_bool(app, inv, "watch", false);
+    let env_file = opt_str(app, inv, "env-file");
+    let secret_file = opt_str(app, inv, "secret-file");
+    let var_file = opt_str(app, inv, "var-file");
+    let input_file = opt_str(app, inv, "input-file");
+    let explicit_env_file = kcli::resolved_present(inv, kcli::find_flag_by_name(app, 0, "env-file"));
+    let explicit_secret_file = kcli::resolved_present(inv, kcli::find_flag_by_name(app, 0, "secret-file"));
+    let explicit_var_file = kcli::resolved_present(inv, kcli::find_flag_by_name(app, 0, "var-file"));
+    let explicit_input_file = kcli::resolved_present(inv, kcli::find_flag_by_name(app, 0, "input-file"));
+    let art_addr_explicit = kcli::resolved_present(inv, kcli::find_flag_by_name(app, 0, "artifact-server-addr"));
+    let art_port_i: i32 = art_port_64 as! i32;
+    let cache_path = opt_str(app, inv, "cache-server-path");
+    let cache_addr = opt_str(app, inv, "cache-server-addr");
+    let cache_port: i32 = cache_port_64 as! i32;
+    let cache_ext_url = opt_str(app, inv, "cache-server-external-url");
+
     // Immediate info flags
-    if flag_list_options { print_list_options(); return 0; }
+    if flag_list_options { print_list_options(app, ctx); return 0; }
     if flag_bug_report { print_bug_report(p, cfg.container_daemon_socket); return 0; }
-    if flag_man_page { print_man_page(); return 0; }
+    if flag_man_page { print_man_page(app, ctx); return 0; }
 
     // Resolve workdir & paths
     let abs_wd = val::path_abs(workdir);
@@ -1164,7 +1240,7 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
     }
 
     if flag_list {
-        print_list_plan(p, ms, plan);
+        print_list_plan(ctx, p, ms, plan);
         return 0;
     }
     if flag_graph {

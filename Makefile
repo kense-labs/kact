@@ -1,8 +1,8 @@
-K ?= $(if $(wildcard /Volumes/GXF-Q-8T/kense/kcl/build/k),/Volumes/GXF-Q-8T/kense/kcl/build/k,k)
+K ?= k
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit bundle-k3s bundle test test-dev e2e-k3s integration verify verify-dev
+.PHONY: all lock audit bundle-k3s bundle test test-dev test-local-build e2e-k3s e2e-local-build integration verify verify-dev verify-local-build
 all: lock audit build/kact
 
 bundle-k3s:
@@ -22,6 +22,10 @@ verify:
 verify-dev:
 	bash tests/verify_dev_tla.sh
 
+verify-local-build:
+	bash tests/verify_local_build_tla.sh
+	bash tests/verify_local_build_bmc.sh
+
 build:
 	mkdir -p build
 
@@ -34,10 +38,17 @@ test-dev: lock audit build/kact
 	$(K) build tests/test_dev_engine.k -o build/test_dev_engine
 	build/test_dev_engine
 
+test-local-build: lock audit build/kact
+	$(K) build tests/test_local_build.k -O2 -o build/test_local_build
+	@TMP_DB=$$(mktemp -u /tmp/kact-lb-unit-XXXXXX.db); KACT_BUILD_DB="$$TMP_DB" build/test_local_build; rc=$$?; rm -f "$$TMP_DB" "$$TMP_DB-wal" "$$TMP_DB-shm"; exit $$rc
+
 e2e-k3s: build/kact
 	bash tests/run_k3s_dev_e2e.sh
 
-test: test-dev build/test_phase2 build/test_phase5_servers build/test_unit_full
+e2e-local-build: build/kact
+	bash tests/run_local_build_e2e.sh
+
+test: test-dev test-local-build build/test_phase2 build/test_phase5_servers build/test_unit_full
 	build/test_phase2
 	build/test_phase5_servers
 	build/test_unit_full

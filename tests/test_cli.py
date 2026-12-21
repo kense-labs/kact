@@ -150,5 +150,56 @@ class CliTests(unittest.TestCase):
                     proc.kill()
 
 
+    def test_kcli_subcommands_help_and_completion(self):
+        # Unified root help shows both dev subcommands and Actions options
+        root_help = subprocess.run([str(BIN), "--help"], cwd=self.root, env=self.env,
+                                   text=True, capture_output=True, timeout=10)
+        self.assertEqual(root_help.returncode, 0, root_help.stderr)
+        for token in ("Commands:", "up", "ci", "down", "doctor", "completion", "help", "--workflows", "--validate"):
+            self.assertIn(token, root_help.stdout)
+
+        # Subcommand-scoped help excludes unrelated flags
+        up_help = subprocess.run([str(BIN), "up", "--help"], cwd=self.root, env=self.env,
+                                 text=True, capture_output=True, timeout=10)
+        self.assertEqual(up_help.returncode, 0, up_help.stderr)
+        self.assertIn("--poll-ms", up_help.stdout)
+        self.assertIn("[env: KACT_PORT]", up_help.stdout)
+        self.assertNotIn("--workflows", up_help.stdout)
+
+        # Built-in `help <subcmd>` and typo hint
+        trig_help = subprocess.run([str(BIN), "help", "trigger"], cwd=self.root, env=self.env,
+                                   text=True, capture_output=True, timeout=10)
+        self.assertEqual(trig_help.returncode, 0, trig_help.stderr)
+        self.assertIn("<RESOURCE>", trig_help.stdout)
+
+        typo = subprocess.run([str(BIN), "up", "--prot", "9000"], cwd=self.root, env=self.env,
+                              text=True, capture_output=True, timeout=10)
+        self.assertEqual(typo.returncode, 2)
+        self.assertIn("Did you mean '--port'?", typo.stderr)
+
+        # Choices validation and required positional enforcement
+        bad_fmt = subprocess.run([str(BIN), "get", "-o", "xml"], cwd=self.root, env=self.env,
+                                 text=True, capture_output=True, timeout=10)
+        self.assertEqual(bad_fmt.returncode, 2)
+        self.assertIn("table|json", bad_fmt.stderr)
+
+        miss_res = subprocess.run([str(BIN), "trigger"], cwd=self.root, env=self.env,
+                                  text=True, capture_output=True, timeout=10)
+        self.assertEqual(miss_res.returncode, 2)
+
+        # Shell completion generation & dynamic __complete
+        for sh in ("bash", "zsh", "fish"):
+            comp = subprocess.run([str(BIN), "completion", sh], cwd=self.root, env=self.env,
+                                  text=True, capture_output=True, timeout=10)
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            self.assertIn("kact", comp.stdout)
+
+        dyn = subprocess.run([str(BIN), "__complete", ""], cwd=self.root, env=self.env,
+                             text=True, capture_output=True, timeout=10)
+        self.assertEqual(dyn.returncode, 0, dyn.stderr)
+        self.assertIn("doctor\n", dyn.stdout)
+        self.assertIn("up\n", dyn.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

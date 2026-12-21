@@ -1,0 +1,1404 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KAct — 本地跨平台构建控制台 (交互原型 · 模拟数据)</title>
+<style>
+/* Exact KUI Design System Tokens aligned with kact/src/interfaces/web_dashboard.k & KCode/KStudio */
+:root,html[data-theme="light"]{
+  --ink:#09090b;--on-ink:#ffffff;--bg:#f8f8f8;--surface:#ffffff;--canvas:#ffffff;--surface-muted:#f2f2f3;
+  --text-secondary:#4a4a50;--muted:#63636b;--hairline:rgba(0,0,0,.055);--border:rgba(0,0,0,.095);--border-strong:rgba(0,0,0,.18);
+  --accent:#09090b;--accent-ink:#ffffff;--accent-subtle:#f1f1f3;
+  --success:#146c34;--success-subtle:rgba(22,163,74,.11);
+  --warning:#9a4406;--warning-subtle:rgba(217,119,6,.12);
+  --danger:#b42318;--danger-subtle:rgba(180,35,24,.10);
+  --info:#0070d6;--info-subtle:rgba(0,112,214,.10);
+  --brand:#171717;--log-bg:#fafafa;--log-ink:#18181b;--log-ts:#737373;
+  --shadow-xs:0 1px 2px rgba(0,0,0,.04);--shadow-sm:0 2px 8px rgba(0,0,0,.06);--shadow-md:0 16px 40px rgba(0,0,0,.14);
+  --radius:8px;--radius-full:9999px;
+  --ease:cubic-bezier(.22,1,.36,1);
+  --font:"Geist Variable","Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif;
+  --mono:"Geist Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+html[data-theme="dark"]{
+  --ink:#fafafa;--on-ink:#0e0e10;--bg:#0e0e10;--surface:#161619;--canvas:#0a0a0c;--surface-muted:#1f1f24;
+  --text-secondary:#a8a8b2;--muted:#82828e;--hairline:rgba(255,255,255,.06);--border:rgba(255,255,255,.10);--border-strong:rgba(255,255,255,.20);
+  --accent:#f4f4f5;--accent-ink:#111113;--accent-subtle:#1f1f24;
+  --success:#4ade80;--success-subtle:rgba(16,185,129,.15);
+  --warning:#fbbf24;--warning-subtle:rgba(245,158,11,.15);
+  --danger:#f97066;--danger-subtle:rgba(239,68,68,.15);
+  --info:#60a5fa;--info-subtle:rgba(96,165,250,.15);
+  --brand:#f4f4f5;--log-bg:#09090b;--log-ink:#e4e4e7;--log-ts:#7a7a86;
+  --shadow-xs:0 1px 2px rgba(0,0,0,.35);--shadow-sm:0 3px 12px rgba(0,0,0,.45);--shadow-md:0 20px 48px rgba(0,0,0,.72);
+  color-scheme:dark;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:400 13px/1.45 var(--font);letter-spacing:-0.01em;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
+::-webkit-scrollbar{width:6px;height:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:99px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.ic{width:14px;height:14px;flex-shrink:0;display:block}
+.ic.xs{width:12px;height:12px}
+.ic.lg{width:18px;height:18px}
+
+/* Topbar (48px KUI Chrome) */
+.topbar{height:48px;flex:0 0 48px;padding:0 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);border-bottom:1px solid var(--border);z-index:20}
+.tb-l,.tb-r{display:flex;align-items:center;gap:8px;min-width:0}
+.tb-div{width:1px;height:16px;background:var(--border)}
+.lockup{display:inline-flex;align-items:center;gap:7px;font-weight:600;font-size:14px;letter-spacing:-0.02em;user-select:none}
+.kense-mark{width:20px;height:20px;display:block}
+.kense-mark path{fill:var(--brand)}
+.sim-badge{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:99px;font-size:11px;font-weight:600;background:var(--warning-subtle);color:var(--warning);border:1px solid color-mix(in srgb,var(--warning) 32%,transparent)}
+.host-pill{display:inline-flex;align-items:center;gap:8px;height:26px;padding:0 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-size:11.5px;color:var(--text-secondary)}
+.host-pill b{color:var(--ink);font-weight:600}
+.dot{width:7px;height:7px;border-radius:99px;background:var(--muted);flex-shrink:0}
+.dot.ok{background:var(--success)}.dot.warn{background:var(--warning)}.dot.err{background:var(--danger)}.dot.live{background:var(--info);animation:pulse 1.4s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1s linear infinite}
+
+/* Buttons, Inputs, Chips */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 11px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);color:var(--ink);font-size:12.5px;font-weight:500;white-space:nowrap;box-shadow:var(--shadow-xs);transition:all 120ms var(--ease)}
+.btn:hover{background:var(--surface-muted);border-color:var(--border-strong)}
+.btn:active{transform:scale(.98)}
+.btn:disabled{opacity:.45;pointer-events:none}
+.btn.sm{height:26px;padding:0 9px;font-size:12px}
+.btn.xs{height:22px;padding:0 7px;font-size:11px}
+.btn.icon{width:28px;padding:0}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn.primary:hover{opacity:.88;background:var(--accent)}
+.btn.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--text-secondary)}
+.btn.ghost:hover{background:var(--surface-muted);color:var(--ink)}
+.btn.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 30%,var(--border))}
+.btn.danger:hover{background:var(--danger-subtle)}
+.btn.active-pill{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.inp,.sel,textarea.inp{height:30px;padding:0 10px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);color:var(--ink);font-size:12.5px;outline:none;transition:border-color 120ms}
+.inp:focus,.sel:focus,textarea.inp:focus{border-color:var(--accent)}
+textarea.inp{height:auto;padding:8px 10px;resize:vertical}
+.chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:99px;font-size:11px;font-weight:500;border:1px solid var(--border);background:var(--surface-muted);color:var(--text-secondary);white-space:nowrap}
+.chip.ok{color:var(--success);background:var(--success-subtle);border-color:color-mix(in srgb,var(--success) 28%,transparent)}
+.chip.warn{color:var(--warning);background:var(--warning-subtle);border-color:color-mix(in srgb,var(--warning) 28%,transparent)}
+.chip.err{color:var(--danger);background:var(--danger-subtle);border-color:color-mix(in srgb,var(--danger) 28%,transparent)}
+.chip.live{color:var(--info);background:var(--info-subtle);border-color:color-mix(in srgb,var(--info) 28%,transparent)}
+.kbd{display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 5px;border-radius:4px;border:1px solid var(--border-strong);background:var(--surface);color:var(--muted);font:500 10px/1 var(--mono)}
+
+/* Main Workspace Layout */
+.shell{flex:1;display:flex;min-height:0;overflow:hidden}
+.nav{width:214px;flex:0 0 214px;background:var(--bg);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:10px 8px;overflow-y:auto;gap:2px}
+.nav-sec{font-size:10.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;padding:10px 10px 4px}
+.nav-btn{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;height:31px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius);background:transparent;color:var(--text-secondary);font-size:12.5px;font-weight:500;text-align:left;transition:all 120ms var(--ease)}
+.nav-btn:hover{background:color-mix(in srgb,var(--ink) 4%,transparent);color:var(--ink)}
+.nav-btn.active{background:var(--surface);border-color:var(--border);color:var(--ink);font-weight:600;box-shadow:var(--shadow-xs)}
+.nav-btn.active::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2.5px;border-radius:0 2px 2px 0;background:var(--accent)}
+.nav-l{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.nav-cnt{font:500 10.5px/1 var(--mono);color:var(--muted);padding:2px 5px;border-radius:99px;background:var(--surface-muted)}
+.nav-foot{margin-top:auto;padding:10px 8px 4px;border-top:1px solid var(--hairline);font-size:11px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+
+.stage{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--canvas);overflow:hidden}
+.page-head{flex:0 0 auto;min-height:50px;padding:10px 20px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.page-h-l{display:flex;align-items:center;gap:10px;min-width:0}
+.page-title{font-size:15px;font-weight:600;letter-spacing:-0.02em;margin:0}
+.page-sub{font-size:12px;color:var(--muted)}
+.page-h-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.page-body{flex:1;overflow-y:auto;padding:16px 20px 28px;display:flex;flex-direction:column;gap:14px;background:var(--bg)}
+
+/* Cards, Grids, Tables */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-xs);overflow:hidden}
+.card-h{padding:10px 14px;border-bottom:1px solid var(--hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.card-t{font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:7px}
+.card-b{padding:14px}
+.grid-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:1180px){.grid-5{grid-template-columns:repeat(3,1fr)}.grid-4{grid-template-columns:repeat(2,1fr)}.grid-3{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:860px){.grid-2,.grid-3,.grid-4,.grid-5{grid-template-columns:1fr}.nav{width:180px;flex-basis:180px}}
+.kpi{padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+.kpi-k{font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between}
+.kpi-v{font-size:21px;font-weight:600;letter-spacing:-0.03em;margin-top:4px;font-family:var(--mono);font-variant-numeric:tabular-nums}
+.kpi-s{font-size:11px;color:var(--text-secondary);margin-top:3px}
+
+/* Memory & Progress Bars */
+.mem-bar{height:10px;border-radius:99px;background:var(--surface-muted);border:1px solid var(--border);overflow:hidden;display:flex}
+.mem-seg{height:100%;transition:width 260ms var(--ease)}
+.prog{height:5px;border-radius:99px;background:var(--surface-muted);overflow:hidden}
+.prog>i{display:block;height:100%;border-radius:99px;background:var(--accent);transition:width 240ms var(--ease)}
+.prog.ok>i{background:var(--success)}.prog.err>i{background:var(--danger)}.prog.live>i{background:var(--info)}
+
+/* 6-Arch Build Target Cards */
+.target-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:900px){.target-grid{grid-template-columns:1fr}}
+.tcard{position:relative;padding:13px 14px;border-radius:var(--radius);border:1.5px solid var(--border);background:var(--surface);cursor:pointer;display:flex;flex-direction:column;gap:9px;transition:all 140ms var(--ease);user-select:none}
+.tcard:hover{border-color:var(--border-strong)}
+.tcard.selected{border-color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 25%,transparent)}
+.tcard-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.tcard-id{display:flex;align-items:center;gap:10px}
+.os-box{width:34px;height:34px;border-radius:8px;border:1px solid var(--border);background:var(--bg);display:flex;align-items:center;justify-content:center;color:var(--ink)}
+.tcard-name{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+.tcard-sub{font-size:11.5px;color:var(--muted);margin-top:2px;font-family:var(--mono)}
+.tcard-chk{width:18px;height:18px;border-radius:5px;border:1.5px solid var(--border-strong);display:inline-flex;align-items:center;justify-content:center;background:var(--bg);color:var(--accent-ink);transition:all 120ms}
+.tcard.selected .tcard-chk{background:var(--accent);border-color:var(--accent)}
+.tcard-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-secondary)}
+.tcard-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}
+
+/* Table */
+.tbl-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)}
+table.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;padding:8px 12px;font-size:11px;font-weight:600;color:var(--muted);background:var(--bg);border-bottom:1px solid var(--border);white-space:nowrap}
+.tbl td{padding:9px 12px;border-bottom:1px solid var(--hairline);vertical-align:middle}
+.tbl tr:last-child td{border-bottom:0}
+.tbl tbody tr:hover td{background:color-mix(in srgb,var(--ink) 2.5%,transparent)}
+
+/* Build Detail: DAG + Split Logs */
+.dag-canvas{position:relative;padding:16px;background:var(--bg);background-image:radial-gradient(var(--border) 1px,transparent 1px);background-size:14px 14px;overflow-x:auto;border-bottom:1px solid var(--hairline)}
+.dag-cols{position:relative;display:flex;gap:42px;align-items:flex-start;min-width:740px;z-index:2}
+.dag-col{display:flex;flex-direction:column;gap:10px;min-width:210px}
+.dag-col-h{font:600 10.5px/1 var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.dag-node{padding:9px 11px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);cursor:pointer;display:flex;flex-direction:column;gap:4px;transition:all 120ms var(--ease)}
+.dag-node:hover{border-color:var(--border-strong);transform:translateY(-1px)}
+.dag-node.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.dag-node.dim{opacity:.35}
+.dag-svg{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:visible}
+.dag-edge{fill:none;stroke:var(--muted);stroke-width:1.5;opacity:.65}
+.dag-edge.hi{stroke:var(--info);stroke-width:2.2;opacity:1}
+
+.detail-split{display:grid;grid-template-columns:252px minmax(0,1fr);gap:12px;min-height:460px}
+@media(max-width:980px){.detail-split{grid-template-columns:1fr}}
+.job-tree{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);display:flex;flex-direction:column;overflow:hidden}
+.job-item{padding:8px 11px;border-bottom:1px solid var(--hairline);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px}
+.job-item:hover{background:var(--surface-muted)}
+.job-item.active{background:var(--surface-muted);font-weight:600;border-left:2.5px solid var(--accent)}
+
+.log-box{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);display:flex;flex-direction:column;overflow:hidden;min-height:460px}
+.log-bar{padding:8px 12px;border-bottom:1px solid var(--hairline);background:var(--bg);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.log-body{flex:1;max-height:430px;overflow-y:auto;background:var(--log-bg);color:var(--log-ink);font:400 12px/1.6 var(--mono);padding:6px 0}
+.step-grp{border-bottom:1px solid var(--hairline)}
+.step-grp summary{list-style:none;padding:6px 12px;cursor:pointer;background:color-mix(in srgb,var(--surface-muted) 65%,transparent);display:flex;align-items:center;justify-content:space-between;font:500 12px/1.3 var(--font);user-select:none}
+.step-grp summary::-webkit-details-marker{display:none}
+.ll{display:flex;gap:10px;padding:1.5px 14px;border-left:2.5px solid transparent}
+.ll:hover{background:color-mix(in srgb,var(--ink) 4%,transparent)}
+.ll.err{border-left-color:var(--danger);background:var(--danger-subtle);color:var(--danger)}
+.ll.ok{border-left-color:var(--success);color:var(--success)}
+.ll.warn{border-left-color:var(--warning);color:var(--warning)}
+.ll-ts{color:var(--log-ts);font-size:11px;flex-shrink:0}
+.ll-job{font-size:10.5px;padding:0 5px;border-radius:4px;background:var(--surface-muted);color:var(--text-secondary);flex-shrink:0}
+.ll-msg{flex:1;white-space:pre-wrap;word-break:break-word}
+.ll mark{background:rgba(251,191,36,.32);color:var(--ink);border-radius:2px;padding:0 2px}
+
+/* Form Rows & Switches */
+.form-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:4px;min-width:130px;flex:1}
+.field label{font-size:11px;font-weight:500;color:var(--muted)}
+.switch-pill{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 10px;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg);font-size:12px;cursor:pointer;user-select:none}
+.sw{position:relative;width:30px;height:17px;border-radius:99px;background:var(--border-strong);transition:background 150ms}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:99px;background:#fff;transition:transform 150ms}
+.sw.on{background:var(--accent)}.sw.on::after{background:var(--accent-ink);transform:translateX(13px)}
+
+/* Tabs */
+.tabs{display:inline-flex;padding:2px;border-radius:var(--radius);background:var(--surface-muted);border:1px solid var(--hairline);gap:2px}
+.tab{height:24px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--text-secondary);font-size:12px;font-weight:500}
+.tab.active{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
+
+/* Modal & Toast */
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:18px;z-index:100;backdrop-filter:blur(2px)}
+.modal-bg.open{display:flex}
+.modal{width:min(760px,96vw);max-height:90vh;background:var(--surface);border:1px solid var(--border-strong);border-radius:10px;box-shadow:var(--shadow-md);display:flex;flex-direction:column;overflow:hidden}
+.modal-h{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.modal-h h3{margin:0;font-size:14px;font-weight:600}
+.modal-b{padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.modal-f{padding:11px 16px;border-top:1px solid var(--border);background:var(--bg);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wiz-layout{display:grid;grid-template-columns:190px minmax(0,1fr);gap:14px}
+@media(max-width:720px){.wiz-layout{grid-template-columns:1fr}}
+.wiz-steps{display:flex;flex-direction:column;gap:3px;border-right:1px solid var(--hairline);padding-right:10px}
+.wiz-st{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;font-size:12px;color:var(--muted);cursor:pointer}
+.wiz-st.cur{background:var(--surface-muted);color:var(--ink);font-weight:600}
+.wiz-st.done{color:var(--success)}
+.wiz-num{width:18px;height:18px;border-radius:99px;border:1px solid var(--border-strong);display:inline-flex;align-items:center;justify-content:center;font:600 10.5px/1 var(--mono)}
+.wiz-st.cur .wiz-num{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.wiz-st.done .wiz-num{background:var(--success-subtle);color:var(--success);border-color:var(--success)}
+
+.toast{position:fixed;right:18px;bottom:18px;padding:9px 14px;border-radius:var(--radius);background:var(--ink);color:var(--on-ink);font-size:12.5px;font-weight:500;box-shadow:var(--shadow-md);opacity:0;transform:translateY(8px);pointer-events:none;transition:all 180ms var(--ease);z-index:200}
+.toast.show{opacity:1;transform:none}
+
+.alert{padding:10px 12px;border-radius:var(--radius);font-size:12px;display:flex;align-items:flex-start;gap:8px;border:1px solid var(--border)}
+.alert.warn{background:var(--warning-subtle);color:var(--warning);border-color:color-mix(in srgb,var(--warning) 32%,transparent)}
+.alert.ok{background:var(--success-subtle);color:var(--success);border-color:color-mix(in srgb,var(--success) 32%,transparent)}
+.alert.info{background:var(--info-subtle);color:var(--info);border-color:color-mix(in srgb,var(--info) 32%,transparent)}
+.alert.err{background:var(--danger-subtle);color:var(--danger);border-color:color-mix(in srgb,var(--danger) 32%,transparent)}
+.matrix-ok{color:var(--success);font-weight:700}.matrix-no{color:var(--muted)}.matrix-err{color:var(--danger);font-weight:700}
+pre.code{margin:0;padding:12px;border-radius:var(--radius);background:var(--log-bg);border:1px solid var(--border);font:400 11.5px/1.55 var(--mono);color:var(--log-ink);overflow:auto;max-height:360px}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="tb-l">
+    <div class="lockup">
+      <svg class="kense-mark" viewBox="0 0 100 100" fill="none"><path d="M33.8 14.6V46.7L47.0 35.8L52.2 41.3L38.0 54.0H57.4L85.8 86.4H57.3L34.0 61.2V72.5L17.6 86.8H14.2V34.0Z"/><path d="M42.2 12.8H48.4L62.2 31.1L56.7 36.3L38.1 16.9L41.4 13.4ZM55.3 12.8H65.1L72.9 22.8L66.5 27.9L55.3 13.5ZM71.8 12.8H84.1L76.5 18.9L71.8 12.8Z"/></svg>
+      <span>KAct</span>
+      <span style="color:var(--muted);font-weight:400">/ Build Control Plane</span>
+    </div>
+    <span class="sim-badge" title="本原型全部运行指标与日志均为前端交互模拟数据，非实时宿主机执行结果">
+      <span class="dot warn"></span><span id="sim-lbl">SIMULATED DATA · 模拟原型</span>
+    </span>
+    <span class="tb-div"></span>
+    <span class="host-pill mono" id="top-host-pill"></span>
+  </div>
+  <div class="tb-r">
+    <button class="btn sm" onclick="openCmdk()" title="Command Palette (Cmd+K)">
+      <span>⌘K</span><span data-i18n="quickJump">快捷跳转</span>
+    </button>
+    <button class="btn sm ghost" id="lang-btn" onclick="toggleLang()">中/EN</button>
+    <button class="btn sm icon ghost" id="theme-btn" onclick="toggleTheme()" title="切换深浅主题">◐</button>
+    <span class="tb-div"></span>
+    <button class="btn sm primary" onclick="navTo('builds')">+ <span data-i18n="newBuild">新建六架构构建</span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="nav" id="sidebar"></aside>
+  <main class="stage" id="stage"></main>
+</div>
+
+<!-- 9-Step Create VM Wizard Modal -->
+<div class="modal-bg" id="vm-wiz-modal" onclick="if(event.target===this)closeModal('vm-wiz-modal')">
+  <div class="modal">
+    <div class="modal-h">
+      <h3 id="wiz-title">创建 QEMU 虚拟机向导（9 步）</h3>
+      <button class="btn sm ghost icon" onclick="closeModal('vm-wiz-modal')">✕</button>
+    </div>
+    <div class="modal-b" id="wiz-body"></div>
+    <div class="modal-f">
+      <span class="mono" style="font-size:11.5px;color:var(--muted)" id="wiz-step-ind">Step 1 / 9</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn sm" id="wiz-prev" onclick="wizMove(-1)">上一步</button>
+        <button class="btn sm primary" id="wiz-next" onclick="wizMove(1)">下一步</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- VM Console / SSH Modal -->
+<div class="modal-bg" id="vm-console-modal" onclick="if(event.target===this)closeModal('vm-console-modal')">
+  <div class="modal">
+    <div class="modal-h">
+      <h3 id="con-title">VM Console</h3>
+      <button class="btn sm ghost icon" onclick="closeModal('vm-console-modal')">✕</button>
+    </div>
+    <div class="modal-b" id="con-body"></div>
+    <div class="modal-f">
+      <span class="chip warn">模拟控制台输出</span>
+      <button class="btn sm" onclick="closeModal('vm-console-modal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- Command Palette Modal -->
+<div class="modal-bg" id="cmdk-modal" onclick="if(event.target===this)closeModal('cmdk-modal')">
+  <div class="modal" style="width:min(520px,94vw)">
+    <div class="modal-h">
+      <input class="inp" id="cmdk-q" style="flex:1;border:0;background:transparent;padding:0" placeholder="搜索页面、虚拟机、构建任务或操作..." oninput="renderCmdk()">
+      <span class="kbd">ESC</span>
+    </div>
+    <div class="modal-b" id="cmdk-list" style="padding:8px;max-height:340px"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// =========================================================================
+// MOCK STATE — Explicitly labeled SIMULATED DATA (grounded in real hardware
+// topology: Apple M6 12-core / 32 GiB RAM / 4 QEMU VMs / KStudio v0.3.32)
+// =========================================================================
+let LANG = 'zh';
+let CUR_PAGE = 'dashboard';
+let ACTIVE_RUN_ID = 1042;
+let DETAIL_TAB = 'logs';
+let SELECTED_JOB_KEY = '';
+let VM_VIEW = 'cards';
+let WIZ_STEP = 0;
+let LOG_PLAYING = true;
+let LOG_SPEED = 1;
+let LOG_CURSOR = 18;
+let LOG_ERR_ONLY = false;
+let LOG_SEARCH = '';
+let LOG_SHOW_TS = true;
+let LOG_WRAP = true;
+let LOG_TIMER = null;
+
+const HOST = {
+  cpuModel: 'Apple Silicon (12 cores)',
+  ramTotalGb: 32,
+  ramOsGb: 7.2,
+  ramNativeGb: 5.4,
+  swapGb: 0.4,
+  sysDiskFreeGb: 85,
+  sysDiskTotalGb: 460,
+  extDiskFreeTb: 6.6,
+  extDiskTotalTb: 7.5,
+  qemuVersion: '11.1.3',
+  klangVersion: '0.8.5',
+  swtpmVersion: '0.10.2'
+};
+
+const TARGETS = [
+  { id:'darwin-arm64', os:'macos', name:'macOS ARM64', arch:'arm64', env:'Native Host', accel:'Native', badge:'ok', ready:true, last:'succeeded', etaMin:4, artifacts:'DMG · ZIP · SBOM', ramGb:5.5, selected:true, progress:100, runner:'macos-local' },
+  { id:'darwin-x64',   os:'macos', name:'macOS Intel', arch:'x64',   env:'Cross + Rosetta 2', accel:'Cross Compile', badge:'ok', ready:true, last:'succeeded', etaMin:5, artifacts:'DMG · ZIP · SBOM', ramGb:5.5, selected:true, progress:100, runner:'macos-local' },
+  { id:'win32-arm64',  os:'windows', name:'Windows ARM64', arch:'arm64', env:'HVF Cross → win-ARM64', accel:'QEMU TCG', badge:'warn', ready:true, last:'succeeded', etaMin:11, artifacts:'EXE · ZIP · Feed', ramGb:6.0, selected:true, progress:68, runner:'win-arm64', cross:'krun-arm64' },
+  { id:'win32-x64',    os:'windows', name:'Windows x64', arch:'x64',   env:'HVF Cross → win-x64', accel:'QEMU TCG', badge:'warn', ready:true, last:'running', etaMin:14, artifacts:'EXE · ZIP · Feed', ramGb:6.0, selected:true, progress:42, runner:'win-x64', cross:'krun-arm64' },
+  { id:'linux-arm64',  os:'linux', name:'Linux ARM64', arch:'arm64', env:'QEMU krun-arm64', accel:'QEMU HVF', badge:'live', ready:true, last:'succeeded', etaMin:5, artifacts:'AppImage · tar.gz', ramGb:6.0, selected:true, progress:100, runner:'krun-arm64' },
+  { id:'linux-x64',    os:'linux', name:'Linux x64', arch:'x64',   env:'HVF Cross → krun-amd64', accel:'HVF→TCG', badge:'live', ready:true, last:'succeeded', etaMin:7, artifacts:'AppImage · tar.gz', ramGb:4.0, selected:true, progress:100, runner:'krun-amd64', cross:'krun-arm64' }
+];
+
+const BUILD_FORM = {
+  project: 'kstudio',
+  ref: 'refs/tags/v0.3.33-rc.1',
+  version: '0.3.33',
+  mode: 'signed',
+  concurrency: 2,
+  runTests: true,
+  codeSign: true,
+  autoDraftRelease: true
+};
+
+const VMS = [
+  { id:'krun-arm64', os:'linux', osVer:'Ubuntu 24.04 LTS', arch:'arm64', accel:'HVF', machine:'virt', vcpus:4, ramGb:6, diskUsedGb:61.8, diskVirtGb:160, port:22464, status:'running', leases:1, template:'ubuntu-2404-arm64-xwin', snapshots:['clean-base','v0.3.32-verified'], role:'主力编译 + Linux/Win 交叉编译', tpm:false },
+  { id:'krun-amd64', os:'linux', osVer:'Ubuntu 24.04 LTS', arch:'x64',   accel:'TCG', machine:'q35',  vcpus:4, ramGb:6, diskUsedGb:15.2, diskVirtGb:160, port:22864, status:'stopped', leases:0, template:'ubuntu-2404-amd64-pkg', snapshots:['clean-base'], role:'Linux x64 打包与原生冒烟 (~3m)', tpm:false },
+  { id:'win-arm64',  os:'windows', osVer:'Windows 11 Pro', arch:'arm64', accel:'TCG', machine:'virt,highmem', vcpus:4, ramGb:6, diskUsedGb:15.0, diskVirtGb:180, port:22564, status:'stopped', leases:0, template:'win11-arm64-inno', snapshots:['clean-oobe','inno6-ready'], role:'Windows ARM64 Inno 打包与冒烟', tpm:true },
+  { id:'win-x64',    os:'windows', osVer:'Windows 11 Pro', arch:'x64',   accel:'TCG', machine:'q35',  vcpus:4, ramGb:6, diskUsedGb:18.0, diskVirtGb:180, port:22964, status:'running', leases:1, template:'win11-x64-inno', snapshots:['clean-oobe','inno6-ready'], role:'Windows x64 Inno 打包与冒烟', tpm:true }
+];
+
+const RUNS = [
+  {
+    id: 1042, project: 'kstudio', version: '0.3.33-rc.1', ref: 'main@a8f31c9', mode: 'signed', status: 'running',
+    startedAt: '15:24:10', elapsed: '14m 22s', trigger: 'UI Build Center',
+    jobs: [
+      { key:'build-macos-arm64', label:'macOS ARM64', stage:0, runner:'macos-local (Native)', needs:[], status:'succeeded', dur:'3m 54s', steps:[{name:'Checkout',st:'ok',d:'2s'},{name:'cargo build (arm64)',st:'ok',d:'2m 11s'},{name:'Sign & Notarize',st:'ok',d:'1m 08s'},{name:'App Smoke Test',st:'ok',d:'33s'}] },
+      { key:'build-macos-x64', label:'macOS Intel', stage:0, runner:'macos-local (Cross)', needs:[], status:'succeeded', dur:'4m 48s', steps:[{name:'Checkout',st:'ok',d:'2s'},{name:'cargo build (x86_64)',st:'ok',d:'2m 42s'},{name:'Sign & Notarize',st:'ok',d:'1m 14s'},{name:'Rosetta Smoke',st:'ok',d:'50s'}] },
+      { key:'build-linux-arm64', label:'Linux ARM64', stage:0, runner:'krun-arm64 (HVF)', needs:[], status:'succeeded', dur:'4m 36s', steps:[{name:'Sync Snapshot',st:'ok',d:'3s'},{name:'cargo build (aarch64)',st:'ok',d:'2m 58s'},{name:'Package AppImage',st:'ok',d:'49s'},{name:'Linux Smoke',st:'ok',d:'46s'}] },
+      { key:'cross-linux-x64', label:'Linux x64 Cross', stage:0, runner:'krun-arm64 (HVF)', needs:[], status:'succeeded', dur:'3m 29s', steps:[{name:'Check Sysroot',st:'ok',d:'1s'},{name:'cargo x86_64-linux-gnu',st:'ok',d:'3m 18s'},{name:'Upload zstd Artifact',st:'ok',d:'10s'}] },
+      { key:'cross-win-arm64', label:'Win ARM64 Stage', stage:0, runner:'krun-arm64 (HVF)', needs:[], status:'succeeded', dur:'4m 15s', steps:[{name:'Single-Target xwin (arm64)',st:'ok',d:'3m 48s'},{name:'COFF Import Check',st:'ok',d:'2s'},{name:'Stage Portable ZIP',st:'ok',d:'25s'}] },
+      { key:'cross-win-x64', label:'Win x64 Stage', stage:0, runner:'krun-arm64 (HVF)', needs:[], status:'succeeded', dur:'4m 09s', steps:[{name:'Single-Target xwin (x64)',st:'ok',d:'3m 41s'},{name:'COFF Import Check',st:'ok',d:'2s'},{name:'Stage Portable ZIP',st:'ok',d:'26s'}] },
+      { key:'pkg-linux-x64', label:'Linux x64 Verify', stage:1, runner:'krun-amd64 (TCG)', needs:['cross-linux-x64'], status:'succeeded', dur:'2m 58s', steps:[{name:'Download Artifact',st:'ok',d:'4s'},{name:'Rebuild .node & AppImage',st:'ok',d:'1m 52s'},{name:'Native Smoke Test',st:'ok',d:'1m 02s'}] },
+      { key:'pkg-win-arm64', label:'Win ARM64 Verify', stage:1, runner:'win-arm64 (TCG)', needs:['cross-win-arm64'], status:'failed', dur:'6m 12s', steps:[{name:'Boot CoW Overlay VM',st:'ok',d:'44s'},{name:'Download Staged ZIP',st:'ok',d:'8s'},{name:'ISCC Inno Setup',st:'ok',d:'2m 19s'},{name:'Silent Install & Smoke',st:'err',d:'3m 01s'}] },
+      { key:'pkg-win-x64', label:'Win x64 Verify', stage:1, runner:'win-x64 (TCG)', needs:['cross-win-x64'], status:'running', dur:'5m 04s', steps:[{name:'Boot CoW Overlay VM',st:'ok',d:'48s'},{name:'Download Staged ZIP',st:'ok',d:'9s'},{name:'ISCC Inno Setup',st:'ok',d:'2m 41s'},{name:'Silent Install & Smoke',st:'live',d:'1m 26s'}] }
+    ]
+  },
+  {
+    id: 1041, project: 'kstudio', version: '0.3.32', ref: 'tags/v0.3.32', mode: 'release', status: 'succeeded',
+    startedAt: '10:12:00', elapsed: '31m 18s', trigger: 'UI Build Center',
+    jobs: [
+      { key:'build-macos-arm64', label:'macOS ARM64', stage:0, runner:'macos-local', needs:[], status:'succeeded', dur:'4m 10s', steps:[{name:'Build & Sign',st:'ok',d:'4m 10s'}] },
+      { key:'build-macos-x64', label:'macOS Intel', stage:0, runner:'macos-local', needs:[], status:'succeeded', dur:'5m 02s', steps:[{name:'Build & Sign',st:'ok',d:'5m 02s'}] },
+      { key:'build-linux-arm64', label:'Linux ARM64', stage:0, runner:'krun-arm64', needs:[], status:'succeeded', dur:'4m 55s', steps:[{name:'Build & Smoke',st:'ok',d:'4m 55s'}] },
+      { key:'pkg-linux-x64', label:'Linux x64 Verify', stage:1, runner:'krun-amd64', needs:['build-linux-arm64'], status:'succeeded', dur:'3m 04s', steps:[{name:'Package & Smoke',st:'ok',d:'3m 04s'}] },
+      { key:'pkg-win-arm64', label:'Win ARM64 Verify', stage:1, runner:'win-arm64', needs:[], status:'succeeded', dur:'8m 14s', steps:[{name:'ISCC & Smoke',st:'ok',d:'8m 14s'}] },
+      { key:'pkg-win-x64', label:'Win x64 Verify', stage:1, runner:'win-x64', needs:[], status:'succeeded', dur:'9m 42s', steps:[{name:'ISCC & Smoke',st:'ok',d:'9m 42s'}] }
+    ]
+  },
+  {
+    id: 1040, project: 'kcode', version: '0.3.32', ref: 'main@6fedc39', mode: 'candidate', status: 'succeeded',
+    startedAt: '13:31:00', elapsed: '24m 05s', trigger: 'CLI kact build',
+    jobs: [
+      { key:'build-macos-arm64', label:'macOS ARM64', stage:0, runner:'macos-local', needs:[], status:'succeeded', dur:'4m 02s', steps:[{name:'Build & Verify',st:'ok',d:'4m 02s'}] },
+      { key:'build-macos-x64', label:'macOS Intel', stage:0, runner:'macos-local', needs:[], status:'succeeded', dur:'1m 18s', steps:[{name:'Build & Verify',st:'ok',d:'1m 18s'}] },
+      { key:'pkg-linux-x64', label:'Linux x64 Verify', stage:1, runner:'krun-amd64', needs:[], status:'succeeded', dur:'3m 01s', steps:[{name:'Package & Verify',st:'ok',d:'3m 01s'}] }
+    ]
+  }
+];
+
+const SIM_LOG_STREAM = [
+  { ts:'15:24:10', job:'scheduler', step:'Resource Budget', lv:'info', msg:'[budget] 32 GiB host guard active: reserve=7.0 GiB, max_guest=12.5 GiB (max 2 concurrent VMs)' },
+  { ts:'15:24:11', job:'build-macos-arm64', step:'Build & Sign', lv:'info', msg:'$ cargo gc build --release --locked -p app -p installer (sccache hit rate: 84.2%)' },
+  { ts:'15:24:15', job:'build-macos-arm64', step:'Build & Sign', lv:'info', msg:'Using NOTARY_PROFILE=*** (keychain profile resolved in GUI session)' },
+  { ts:'15:28:04', job:'build-macos-arm64', step:'Build & Sign', lv:'ok',   msg:'✓ codesign --verify --deep --strict + spctl --assess PASS · KStudio-0.3.33-darwin-arm64.zip (139.8 MB)' },
+  { ts:'15:28:12', job:'cross-linux-x64', step:'Cross Compile', lv:'info', msg:'[krun-arm64 HVF] clang --target=x86_64-linux-gnu --sysroot=/mnt/kact-cache/sysroot-x64 -fuse-ld=lld' },
+  { ts:'15:31:41', job:'cross-linux-x64', step:'Cross Compile', lv:'ok',   msg:'✓ Uploaded stage-linux-x64-bin (74.2 MB zstd) -> local Artifact v4 server (10.0.2.2:18443)' },
+  { ts:'15:31:45', job:'pkg-linux-x64', step:'Linux x64 Verify', lv:'info', msg:'[qemu] Booting krun-amd64 (CoW overlay from ubuntu-2404-amd64-pkg.qcow2) · QMP ready in 11.4s' },
+  { ts:'15:34:43', job:'pkg-linux-x64', step:'Linux x64 Verify', lv:'ok',   msg:'✓ KStudio-0.3.33-linux-x64.AppImage --appimage-extract-and-run --version PASS (2m 58s in TCG)' },
+  { ts:'15:34:45', job:'scheduler', step:'Resource Budget', lv:'info', msg:'[qemu] Stopping idle krun-amd64 (reclaimed 4.0 GiB RAM) -> admitting win-arm64 & win-x64' },
+  { ts:'15:34:50', job:'cross-win-arm64', step:'Win Cross Stage', lv:'info', msg:'[krun-arm64 HVF] Single-target cargo gc xwin build --target aarch64-pc-windows-msvc (fixed dual-target bug!)' },
+  { ts:'15:35:02', job:'cross-win-arm64', step:'Win Cross Stage', lv:'ok',   msg:'✓ llvm-readobj --coff-imports: 0 dynamic vcruntime/msvcp imports (+crt-static verified)' },
+  { ts:'15:35:05', job:'cross-win-x64', step:'Win Cross Stage', lv:'info', msg:'[krun-arm64 HVF] Single-target cargo gc xwin build --target x86_64-pc-windows-msvc (GPUI_FXC_PATH verified)' },
+  { ts:'15:35:19', job:'cross-win-x64', step:'Win Cross Stage', lv:'ok',   msg:'✓ Staged KStudio-0.3.33-win32-x64.zip (152.1 MB) SHA256=8f4a...c109' },
+  { ts:'15:35:25', job:'pkg-win-arm64', step:'Win ARM64 Verify', lv:'info', msg:'[win-arm64] swtpm TPM2 started · SSH 127.0.0.1:22564 connected (OpenSSH + PowerShell UTF-16LE)' },
+  { ts:'15:37:44', job:'pkg-win-arm64', step:'Win ARM64 Verify', lv:'info', msg:'[win-arm64] ISCC.exe /Q code.iss -> KStudioUserSetup-arm64-0.3.33.exe (96.4 MB)' },
+  { ts:'15:40:12', job:'pkg-win-arm64', step:'Win ARM64 Verify', lv:'warn', msg:'[win-arm64] Smoke test waiting for extension host IPC handshake (180s elapsed under TCG)...' },
+  { ts:'15:41:37', job:'pkg-win-arm64', step:'Win ARM64 Verify', lv:'err',  msg:'ERROR: Smoke test failed on win-arm64: notes.txt assertion timed out (exit code 1). Artifact ZIP preserved for step resume.' },
+  { ts:'15:35:31', job:'pkg-win-x64', step:'Win x64 Verify', lv:'info', msg:'[win-x64] swtpm TPM2 started · SSH 127.0.0.1:22964 connected · Downloading stage-win32-x64 via loopback tunnel' },
+  { ts:'15:38:12', job:'pkg-win-x64', step:'Win x64 Verify', lv:'info', msg:'[win-x64] ISCC.exe /Q code.iss -> KStudioUserSetup-x64-0.3.33.exe (104.9 MB)' },
+  { ts:'15:38:44', job:'pkg-win-x64', step:'Win x64 Verify', lv:'info', msg:'[win-x64] Running silent install: KStudioUserSetup-x64-0.3.33.exe /VERYSILENT /NORESTART' },
+  { ts:'15:39:10', job:'pkg-win-x64', step:'Win x64 Verify', lv:'info', msg:'[win-x64] kstudio.exe --version -> 0.3.33 / a8f31c9 / x64 (MATCH)' },
+  { ts:'15:39:42', job:'pkg-win-x64', step:'Win x64 Verify', lv:'info', msg:'[win-x64] Executing Git + Emmet + Save extension smoke tests...' },
+  { ts:'15:40:25', job:'pkg-win-x64', step:'Win x64 Verify', lv:'ok',   msg:'✓ KSTUDIO_PASS · unins000.exe clean uninstall verified · SHA256SUMS-win32-x64.txt written' },
+  { ts:'15:40:29', job:'pkg-win-x64', step:'Win x64 Verify', lv:'ok',   msg:'✓ Uploaded dist-win32-x64 (EXE + ZIP + Feeds + SHA256SUMS) to local Artifact Store' }
+];
+
+const RELEASES = [
+  {
+    id:'v0.3.32', project:'KStudio', tag:'v0.3.32', commit:'e92d41a', channel:'Stable', status:'Published', date:'2026-12-13',
+    notes:'KStudio v0.3.32 — 六架构完整发布（macOS Apple Silicon & Intel 已签名公证；Windows & Linux ARM64/x64 全量校验）。',
+    phase: 3,
+    rows:[
+      { plat:'macOS ARM64', installer:'DMG (145 MB)', archive:'ZIP (140 MB)', test:'pass', sign:'notarized', pub:'published' },
+      { plat:'macOS Intel', installer:'DMG (153 MB)', archive:'ZIP (147 MB)', test:'pass', sign:'notarized', pub:'published' },
+      { plat:'Windows ARM64', installer:'EXE (96 MB)', archive:'ZIP (144 MB)', test:'pass', sign:'unsigned', pub:'published' },
+      { plat:'Windows x64', installer:'EXE (105 MB)', archive:'ZIP (153 MB)', test:'pass', sign:'unsigned', pub:'published' },
+      { plat:'Linux ARM64', installer:'AppImage (138 MB)', archive:'tar.gz (152 MB)', test:'pass', sign:'unsigned', pub:'published' },
+      { plat:'Linux x64', installer:'AppImage (140 MB)', archive:'tar.gz (153 MB)', test:'pass', sign:'unsigned', pub:'published' }
+    ]
+  },
+  {
+    id:'v0.3.33-rc.1', project:'KStudio', tag:'v0.3.33-rc.1', commit:'a8f31c9', channel:'Pre-release', status:'Draft', date:'2026-12-20',
+    notes:'KStudio v0.3.33-rc.1 候选发布（模拟数据）：接入 kact 统一构建调度与单目标 cargo-xwin 优化。',
+    phase: 1,
+    rows:[
+      { plat:'macOS ARM64', installer:'DMG (145 MB)', archive:'ZIP (140 MB)', test:'pass', sign:'notarized', pub:'staged' },
+      { plat:'macOS Intel', installer:'DMG (153 MB)', archive:'ZIP (147 MB)', test:'pass', sign:'notarized', pub:'staged' },
+      { plat:'Windows ARM64', installer:'缺失（冒烟失败）', archive:'ZIP (144 MB)', test:'fail', sign:'unsigned', pub:'blocked' },
+      { plat:'Windows x64', installer:'EXE (105 MB)', archive:'ZIP (152 MB)', test:'pass', sign:'unsigned', pub:'staged' },
+      { plat:'Linux ARM64', installer:'AppImage (138 MB)', archive:'tar.gz (152 MB)', test:'pass', sign:'unsigned', pub:'staged' },
+      { plat:'Linux x64', installer:'AppImage (140 MB)', archive:'tar.gz (153 MB)', test:'pass', sign:'unsigned', pub:'staged' }
+    ]
+  }
+];
+let ACTIVE_RELEASE_ID = 'v0.3.32';
+
+const ENVS = [
+  { tool:'K / Klang', locked:'>=0.8.5', host:'0.8.5', larm:'0.8.5', lx64:'0.8.5', warm:'—', wx64:'—', status:'ok' },
+  { tool:'Rust (rust-toolchain)', locked:'1.88.0', host:'1.88.0', larm:'1.88.0 + xwin', lx64:'1.88.0', warm:'— (cross)', wx64:'— (cross)', status:'ok' },
+  { tool:'Zig', locked:'0.17.1', host:'0.16.0 (drift!)', larm:'0.17.1', lx64:'0.17.1', warm:'—', wx64:'—', status:'warn' },
+  { tool:'Bun', locked:'1.4.5', host:'1.4.2 (drift!)', larm:'1.4.5', lx64:'1.4.5', warm:'1.4.5', wx64:'1.4.5', status:'warn' },
+  { tool:'Node.js', locked:'24.24.0', host:'26.13.1', larm:'24.24.0 + headers', lx64:'24.24.0', warm:'—', wx64:'—', status:'ok' },
+  { tool:'LLVM / Clang / LLD', locked:'20.x', host:'Xcode 16 Clang', larm:'LLVM 20 + lld', lx64:'LLVM 20', warm:'—', wx64:'—', status:'ok' },
+  { tool:'Windows SDK & cargo-xwin', locked:'10.0.26100', host:'—', larm:'Cached (1.6 GB)', lx64:'—', warm:'—', wx64:'—', status:'ok' },
+  { tool:'Inno Setup 6 (ISCC)', locked:'6.4.x', host:'—', larm:'—', lx64:'—', warm:'Installed', wx64:'Installed', status:'ok' },
+  { tool:'Linux x64 Sysroot', locked:'Ubuntu 24.04', host:'—', larm:'~/sysroot OK', lx64:'Native', warm:'—', wx64:'—', status:'ok' },
+  { tool:'macOS Signing & Notary', locked:'Developer ID', host:'GUI Keychain OK', larm:'—', lx64:'—', warm:'—', wx64:'—', status:'ok' }
+];
+
+const WIZ = {
+  os:'ubuntu-24.04', arch:'arm64', image:'noble-server-cloudimg-arm64.img', vcpus:4, ramGb:6, diskGb:160,
+  cacheDisk:true, port:22465, tools:['rust','cargo-xwin','llvm-20','zig-0.17.1','bun-1.4.5','linux-x64-sysroot'],
+  tplName:'ubuntu-2404-arm64-custom'
+};
+
+const NAV_ITEMS = [
+  { id:'dashboard', sec:'核心工作台', zh:'概览', en:'Dashboard', ic:'grid', badge:()=>'' },
+  { id:'builds',    sec:'核心工作台', zh:'构建中心', en:'Builds', ic:'layers', badge:()=>'6' },
+  { id:'detail',    sec:'核心工作台', zh:'构建详情', en:'Run Detail', ic:'play', badge:()=>'#'+ACTIVE_RUN_ID },
+  { id:'projects',  sec:'项目管理',   zh:'项目', en:'Projects', ic:'folder', badge:()=>'4' },
+  { id:'workflows', sec:'项目管理',   zh:'工作流', en:'Workflows', ic:'git', badge:()=>'6' },
+  { id:'runners',   sec:'基础设施',   zh:'构建节点', en:'Runners', ic:'cpu', badge:()=>'5' },
+  { id:'vms',       sec:'基础设施',   zh:'虚拟机', en:'Virtual Machines', ic:'box', badge:()=>VMS.filter(v=>v.status==='running').length+'/'+VMS.length },
+  { id:'envs',      sec:'基础设施',   zh:'构建环境', en:'Environments', ic:'wrench', badge:()=>'2!' },
+  { id:'artifacts', sec:'交付与优化', zh:'构建产物', en:'Artifacts', ic:'pkg', badge:()=>'32' },
+  { id:'releases',  sec:'交付与优化', zh:'发布管理', en:'Releases', ic:'tag', badge:()=>'v0.3.32' },
+  { id:'cache',     sec:'交付与优化', zh:'缓存管理', en:'Cache', ic:'db', badge:()=>'84%' },
+  { id:'settings',  sec:'系统',       zh:'设置', en:'Settings', ic:'gear', badge:()=>'' }
+];
+
+const ICONS = {
+  grid:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>',
+  layers:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 2L2 5.5 8 9l6-3.5L8 2zM2 8.5L8 12l6-3.5M2 11.5L8 15l6-3.5"/></svg>',
+  play:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.5 5.5L11 8l-4.5 2.5V5.5z"/></svg>',
+  folder:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"/></svg>',
+  git:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="4" r="1.8"/><circle cx="8" cy="12" r="1.8"/><path d="M4 5.8v2c0 1.4 1.2 2.4 4 2.4m4-4.4v2c0 1.4-1.2 2.4-4 2.4"/></svg>',
+  cpu:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="8" height="8" rx="1.2"/><path d="M6 2v2m4-2v2M6 12v2m4-2v2M2 6h2m-2 4h2m8-4h2m-2 4h2"/></svg>',
+  box:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><circle cx="4.8" cy="4.75" r=".6" fill="currentColor"/><circle cx="4.8" cy="11.25" r=".6" fill="currentColor"/></svg>',
+  wrench:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10.5 2.5a3.2 3.2 0 0 0-3.7 4.5L3 10.8a1.4 1.4 0 1 0 2 2L8.8 9a3.2 3.2 0 0 0 4.5-3.7l-1.9 1.9-1.8-1.8 1.9-1.9z"/></svg>',
+  pkg:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8L13.5 4.8v6.4L8 14.2 2.5 11.2V4.8L8 1.8zM2.5 4.8L8 7.8l5.5-3M8 7.8v6.4"/></svg>',
+  tag:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5 5-5 5-5-4z"/><circle cx="5.5" cy="5.5" r=".8" fill="currentColor"/></svg>',
+  db:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>',
+  gear:'<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1m6.2 6.2l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/></svg>',
+  macos:'<svg class="ic lg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><path d="M11.6 8.3c0-1.6 1.3-2.4 1.3-2.4-.7-1-1.8-1.2-2.2-1.2-.9-.1-1.8.6-2.3.6-.5 0-1.2-.5-2-.5-1 0-2 .6-2.5 1.5-1.1 1.9-.3 4.7.8 6.2.5.7 1.1 1.5 1.9 1.5.8 0 1.1-.5 2-.5.9 0 1.2.5 2 .5.8 0 1.4-.7 1.9-1.5.6-.9.8-1.7.8-1.8-.1 0-1.7-.7-1.7-2.4zM9.8 3.2c.4-.5.7-1.2.6-1.9-.6 0-1.4.4-1.8.9-.4.4-.7 1.2-.6 1.9.7.1 1.4-.3 1.8-.9z"/></svg>',
+  windows:'<svg class="ic lg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.2" y="2.2" width="5" height="5" rx=".6"/><rect x="8.8" y="2.2" width="5" height="5" rx=".6"/><rect x="2.2" y="8.8" width="5" height="5" rx=".6"/><rect x="8.8" y="8.8" width="5" height="5" rx=".6"/></svg>',
+  linux:'<svg class="ic lg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="8" cy="5.2" r="2.6"/><path d="M4.2 13.4c0-2.6 1.7-4.5 3.8-4.5s3.8 1.9 3.8 4.5"/></svg>'
+};
+
+function esc(s){ return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function toast(msg){ const el=document.getElementById('toast'); el.textContent=msg; el.classList.add('show'); clearTimeout(window._tt); window._tt=setTimeout(()=>el.classList.remove('show'),2600); }
+function openModal(id){ document.getElementById(id).classList.add('open'); }
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+function toggleTheme(){ const h=document.documentElement; h.setAttribute('data-theme', h.getAttribute('data-theme')==='dark'?'light':'dark'); }
+function toggleLang(){ LANG = LANG==='zh'?'en':'zh'; renderAll(); }
+function statusChip(st){
+  const map={running:['live','运行中'],succeeded:['ok','成功'],failed:['err','失败'],stopped:['','已停止'],queued:['warn','排队中'],draft:['warn','草稿'],published:['ok','已发布'],staged:['live','已暂存'],blocked:['err','门禁阻断'],pass:['ok','通过'],fail:['err','失败'],notarized:['ok','签名+公证'],unsigned:['','未签名']};
+  const x=map[st]||['',st];
+  return `<span class="chip ${x[0]}">${esc(x[1])}</span>`;
+}
+function activeVmRamGb(){ return VMS.filter(v=>v.status==='running').reduce((a,v)=>a+v.ramGb,0); }
+
+function renderTopbar(){
+  const vmRam = activeVmRamGb();
+  const used = (HOST.ramOsGb + HOST.ramNativeGb + vmRam).toFixed(1);
+  const runningVms = VMS.filter(v=>v.status==='running').length;
+  const pct = Math.min(100, Math.round((Number(used)/HOST.ramTotalGb)*100));
+  const dotCls = pct > 82 ? 'err' : pct > 70 ? 'warn' : 'ok';
+  document.getElementById('top-host-pill').innerHTML =
+    `<span class="dot ${dotCls}"></span><span>RAM <b>${used}/${HOST.ramTotalGb} GiB</b></span>`+
+    `<span style="color:var(--border-strong)">·</span><span>VMs <b>${runningVms}/${VMS.length}</b></span>`+
+    `<span style="color:var(--border-strong)">·</span><span>NVMe <b>${HOST.extDiskFreeTb}T free</b></span>`;
+}
+
+function renderSidebar(){
+  const el = document.getElementById('sidebar');
+  let html = '', lastSec = '';
+  for(const item of NAV_ITEMS){
+    if(item.sec !== lastSec){ html += `<div class="nav-sec">${esc(item.sec)}</div>`; lastSec = item.sec; }
+    const b = item.badge();
+    html += `<button class="nav-btn ${CUR_PAGE===item.id?'active':''}" onclick="navTo('${item.id}')">
+      <span class="nav-l">${ICONS[item.ic]||''}<span>${LANG==='zh'?item.zh:item.en}</span></span>
+      ${b?`<span class="nav-cnt">${esc(b)}</span>`:''}
+    </button>`;
+  }
+  html += `<div class="nav-foot mono">
+    <div>kact v0.4.0 → v1.0 plan</div>
+    <div>QEMU ${HOST.qemuVersion} · klang ${HOST.klangVersion}</div>
+  </div>`;
+  el.innerHTML = html;
+}
+
+function navTo(page, runId){
+  CUR_PAGE = page;
+  if(runId) ACTIVE_RUN_ID = runId;
+  renderAll();
+}
+
+// =========================================================================
+// PAGE 1: DASHBOARD (构建概览)
+// =========================================================================
+function renderDashboard(){
+  const running = RUNS.filter(r=>r.status==='running').length;
+  const vmRam = activeVmRamGb();
+  const freeRam = Math.max(0, HOST.ramTotalGb - HOST.ramOsGb - HOST.ramNativeGb - vmRam).toFixed(1);
+  const osP = (HOST.ramOsGb/HOST.ramTotalGb*100).toFixed(1);
+  const natP = (HOST.ramNativeGb/HOST.ramTotalGb*100).toFixed(1);
+  const vmP = (vmRam/HOST.ramTotalGb*100).toFixed(1);
+
+  return `
+  <div class="page-head">
+    <div class="page-h-l">
+      <h1 class="page-title">构建概览 Dashboard</h1>
+      <span class="page-sub">本机单机六架构控制面 · Apple Silicon 12C / 32 GiB</span>
+    </div>
+    <div class="page-h-r">
+      <button class="btn sm" onclick="navTo('builds')">新建构建</button>
+      <button class="btn sm" onclick="navTo('workflows')">运行工作流</button>
+      <button class="btn sm" onclick="openVmWizard()">创建虚拟机</button>
+      <button class="btn sm primary" onclick="navTo('releases')">发布版本</button>
+    </div>
+  </div>
+  <div class="page-body">
+    <div class="grid-5">
+      <div class="kpi"><div class="kpi-k"><span>运行中任务</span><span class="dot live"></span></div><div class="kpi-v">${running}</div><div class="kpi-s">1 项队列等待内存槽位</div></div>
+      <div class="kpi"><div class="kpi-k"><span>近 30 次成功率</span><span class="chip ok">+4.2%</span></div><div class="kpi-v">93.3%</div><div class="kpi-s">28 成功 · 2 失败 (Win TCG)</div></div>
+      <div class="kpi"><div class="kpi-k"><span>六架构平均耗时</span></div><div class="kpi-v">29m 14s</div><div class="kpi-s">优化后温构建目标 ≤30m</div></div>
+      <div class="kpi"><div class="kpi-k"><span>活跃 Runner / VM</span></div><div class="kpi-v">${VMS.filter(v=>v.status==='running').length+1} / 5</div><div class="kpi-s">1 Native · ${VMS.filter(v=>v.status==='running').length} QEMU 运行中</div></div>
+      <div class="kpi"><div class="kpi-k"><span>编译缓存命中率</span></div><div class="kpi-v">84.2%</div><div class="kpi-s">sccache + Cargo + xwin 共享</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <span class="card-t">宿主机 32 GiB 内存与存储健康水位（实时预算守卫）</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="chip ok">Swap: ${HOST.swapGb} GiB (安全)</span>
+          <button class="btn xs" onclick="stopAllVms()">一键停止全部 VM（安全卸载外置盘）</button>
+        </div>
+      </div>
+      <div class="card-b" style="display:flex;flex-direction:column;gap:10px">
+        <div class="mem-bar">
+          <div class="mem-seg" style="width:${osP}%;background:var(--muted)" title="macOS 常驻 ${HOST.ramOsGb} GiB"></div>
+          <div class="mem-seg" style="width:${natP}%;background:var(--info)" title="Native 构建 ${HOST.ramNativeGb} GiB"></div>
+          <div class="mem-seg" style="width:${vmP}%;background:var(--warning)" title="QEMU VMs ${vmRam} GiB"></div>
+        </div>
+        <div class="mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--text-secondary)">
+          <span>■ macOS 系统 ${HOST.ramOsGb} GiB</span>
+          <span style="color:var(--info)">■ Native 编译 ${HOST.ramNativeGb} GiB</span>
+          <span style="color:var(--warning)">■ QEMU VMs ${vmRam.toFixed(1)} GiB (${VMS.filter(v=>v.status==='running').length} 台活跃，安全上限 ≤2 台)</span>
+          <span style="color:var(--success)">□ 剩余可用 ${freeRam} GiB</span>
+        </div>
+        <div class="grid-2" style="margin-top:4px">
+          <div style="font-size:12px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px"><span>系统盘 <code>/</code> (460 GiB)</span><span class="mono" style="color:var(--warning)">仅余 ${HOST.sysDiskFreeGb} GiB — 禁止存放 VM</span></div>
+            <div class="prog"><i style="width:81%;background:var(--warning)"></i></div>
+          </div>
+          <div style="font-size:12px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px"><span>外置构建卷 <code>&lt;external-nvme&gt;</code> (7.5 TiB)</span><span class="mono" style="color:var(--success)">可用 ${HOST.extDiskFreeTb} TiB</span></div>
+            <div class="prog ok"><i style="width:12%"></i></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><span class="card-t">最近构建记录</span><button class="btn xs ghost" onclick="navTo('builds')">全部构建 →</button></div>
+        <div class="tbl-wrap" style="border:0;border-radius:0">
+          <table class="tbl">
+            <thead><tr><th>Run</th><th>项目 / 版本</th><th>模式</th><th>状态</th><th>耗时</th><th></th></tr></thead>
+            <tbody>
+              ${RUNS.map(r=>`<tr style="cursor:pointer" onclick="navTo('detail',${r.id})">
+                <td class="mono">#${r.id}</td>
+                <td><b>${esc(r.project)}</b> <span class="mono" style="color:var(--muted)">v${esc(r.version)}</span></td>
+                <td><span class="chip">${esc(r.mode)}</span></td>
+                <td>${statusChip(r.status)}</td>
+                <td class="mono">${esc(r.elapsed)}</td>
+                <td><button class="btn xs" onclick="event.stopPropagation();navTo('detail',${r.id})">详情</button></td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-t">最近发布版本（GitHub Releases）</span><button class="btn xs ghost" onclick="navTo('releases')">发布管理 →</button></div>
+        <div class="tbl-wrap" style="border:0;border-radius:0">
+          <table class="tbl">
+            <thead><tr><th>版本</th><th>渠道</th><th>六架构完整性</th><th>状态</th></tr></thead>
+            <tbody>
+              ${RELEASES.map(rel=>{
+                const okN = rel.rows.filter(x=>x.test==='pass').length;
+                return `<tr style="cursor:pointer" onclick="ACTIVE_RELEASE_ID='${rel.id}';navTo('releases')">
+                  <td><b>${esc(rel.project)} ${esc(rel.tag)}</b><div class="mono" style="font-size:11px;color:var(--muted)">${esc(rel.commit)} · ${esc(rel.date)}</div></td>
+                  <td><span class="chip">${esc(rel.channel)}</span></td>
+                  <td class="mono">${okN} / 6 架构通过</td>
+                  <td>${statusChip(rel.status.toLowerCase())}</td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// =========================================================================
+// PAGE 2: CROSS-PLATFORM BUILD CENTER (跨平台构建中心 · 核心)
+// =========================================================================
+function renderBuilds(){
+  const sel = TARGETS.filter(t=>t.selected);
+  const vmTargets = sel.filter(t=>t.os!=='macos');
+  const peakVmRam = Math.min(vmTargets.length, BUILD_FORM.concurrency) * 6;
+  const estPeakRam = (HOST.ramOsGb + (sel.some(t=>t.os==='macos')?5.5:0) + peakVmRam).toFixed(1);
+  const memOver = Number(estPeakRam) > 25.5;
+  const estMin = sel.length ? Math.max(...sel.map(t=>t.etaMin)) + Math.max(0, Math.ceil(vmTargets.length / BUILD_FORM.concurrency)-1)*7 : 0;
+
+  return `
+  <div class="page-head">
+    <div class="page-h-l">
+      <h1 class="page-title">跨平台构建中心 Builds</h1>
+      <span class="chip live">一台 Apple Silicon 编排 6 架构</span>
+    </div>
+    <div class="page-h-r">
+      <button class="btn sm" onclick="selectTargets('all')">全选 6 架构</button>
+      <button class="btn sm" onclick="selectTargets('macos')">仅 macOS</button>
+      <button class="btn sm" onclick="selectTargets('linux')">仅 Linux</button>
+      <button class="btn sm" onclick="selectTargets('windows')">仅 Windows</button>
+      <button class="btn sm primary" ${sel.length?'':'disabled'} onclick="launchSimulatedBuild()">
+        ▶ 启动跨平台构建（${sel.length} 个目标）
+      </button>
+    </div>
+  </div>
+  <div class="page-body">
+    <div class="card">
+      <div class="card-h"><span class="card-t">构建参数与资源预算配置</span><span class="mono" style="font-size:11.5px;color:var(--muted)">预计墙钟耗时 ~${estMin} min · 预估峰值内存 ${estPeakRam} / 32 GiB</span></div>
+      <div class="card-b" style="display:flex;flex-direction:column;gap:12px">
+        <div class="form-row">
+          <div class="field">
+            <label>项目 Project</label>
+            <select class="sel" onchange="BUILD_FORM.project=this.value;renderAll()">
+              <option value="kstudio" ${BUILD_FORM.project==='kstudio'?'selected':''}>kstudio (KStudio IDE)</option>
+              <option value="kcode" ${BUILD_FORM.project==='kcode'?'selected':''}>kcode (KCode Desktop)</option>
+              <option value="kact" ${BUILD_FORM.project==='kact'?'selected':''}>kact (Pure-K CLI)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Git 分支 / Tag / Commit</label>
+            <input class="inp mono" value="${esc(BUILD_FORM.ref)}" oninput="BUILD_FORM.ref=this.value">
+          </div>
+          <div class="field" style="max-width:140px">
+            <label>构建版本</label>
+            <input class="inp mono" value="${esc(BUILD_FORM.version)}" oninput="BUILD_FORM.version=this.value">
+          </div>
+          <div class="field" style="max-width:170px">
+            <label>构建模式</label>
+            <select class="sel" onchange="BUILD_FORM.mode=this.value;renderAll()">
+              <option value="candidate" ${BUILD_FORM.mode==='candidate'?'selected':''}>candidate (本地候选)</option>
+              <option value="signed" ${BUILD_FORM.mode==='signed'?'selected':''}>signed (正式签名公证)</option>
+              <option value="release" ${BUILD_FORM.mode==='release'?'selected':''}>release (构建并准备发布)</option>
+            </select>
+          </div>
+          <div class="field" style="max-width:175px">
+            <label>VM 并发数量：<b>${BUILD_FORM.concurrency}</b>（推荐 ≤2）</label>
+            <input type="range" min="1" max="4" value="${BUILD_FORM.concurrency}" oninput="BUILD_FORM.concurrency=Number(this.value);renderAll()">
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <div class="switch-pill" onclick="BUILD_FORM.runTests=!BUILD_FORM.runTests;renderAll()">
+            <span>执行目标原生冒烟测试</span><span class="sw ${BUILD_FORM.runTests?'on':''}"></span>
+          </div>
+          <div class="switch-pill" onclick="BUILD_FORM.codeSign=!BUILD_FORM.codeSign;renderAll()">
+            <span>macOS Developer ID 签名与公证</span><span class="sw ${BUILD_FORM.codeSign?'on':''}"></span>
+          </div>
+          <div class="switch-pill" onclick="BUILD_FORM.autoDraftRelease=!BUILD_FORM.autoDraftRelease;renderAll()">
+            <span>完成后自动生成 Draft Release</span><span class="sw ${BUILD_FORM.autoDraftRelease?'on':''}"></span>
+          </div>
+        </div>
+        ${memOver ? `<div class="alert warn">⚠ <b>32 GiB 内存预算警告</b>：当前设置并发 ${BUILD_FORM.concurrency} 台 VM（预估峰值 ${estPeakRam} GiB），可能触发 macOS Swap 抖动。kact 调度器将自动启用波次排队（并发上限动态收敛至 2 台 VM）。</div>`
+                  : `<div class="alert ok">✓ <b>内存安全预算通过</b>：预估峰值内存 ${estPeakRam} / 32 GiB，交叉编译阶段自动复用 <code>krun-arm64 (HVF)</code> 单目标编译（零重复编双目标），完成后自动休眠空闲 TCG VM。</div>`}
+      </div>
+    </div>
+
+    <div class="target-grid">
+      ${TARGETS.map(t=>`
+      <div class="tcard ${t.selected?'selected':''}" onclick="toggleTarget('${t.id}')">
+        <div class="tcard-top">
+          <div class="tcard-id">
+            <div class="os-box">${ICONS[t.os]}</div>
+            <div>
+              <div class="tcard-name">${esc(t.name)} <span class="chip ${t.badge}">${esc(t.accel)}</span></div>
+              <div class="tcard-sub">${esc(t.env)} · ${esc(t.arch)}</div>
+            </div>
+          </div>
+          <span class="tcard-chk">${t.selected?'✓':''}</span>
+        </div>
+        <div class="tcard-meta">
+          <span><span class="dot ${t.ready?'ok':'err'}" style="display:inline-block;margin-right:5px"></span>${t.ready?'环境就绪':'待修复'}</span>
+          <span>上次：${statusChip(t.last)}</span>
+          <span class="mono">预计 ~${t.etaMin}m</span>
+        </div>
+        <div class="prog ${t.progress===100?'ok':'live'}"><i style="width:${t.progress}%"></i></div>
+        <div class="tcard-foot mono">
+          <span>产物：${esc(t.artifacts)}</span>
+          <span>${t.cross?`Cross: ${t.cross} → ${t.runner}`:`Runner: ${t.runner}`}</span>
+        </div>
+      </div>`).join('')}
+    </div>
+  </div>`;
+}
+
+function toggleTarget(id){ const t=TARGETS.find(x=>x.id===id); if(t) t.selected=!t.selected; renderAll(); }
+function selectTargets(group){
+  for(const t of TARGETS){ t.selected = (group==='all') || (t.os===group); }
+  renderAll();
+}
+function launchSimulatedBuild(){
+  const sel = TARGETS.filter(t=>t.selected);
+  if(!sel.length) return;
+  const newId = RUNS[0].id + 1;
+  const jobs = [];
+  for(const t of sel){
+    if(t.cross){
+      jobs.push({ key:'cross-'+t.id, label:t.name+' Cross', stage:0, runner:t.cross+' (HVF)', needs:[], status:'succeeded', dur:'3m 45s', steps:[{name:'Cross Compile',st:'ok',d:'3m 35s'},{name:'Upload Stage Artifact',st:'ok',d:'10s'}] });
+      jobs.push({ key:'pkg-'+t.id, label:t.name+' Verify', stage:1, runner:t.runner+' (TCG)', needs:['cross-'+t.id], status:'running', dur:'1m 12s', steps:[{name:'Boot CoW VM',st:'ok',d:'38s'},{name:'Package & Smoke',st:'live',d:'34s'}] });
+    } else {
+      jobs.push({ key:'build-'+t.id, label:t.name, stage:0, runner:t.runner+' ('+t.accel+')', needs:[], status:'running', dur:'1m 05s', steps:[{name:'Checkout',st:'ok',d:'2s'},{name:'Compile & Package',st:'live',d:'1m 03s'}] });
+    }
+  }
+  RUNS.unshift({ id:newId, project:BUILD_FORM.project, version:BUILD_FORM.version, ref:BUILD_FORM.ref, mode:BUILD_FORM.mode, status:'running', startedAt:new Date().toTimeString().slice(0,8), elapsed:'0m 12s', trigger:'UI Build Center (模拟)', jobs });
+  ACTIVE_RUN_ID = newId;
+  SELECTED_JOB_KEY = '';
+  LOG_CURSOR = 4;
+  LOG_PLAYING = true;
+  toast(`已启动模拟跨平台构建 #${newId}（${sel.length} 个架构）`);
+  navTo('detail', newId);
+}
+
+// =========================================================================
+// PAGE 3: BUILD DETAIL + DAG + LIVE LOG SIMULATOR (构建任务详情)
+// =========================================================================
+function renderDetail(){
+  const run = RUNS.find(r=>r.id===ACTIVE_RUN_ID) || RUNS[0];
+  const stage0 = run.jobs.filter(j=>j.stage===0);
+  const stage1 = run.jobs.filter(j=>j.stage===1);
+  const hasFail = run.jobs.some(j=>j.status==='failed');
+
+  // Filter logs
+  const visibleLogs = SIM_LOG_STREAM.slice(0, LOG_CURSOR).filter(l=>{
+    if(SELECTED_JOB_KEY && l.job !== SELECTED_JOB_KEY && l.job !== 'scheduler') return false;
+    if(LOG_ERR_ONLY && l.lv !== 'err' && l.lv !== 'warn') return false;
+    if(LOG_SEARCH && !(l.msg+' '+l.job+' '+l.step).toLowerCase().includes(LOG_SEARCH.toLowerCase())) return false;
+    return true;
+  });
+
+  // Group logs by step
+  const groups = [];
+  for(const l of visibleLogs){
+    let g = groups[groups.length-1];
+    if(!g || g.step !== l.step){ g = { step:l.step, lines:[], lv:'info' }; groups.push(g); }
+    g.lines.push(l);
+    if(l.lv==='err') g.lv='err'; else if(l.lv==='ok' && g.lv!=='err') g.lv='ok';
+  }
+
+  return `
+  <div class="page-head">
+    <div class="page-h-l">
+      <button class="btn sm ghost" onclick="navTo('builds')">← 返回</button>
+      <h1 class="page-title mono">#${run.id} · ${esc(run.project)} v${esc(run.version)}</h1>
+      ${statusChip(run.status)}
+      <span class="chip mono">${esc(run.ref)}</span>
+      <span class="page-sub mono">耗时 ${esc(run.elapsed)}</span>
+    </div>
+    <div class="page-h-r">
+      ${hasFail ? `<button class="btn sm" onclick="retryFailedJob(${run.id})">↻ 仅重试失败节点</button>
+                   <button class="btn sm primary" onclick="resumeFromFailedStep(${run.id})">⏭ 从失败步骤恢复（复用前置产物）</button>` : ''}
+      <button class="btn sm danger" onclick="cancelRun(${run.id})">■ 取消任务</button>
+    </div>
+  </div>
+  <div class="page-body">
+    <div class="card">
+      <div class="card-h">
+        <span class="card-t">可视化交叉编译工作流 DAG（点击节点过滤日志，实线代表跨 VM Artifact 依赖）</span>
+        <span class="chip">${run.jobs.filter(j=>j.status==='succeeded').length}/${run.jobs.length} 节点完成</span>
+      </div>
+      <div class="dag-canvas" id="dag-canvas">
+        <svg class="dag-svg" id="dag-svg"></svg>
+        <div class="dag-cols">
+          <div class="dag-col">
+            <div class="dag-col-h">Stage 0 · 原生编译 & HVF 交叉编译</div>
+            ${stage0.map(j=>dagNodeHtml(j)).join('')}
+          </div>
+          ${stage1.length ? `<div class="dag-col">
+            <div class="dag-col-h">Stage 1 · 目标架构 QEMU 封装与原生测试</div>
+            ${stage1.map(j=>dagNodeHtml(j)).join('')}
+          </div>` : ''}
+          <div class="dag-col">
+            <div class="dag-col-h">Stage 2 · 产物归档与发布门禁</div>
+            <div class="dag-node" onclick="navTo('releases')">
+              <div style="display:flex;justify-content:space-between;align-items:center"><b class="mono" style="font-size:12px">release-gate</b>${statusChip(hasFail?'blocked':'staged')}</div>
+              <div style="font-size:11px;color:var(--muted)">6 架构完整性 · 两阶段 Feed 发布</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="detail-split">
+      <div class="job-tree">
+        <div class="card-h">
+          <span class="card-t">Job / Step 树</span>
+          ${SELECTED_JOB_KEY?`<button class="btn xs ghost" onclick="SELECTED_JOB_KEY='';renderAll()">全部</button>`:''}
+        </div>
+        <div style="overflow-y:auto;flex:1">
+          ${run.jobs.map(j=>`
+            <div class="job-item ${SELECTED_JOB_KEY===j.key?'active':''}" onclick="SELECTED_JOB_KEY=(SELECTED_JOB_KEY==='${j.key}'?'':'${j.key}');renderAll()">
+              <div style="min-width:0">
+                <div style="display:flex;align-items:center;gap:6px"><span class="dot ${j.status==='succeeded'?'ok':j.status==='failed'?'err':'live'}"></span><span>${esc(j.label)}</span></div>
+                <div class="mono" style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(j.runner)}</div>
+              </div>
+              <span class="mono" style="font-size:11px;color:var(--muted)">${esc(j.dur)}</span>
+            </div>
+            ${SELECTED_JOB_KEY===j.key ? j.steps.map(s=>`
+              <div style="padding:5px 12px 5px 26px;font-size:11.5px;border-bottom:1px solid var(--hairline);display:flex;justify-content:space-between;background:var(--bg)">
+                <span>${s.st==='ok'?'✓':s.st==='err'?'✕':'◌'} ${esc(s.name)}</span>
+                <span class="mono" style="color:var(--muted)">${esc(s.d)}</span>
+              </div>`).join('') : ''}
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="log-box">
+        <div class="log-bar">
+          <div class="tabs">
+            <button class="tab ${DETAIL_TAB==='logs'?'active':''}" onclick="DETAIL_TAB='logs';renderAll()">实时日志 (${visibleLogs.length})</button>
+            <button class="tab ${DETAIL_TAB==='timeline'?'active':''}" onclick="DETAIL_TAB='timeline';renderAll()">时间线 & 资源曲线</button>
+            <button class="tab ${DETAIL_TAB==='artifacts'?'active':''}" onclick="DETAIL_TAB='artifacts';renderAll()">产物与测试报告</button>
+          </div>
+          ${DETAIL_TAB==='logs' ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <input class="inp" style="height:25px;width:165px;font-size:11.5px" placeholder="搜索日志..." value="${esc(LOG_SEARCH)}" oninput="LOG_SEARCH=this.value;renderAll()">
+            <button class="btn xs ${LOG_ERR_ONLY?'active-pill':''}" onclick="LOG_ERR_ONLY=!LOG_ERR_ONLY;renderAll()">仅错误/警告</button>
+            <button class="btn xs" onclick="toggleLogPlay()">${LOG_PLAYING?'⏸ 暂停模拟':'▶ 播放日志'}</button>
+            <button class="btn xs" onclick="LOG_CURSOR=4;LOG_PLAYING=true;renderAll()">↺ 重放</button>
+          </div>` : ''}
+        </div>
+        ${DETAIL_TAB==='logs' ? `
+          <div class="log-body" id="sim-log-body">
+            ${groups.length ? groups.map(g=>`
+              <details class="step-grp" open>
+                <summary>
+                  <span><span class="dot ${g.lv==='err'?'err':g.lv==='ok'?'ok':'live'}" style="display:inline-block;margin-right:7px"></span>${esc(g.step)}</span>
+                  <span class="mono" style="font-size:11px;color:var(--muted)">${g.lines.length} 行</span>
+                </summary>
+                ${g.lines.map(l=>{
+                  let msg = esc(l.msg);
+                  if(LOG_SEARCH){ const re=new RegExp('('+LOG_SEARCH.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','ig'); msg=msg.replace(re,'<mark>$1</mark>'); }
+                  return `<div class="ll ${l.lv}">
+                    ${LOG_SHOW_TS?`<span class="ll-ts">${l.ts}</span>`:''}
+                    <span class="ll-job">${esc(l.job)}</span>
+                    <span class="ll-msg">${msg}</span>
+                  </div>`;
+                }).join('')}
+              </details>`).join('') : `<div style="padding:28px;text-align:center;color:var(--muted)">当前筛选条件下暂无日志</div>`}
+          </div>`
+        : DETAIL_TAB==='timeline' ? renderTimelineTab(run)
+        : renderDetailArtifactsTab(run)}
+      </div>
+    </div>
+  </div>`;
+}
+
+function dagNodeHtml(j){
+  const active = SELECTED_JOB_KEY === j.key;
+  const dim = SELECTED_JOB_KEY && !active && !j.needs.includes(SELECTED_JOB_KEY);
+  return `<div class="dag-node ${active?'active':''} ${dim?'dim':''}" data-job="${j.key}" data-needs="${j.needs.join(',')}" onclick="SELECTED_JOB_KEY=(SELECTED_JOB_KEY==='${j.key}'?'':'${j.key}');renderAll()">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+      <b style="font-size:12px">${esc(j.label)}</b>
+      ${statusChip(j.status)}
+    </div>
+    <div class="mono" style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">
+      <span>${esc(j.runner)}</span><span>${esc(j.dur)}</span>
+    </div>
+  </div>`;
+}
+
+function drawDagEdges(){
+  const canvas = document.getElementById('dag-canvas');
+  const svg = document.getElementById('dag-svg');
+  if(!canvas || !svg) return;
+  const cr = canvas.getBoundingClientRect();
+  svg.setAttribute('width', canvas.scrollWidth);
+  svg.setAttribute('height', canvas.scrollHeight);
+  let paths = '';
+  const nodes = canvas.querySelectorAll('.dag-node[data-job]');
+  nodes.forEach(toEl=>{
+    const needs = (toEl.getAttribute('data-needs')||'').split(',').filter(Boolean);
+    const r2 = toEl.getBoundingClientRect();
+    const x2 = r2.left - cr.left + canvas.scrollLeft;
+    const y2 = r2.top - cr.top + r2.height/2;
+    needs.forEach(nk=>{
+      const fromEl = canvas.querySelector(`.dag-node[data-job="${nk}"]`);
+      if(!fromEl) return;
+      const r1 = fromEl.getBoundingClientRect();
+      const x1 = r1.right - cr.left + canvas.scrollLeft;
+      const y1 = r1.top - cr.top + r1.height/2;
+      const dx = Math.max(24, (x2 - x1)/2);
+      const hi = SELECTED_JOB_KEY && (SELECTED_JOB_KEY===nk || SELECTED_JOB_KEY===toEl.getAttribute('data-job'));
+      paths += `<path class="dag-edge ${hi?'hi':''}" d="M${x1},${y1} C${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}"/>`;
+    });
+  });
+  svg.innerHTML = paths;
+}
+
+function renderTimelineTab(run){
+  return `<div style="padding:14px;display:flex;flex-direction:column;gap:14px;overflow-y:auto">
+    <div style="font-size:12px;color:var(--muted)">构建甘特时间线（模拟数据 · 展示波次并行如何避免 32 GiB 内存超载）</div>
+    ${run.jobs.map((j,i)=>{
+      const left = j.stage===0 ? (i%3)*4 : 46;
+      const width = j.stage===0 ? 28 + (i%3)*6 : 34;
+      const color = j.status==='succeeded'?'var(--success)':j.status==='failed'?'var(--danger)':'var(--info)';
+      return `<div style="display:grid;grid-template-columns:150px 1fr 64px;gap:10px;align-items:center;font-size:12px">
+        <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.label)}</span>
+        <div style="height:14px;background:var(--surface-muted);border-radius:4px;position:relative">
+          <div style="position:absolute;left:${left}%;width:${width}%;top:2px;bottom:2px;border-radius:3px;background:${color}"></div>
+        </div>
+        <span class="mono" style="text-align:right;color:var(--muted)">${esc(j.dur)}</span>
+      </div>`;
+    }).join('')}
+    <div style="border-top:1px solid var(--hairline);padding-top:12px">
+      <div style="font-size:12px;font-weight:600;margin-bottom:6px">宿主机 CPU / 内存占用曲线（模拟）</div>
+      <svg viewBox="0 0 600 110" style="width:100%;height:110px;background:var(--bg);border:1px solid var(--border);border-radius:6px">
+        <line x1="0" y1="22" x2="600" y2="22" stroke="var(--danger)" stroke-dasharray="4 4" stroke-opacity=".5"/>
+        <text x="6" y="17" fill="var(--danger)" font-size="10" font-family="monospace">25.5 GiB 安全红线</text>
+        <polyline fill="none" stroke="var(--warning)" stroke-width="2" points="0,85 60,72 130,52 210,44 290,48 370,38 450,42 530,54 600,60"/>
+        <polyline fill="none" stroke="var(--info)" stroke-width="1.8" points="0,90 60,40 130,30 210,35 290,46 370,55 450,40 530,48 600,62"/>
+        <text x="430" y="102" fill="var(--warning)" font-size="10" font-family="monospace">■ RAM (peak 21.4G)</text>
+        <text x="530" y="102" fill="var(--info)" font-size="10" font-family="monospace">■ CPU %</text>
+      </svg>
+    </div>
+  </div>`;
+}
+
+function renderDetailArtifactsTab(run){
+  return `<div style="padding:14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto">
+    <div class="alert info">所有产物均经本地 Artifact v4 服务自动采集并校验 SHA-256（模拟数据）。</div>
+    <table class="tbl">
+      <thead><tr><th>文件名</th><th>平台</th><th>大小</th><th>签名</th><th>SHA-256</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">KStudio-Installer-${run.version}-darwin-arm64.dmg</td><td>macOS ARM64</td><td class="mono">145.4 MB</td><td>${statusChip('notarized')}</td><td class="mono" style="color:var(--muted)">a9f1...38c2</td></tr>
+        <tr><td class="mono">KStudio-Installer-${run.version}-darwin-x64.dmg</td><td>macOS Intel</td><td class="mono">152.9 MB</td><td>${statusChip('notarized')}</td><td class="mono" style="color:var(--muted)">7c04...e910</td></tr>
+        <tr><td class="mono">KStudio-${run.version}-linux-arm64.AppImage</td><td>Linux ARM64</td><td class="mono">137.9 MB</td><td>${statusChip('unsigned')}</td><td class="mono" style="color:var(--muted)">4b21...0d8a</td></tr>
+        <tr><td class="mono">KStudio-${run.version}-linux-x64.AppImage</td><td>Linux x64</td><td class="mono">139.9 MB</td><td>${statusChip('unsigned')}</td><td class="mono" style="color:var(--muted)">91ef...b219</td></tr>
+        <tr><td class="mono">KStudioUserSetup-x64-${run.version}.exe</td><td>Windows x64</td><td class="mono">104.9 MB</td><td>${statusChip('unsigned')}</td><td class="mono" style="color:var(--muted)">33a8...f541</td></tr>
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function toggleLogPlay(){ LOG_PLAYING=!LOG_PLAYING; renderAll(); }
+function retryFailedJob(id){
+  const r = RUNS.find(x=>x.id===id); if(!r) return;
+  r.jobs.forEach(j=>{ if(j.status==='failed'){ j.status='succeeded'; j.dur='5m 18s'; j.steps.forEach(s=>s.st='ok'); } });
+  r.status='succeeded';
+  toast(`已模拟重试失败节点 (win-arm64) 并验证通过！`);
+  renderAll();
+}
+function resumeFromFailedStep(id){
+  toast(`已跳过前置交叉编译（复用 stage-win32-arm64），直接从 Silent Install & Smoke 步骤恢复！`);
+  retryFailedJob(id);
+}
+function cancelRun(id){
+  const r = RUNS.find(x=>x.id===id); if(!r) return;
+  r.status='failed'; toast(`已发送取消信号给运行 #${id}`); renderAll();
+}
+
+// =========================================================================
+// PAGE 4: VIRTUAL MACHINES (虚拟机管理 + 9 步创建向导)
+// =========================================================================
+function renderVms(){
+  return `
+  <div class="page-head">
+    <div class="page-h-l">
+      <h1 class="page-title">虚拟机管理 Virtual Machines</h1>
+      <span class="chip mono">QEMU ${HOST.qemuVersion} · swtpm ${HOST.swtpmVersion}</span>
+    </div>
+    <div class="page-h-r">
+      <div class="tabs">
+        <button class="tab ${VM_VIEW==='cards'?'active':''}" onclick="VM_VIEW='cards';renderAll()">卡片视图</button>
+        <button class="tab ${VM_VIEW==='list'?'active':''}" onclick="VM_VIEW='list';renderAll()">列表视图</button>
+      </div>
+      <button class="btn sm" onclick="toast('已扫描 <vm-root>，4 台现有虚拟机全部纳入管理（零破坏）')">导入已有 VM</button>
+      <button class="btn sm danger" onclick="stopAllVms()">全部关机（卸载外置盘）</button>
+      <button class="btn sm primary" onclick="openVmWizard()">+ 创建虚拟机（9 步向导）</button>
+    </div>
+  </div>
+  <div class="page-body">
+    <div class="alert info">
+      <b>技术限制透明说明</b>：仅 <code>krun-arm64</code>（Ubuntu ARM64）稳定启用 <b>HVF 硬件加速</b>；<code>krun-amd64</code> 与 <code>win-x64</code> 受限于 ISA 使用多线程 <b>TCG</b>；<code>win-arm64</code> 当前默认 <b>TCG</b>，经受控 HVF 探针验证后方可切换实验加速。
+    </div>
+    ${VM_VIEW==='cards' ? `<div class="grid-2">${VMS.map(v=>`
+      <div class="card">
+        <div class="card-h">
+          <div style="display:flex;align-items:center;gap:9px">
+            <div class="os-box" style="width:30px;height:30px">${ICONS[v.os]}</div>
+            <div>
+              <div style="font-weight:600;display:flex;align-items:center;gap:6px">${esc(v.id)} <span class="chip ${v.accel==='HVF'?'ok':'warn'}">${v.accel}</span> ${v.tpm?'<span class="chip">TPM2</span>':''}</div>
+              <div class="mono" style="font-size:11px;color:var(--muted)">${esc(v.osVer)} · ${v.arch} · 127.0.0.1:${v.port}</div>
+            </div>
+          </div>
+          ${statusChip(v.status)}
+        </div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:10px">
+          <div style="font-size:12px;color:var(--text-secondary)">${esc(v.role)}</div>
+          <div class="grid-3 mono" style="font-size:11.5px;background:var(--bg);padding:8px 10px;border-radius:6px;border:1px solid var(--hairline)">
+            <div><div style="color:var(--muted);font-size:10.5px">配置</div>${v.vcpus} vCPU / ${v.ramGb} GiB</div>
+            <div><div style="color:var(--muted);font-size:10.5px">qcow2 磁盘</div>${v.diskUsedGb} / ${v.diskVirtGb} GiB</div>
+            <div><div style="color:var(--muted);font-size:10.5px">快照 / 租约</div>${v.snapshots.length} 快照 · Lease ${v.leases}</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${v.status==='running'
+              ? `<button class="btn xs danger" onclick="vmAction('${v.id}','stop')">停止 (QMP)</button>
+                 <button class="btn xs" onclick="vmAction('${v.id}','restart')">重启</button>`
+              : `<button class="btn xs primary" onclick="vmAction('${v.id}','start')">启动</button>`}
+            <button class="btn xs" onclick="vmAction('${v.id}','snapshot')">创建快照</button>
+            <button class="btn xs" onclick="vmAction('${v.id}','restore')">恢复快照</button>
+            <button class="btn xs" onclick="vmAction('${v.id}','clone')">克隆</button>
+            <button class="btn xs" onclick="openVmConsole('${v.id}')">控制台 / SSH</button>
+            <button class="btn xs ghost" onclick="toast('已将 ${v.id} 设为只读构建模板：${v.template}.qcow2')">设为模板</button>
+          </div>
+        </div>
+      </div>`).join('')}</div>`
+    : `<div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>名称</th><th>系统 / 架构</th><th>加速</th><th>规格</th><th>磁盘 (实占/虚拟)</th><th>SSH 映射</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>${VMS.map(v=>`<tr>
+          <td><b>${esc(v.id)}</b></td>
+          <td class="mono">${esc(v.osVer)} (${v.arch})</td>
+          <td><span class="chip ${v.accel==='HVF'?'ok':'warn'}">${v.accel}</span></td>
+          <td class="mono">${v.vcpus}C / ${v.ramGb}G</td>
+          <td class="mono">${v.diskUsedGb}G / ${v.diskVirtGb}G</td>
+          <td class="mono">127.0.0.1:${v.port}</td>
+          <td>${statusChip(v.status)}</td>
+          <td><button class="btn xs" onclick="vmAction('${v.id}','${v.status==='running'?'stop':'start'}')">${v.status==='running'?'停止':'启动'}</button> <button class="btn xs" onclick="openVmConsole('${v.id}')">控制台</button></td>
+        </tr>`).join('')}</tbody>
+      </table></div>`}
+  </div>`;
+}
+
+function vmAction(id, act){
+  const v = VMS.find(x=>x.id===id); if(!v) return;
+  if(act==='start'){
+    const nextRam = activeVmRamGb() + v.ramGb;
+    if(nextRam > 14){ toast(`⚠ 内存预算提醒：同时运行超过 2 台 VM (${nextRam} GiB)，生产环境调度器会自动排队！`); }
+    v.status='running'; toast(`已通过 QMP 启动 ${v.id} (127.0.0.1:${v.port})`);
+  } else if(act==='stop'){ v.status='stopped'; v.leases=0; toast(`已发送 QMP system_powerdown，${v.id} 已关机释放 ${v.ramGb} GiB`); }
+  else if(act==='restart'){ v.status='running'; toast(`已重启 ${v.id}`); }
+  else if(act==='snapshot'){ const s='snap-'+Date.now().toString().slice(-4); v.snapshots.push(s); toast(`已创建 qcow2 快照：${s}`); }
+  else if(act==='restore'){ toast(`已恢复 ${v.id} 至基线快照 ${v.snapshots[0]}`); }
+  else if(act==='clone'){ VMS.push({...v, id:v.id+'-clone', port:v.port+10, status:'stopped', leases:0, diskUsedGb:0.2, snapshots:['cow-base']}); toast(`已通过 CoW 增量盘克隆 ${v.id}-clone (<100ms)`); }
+  renderAll();
+}
+function stopAllVms(){ VMS.forEach(v=>{v.status='stopped'; v.leases=0;}); toast('已停止全部 4 台虚拟机，外置盘可安全卸载'); renderAll(); }
+function openVmConsole(id){
+  const v = VMS.find(x=>x.id===id);
+  document.getElementById('con-title').textContent = `${v.id} · QMP 控制台与 SSH 终端`;
+  document.getElementById('con-body').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <code class="mono" style="font-size:12px">ssh -p ${v.port} -i &lt;vm-root&gt;/${v.id}/id_ed25519 builder@127.0.0.1</code>
+      <button class="btn xs" onclick="toast('已复制 SSH 连接命令')">复制 SSH 命令</button>
+    </div>
+    <pre class="code">[QMP unix:${v.id}/qmp.sock] {"return":{"status":"${v.status}","singlestep":false,"running":${v.status==='running'}}}
+[serial console.log]
+${v.os==='linux' ? 'Ubuntu 24.04.2 LTS '+v.id+' ttyAMA0\ncloud-init: status=done\n[kact-probe] uname -m -> '+(v.arch==='arm64'?'aarch64':'x86_64')+'\n[kact-probe] cargo 1.88.0 · zig 0.17.1 · bun 1.4.5 · disk free 98 GiB' : 'Microsoft Windows 11 Pro ['+v.arch+']\nOpenSSH sshd listening on 127.0.0.1:'+v.port+'\nInno Setup 6 ISCC.exe verified\nswtpm TPM 2.0 state healthy (isolated)'}</pre>`;
+  openModal('vm-console-modal');
+}
+
+const WIZ_NAMES = ['1. 操作系统','2. CPU 架构','3. 镜像校验','4. 虚拟硬件','5. 网络端口','6. 构建工具链','7. 自动初始化','8. 健康检查','9. 保存模板'];
+function openVmWizard(){ WIZ_STEP=0; renderWiz(); openModal('vm-wiz-modal'); }
+function wizMove(d){
+  WIZ_STEP += d;
+  if(WIZ_STEP >= 9){
+    VMS.push({ id:WIZ.tplName, os:WIZ.os.startsWith('win')?'windows':'linux', osVer:WIZ.os, arch:WIZ.arch, accel:WIZ.arch==='arm64'&&!WIZ.os.startsWith('win')?'HVF':'TCG', machine:WIZ.arch==='arm64'?'virt':'q35', vcpus:WIZ.vcpus, ramGb:WIZ.ramGb, diskUsedGb:4.2, diskVirtGb:WIZ.diskGb, port:WIZ.port, status:'stopped', leases:0, template:WIZ.tplName, snapshots:['initial-template'], role:'向导新建构建模板（模拟）', tpm:WIZ.os.startsWith('win') });
+    closeModal('vm-wiz-modal');
+    toast(`已创建可复用构建模板与 VM：${WIZ.tplName}（模拟）`);
+    renderAll(); return;
+  }
+  WIZ_STEP = Math.max(0, WIZ_STEP);
+  renderWiz();
+}
+function renderWiz(){
+  document.getElementById('wiz-step-ind').textContent = `Step ${WIZ_STEP+1} / 9`;
+  document.getElementById('wiz-prev').disabled = WIZ_STEP===0;
+  document.getElementById('wiz-next').textContent = WIZ_STEP===8 ? '完成并保存模板' : '下一步';
+  const bodies = [
+    `<div class="field"><label>选择操作系统</label><select class="sel" onchange="WIZ.os=this.value"><option value="ubuntu-24.04">Ubuntu 24.04 LTS Server (Cloud Image)</option><option value="windows-11-pro">Windows 11 Pro (合法官方安装介质 + TPM2)</option></select></div><div class="alert info">Windows 测试 VM 与正式签名环境严格分离，不向镜像写入证书或密钥。</div>`,
+    `<div class="field"><label>选择目标架构</label><select class="sel" onchange="WIZ.arch=this.value"><option value="arm64">ARM64 (aarch64 — Linux 支持 HVF 硬件加速)</option><option value="x64">x64 (x86_64 — Apple Silicon 上使用 TCG 多线程)</option></select></div>`,
+    `<div class="field"><label>操作系统镜像（来自 &lt;vm-root&gt;/images/）</label><input class="inp mono" value="${esc(WIZ.image)}" oninput="WIZ.image=this.value"></div><div class="alert ok">✓ SHA256SUMS 校验通过（模拟）· 镜像来源已锁定。</div>`,
+    `<div class="grid-3"><div class="field"><label>vCPU</label><input class="inp mono" type="number" value="${WIZ.vcpus}" oninput="WIZ.vcpus=+this.value"></div><div class="field"><label>内存 (GiB)</label><input class="inp mono" type="number" value="${WIZ.ramGb}" oninput="WIZ.ramGb=+this.value"></div><div class="field"><label>虚拟磁盘 (GiB)</label><input class="inp mono" type="number" value="${WIZ.diskGb}" oninput="WIZ.diskGb=+this.value"></div></div><div class="alert warn">宿主机总内存 32 GiB，单台推荐 4–6 GiB 并挂载独立持久化缓存盘。</div>`,
+    `<div class="grid-2"><div class="field"><label>本地 SSH 映射端口 (127.0.0.1)</label><input class="inp mono" type="number" value="${WIZ.port}" oninput="WIZ.port=+this.value"></div><div class="field"><label>密钥认证</label><input class="inp mono" value="自动生成独立 Ed25519 + 隔离 known_hosts" disabled></div></div>`,
+    `<div style="display:flex;gap:8px;flex-wrap:wrap">${['rust','cargo-xwin','llvm-20','zig-0.17.1','bun-1.4.5','node-24','linux-x64-sysroot','inno-setup-6','klang-0.8.5'].map(t=>`<button class="btn sm ${WIZ.tools.includes(t)?'active-pill':''}" onclick="WIZ.tools.includes('${t}')?WIZ.tools=WIZ.tools.filter(x=>x!=='${t}'):WIZ.tools.push('${t}');renderWiz()">${t}</button>`).join('')}</div>`,
+    `<pre class="code">[seed.iso] 生成 cloud-init / autounattend.xml 完成\n[qemu] 正在后台执行无人值守安装与工具链部署（模拟日志）...\n[provision] Installed: ${WIZ.tools.join(', ')}\n[provision] Done in 142s</pre>`,
+    `<div class="alert ok">✓ QMP 握手正常 · ✓ SSH 127.0.0.1:${WIZ.port} 连通 · ✓ 架构匹配 (${WIZ.arch}) · ✓ 全部锁定工具版本一致</div>`,
+    `<div class="field"><label>模板与 Runner 名称</label><input class="inp mono" value="${esc(WIZ.tplName)}" oninput="WIZ.tplName=this.value"></div><div class="alert info">保存后将锁定只读基础 <code>qcow2</code> 模板，并自动注册 Runner 标签至 <code>~/.kact/infra.kcl</code>。</div>`
+  ];
+  document.getElementById('wiz-body').innerHTML = `
+    <div class="wiz-layout">
+      <div class="wiz-steps">${WIZ_NAMES.map((n,i)=>`<div class="wiz-st ${i===WIZ_STEP?'cur':i<WIZ_STEP?'done':''}" onclick="WIZ_STEP=${i};renderWiz()"><span class="wiz-num">${i<WIZ_STEP?'✓':i+1}</span><span>${n.slice(3)}</span></div>`).join('')}</div>
+      <div style="display:flex;flex-direction:column;gap:12px"><h4 style="margin:0">${WIZ_NAMES[WIZ_STEP]}</h4>${bodies[WIZ_STEP]}</div>
+    </div>`;
+}
+
+// =========================================================================
+// PAGE 5: BUILD ENVIRONMENTS (构建环境管理)
+// =========================================================================
+function renderEnvs(){
+  return `
+  <div class="page-head">
+    <div class="page-h-l">
+      <h1 class="page-title">构建环境管理 Environments</h1>
+      <span class="chip warn">检测到 2 项宿主机工具链版本漂移</span>
+    </div>
+    <div class="page-h-r">
+      <button class="btn sm" onclick="toast('已对 Host + 4 台 QEMU VM 执行全量只读探针（模拟）')">一键巡检全部节点</button>
+      <button class="btn sm primary" onclick="toast('已导出环境锁文件至 ~/.kact/toolchains.lock.kcl（模拟）')">锁定当前版本</button>
+    </div>
+  </div>
+  <div class="page-body">
+    <div class="alert warn">
+      <b>实测一致的环境漂移提醒</b>：本机全局 <code>zig 0.16.0</code> / <code>bun 1.4.2</code> 与 KStudio 锁定版本 <code>zig 0.17.1</code> / <code>bun 1.4.5</code> 存在偏差；通过 <code>kact env</code> 按项目注入隔离 <code>dev-tools</code> PATH 即可确保构建可复现。
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>工具链 / SDK</th><th>锁定版本</th><th>macOS Host</th><th>krun-arm64 (HVF)</th><th>krun-amd64</th><th>win-ARM64</th><th>win-x64</th><th>状态</th></tr></thead>
+        <tbody>
+          ${ENVS.map(e=>`<tr>
+            <td><b>${esc(e.tool)}</b></td>
+            <td class="mono">${esc(e.locked)}</td>
+            <td class="mono" style="${e.host.includes('drift')?'color:var(--warning);font-weight:600':''}">${esc(e.host)}</td>
+            <td class="mono">${esc(e.larm)}</td>
+            <td class="mono">${esc(e.lx64)}</td>
+            <td class="mono">${esc(e.warm)}</td>
+            <td class="mono">${esc(e.wx64)}</td>
+            <td>${e.status==='ok'?statusChip('succeeded'):'<span class="chip warn">版本漂移</span>'}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+// =========================================================================
+// PAGE 6: RELEASE MANAGEMENT (发布管理 · 6×5 完整性矩阵 + 两阶段安全门禁)
+// =========================================================================
+function renderReleases(){
+  const rel = RELEASES.find(r=>r.id===ACTIVE_RELEASE_ID) || RELEASES[0];
+  const blocked = rel.rows.some(r=>r.pub==='blocked' || r.test==='fail');
+  return `
+  <div class="page-head">
+    <div class="page-h-l">
+      <h1 class="page-title">发布管理 Releases</h1>
+      <select class="sel mono" onchange="ACTIVE_RELEASE_ID=this.value;renderAll()">
+        ${RELEASES.map(r=>`<option value="${r.id}" ${r.id===rel.id?'selected':''}>${r.project} ${r.tag} (${r.status})</option>`).join('')}
+      </select>
+      ${statusChip(rel.status.toLowerCase())}
+      <span class="chip mono">commit ${rel.commit}</span>
+    </div>
+    <div class="page-h-r">
+      <button class="btn sm" onclick="toast('已校验 Git Tag 与 32 个资产 SHA-256（模拟）')">完整性校验</button>
+      <button class="btn sm danger" onclick="toast('已从自动备份恢复上一个 Stable Release Feed（模拟回滚）')">回滚发布</button>
+      <button class="btn sm primary" ${blocked?'disabled':''} onclick="publishRelease('${rel.id}')">执行两阶段 GitHub 发布</button>
+    </div>
+  </div>
+  <div class="page-body">
+    ${blocked ? `<div class="alert err">⛔ <b>两阶段发布门禁阻断</b>：<code>Windows ARM64</code> 冒烟测试未通过且缺失 <code>.exe</code> 安装包，禁止上传更新清单（Feed）以防自动更新断链。可先补发缺失架构。</div>`
+              : `<div class="alert ok">✓ <b>六架构资产与校验全部完整</b>：32 个资产通过 SHA-256 与公开下载回读校验，且完全不依赖 GitHub 托管 Runner。</div>`}
+
+    <div class="card">
+      <div class="card-h">
+        <span class="card-t">${esc(rel.project)} ${esc(rel.tag)} — 六平台产物完整性矩阵</span>
+        <span class="mono" style="font-size:11.5px;color:var(--muted)">发布策略：Phase 1 二进制上传校验 → Phase 2 更新清单原子生效 → Phase 3 公开回读</span>
+      </div>
+      <div class="tbl-wrap" style="border:0;border-radius:0">
+        <table class="tbl">
+          <thead><tr><th>目标平台</th><th>安装包</th><th>更新/便携包</th><th>测试</th><th>签名/公证</th><th>发布状态</th><th>操作</th></tr></thead>
+          <tbody>
+            ${rel.rows.map(r=>`<tr>
+              <td><b>${esc(r.plat)}</b></td>
+              <td class="mono">${esc(r.installer)}</td>
+              <td class="mono">${esc(r.archive)}</td>
+              <td>${r.test==='pass'?'<span class="matrix-ok">✓ 通过</span>':'<span class="matrix-err">✕ 失败</span>'}</td>
+              <td>${r.sign==='notarized'?'<span class="matrix-ok">✓ 已签名公证</span>':'<span class="matrix-no">- 未签名</span>'}</td>
+              <td>${statusChip(r.pub)}</td>
+              <td><button class="btn xs" onclick="backfillArch('${rel.id}','${esc(r.plat)}')">${r.pub==='blocked'?'补发此架构':'重验'}</button></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-h"><span class="card-t">Release Notes 编辑</span><span class="chip">${esc(rel.channel)}</span></div>
+        <div class="card-b">
+          <textarea class="inp" rows="5" style="width:100%" oninput="RELEASES.find(x=>x.id==='${rel.id}').notes=this.value">${esc(rel.notes)}</textarea>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><span class="card-t">两阶段发布安全流水线</span></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12px">
+          <div class="alert ${rel.phase>=1?'ok':'info'}"><b>Phase 1</b>：推送精确 Git Tag (${rel.tag} → ${rel.commit}) 并上传全部安装包、SBOM 与 SHA256SUMS（失败指数退避重试）</div>
+          <div class="alert ${rel.phase>=2?'ok':'info'}"><b>Phase 2</b>：确认远端资产摘要一致后，原子发布 <code>*-arm64.json</code> / <code>*-x64.json</code> 与 rolling <code>pre-release</code> 清单</div>
+          <div class="alert ${rel.phase>=3?'ok':'info'}"><b>Phase 3</b>：通过公开 HTTPS URL 回读全部更新清单并逐字节比对本地 SHA-256</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function backfillArch(relId, plat){
+  const rel = RELEASES.find(r=>r.id===relId);
+  const row = rel.rows.find(x=>x.plat===plat);
+  if(row){ row.installer='EXE (96 MB)'; row.test='pass'; row.pub='staged'; toast(`已模拟补发并验证 ${plat}，发布门禁已解除！`); renderAll(); }
+}
+function publishRelease(relId){
+  const rel = RELEASES.find(r=>r.id===relId);
+  rel.status='Published'; rel.phase=3; rel.rows.forEach(r=>r.pub='published');
+  toast(`模拟两阶段发布完成：${rel.project} ${rel.tag} 已通过公开回读校验！`);
+  renderAll();
+}
+
+// =========================================================================
+// SECONDARY PAGES (Projects / Workflows / Runners / Artifacts / Cache / Settings)
+// =========================================================================
+function renderSimplePage(id){
+  if(id==='projects') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">项目 Projects</h1></div><div class="page-h-r"><button class="btn sm primary" onclick="toast('导入本地 Git 仓库向导（模拟）')">+ 注册本地项目</button></div></div><div class="page-body"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>项目</th><th>仓库</th><th>当前版本</th><th>工作流</th><th>架构覆盖</th><th>操作</th></tr></thead><tbody>
+    <tr><td><b>kstudio</b></td><td class="mono">kense-labs/kstudio</td><td class="mono">0.3.32</td><td class="mono">.github/workflows/cross-build.yml</td><td>6 / 6 架构</td><td><button class="btn xs primary" onclick="BUILD_FORM.project='kstudio';navTo('builds')">构建</button></td></tr>
+    <tr><td><b>kcode</b></td><td class="mono">kense-labs/kcode</td><td class="mono">0.3.32</td><td class="mono">.github/workflows/cross-build.yml</td><td>6 / 6 架构</td><td><button class="btn xs primary" onclick="BUILD_FORM.project='kcode';navTo('builds')">构建</button></td></tr>
+    <tr><td><b>kact</b></td><td class="mono">kense-labs/kact</td><td class="mono">0.4.0</td><td class="mono">.github/workflows/release.yml</td><td>3 / 6 架构</td><td><button class="btn xs primary" onclick="BUILD_FORM.project='kact';navTo('builds')">构建</button></td></tr>
+    <tr><td><b>kfik</b></td><td class="mono">kense-labs/kfik</td><td class="mono">1.2.0</td><td class="mono">.github/workflows/ci.yml</td><td>2 / 6 (Linux)</td><td><button class="btn xs" onclick="navTo('builds')">配置</button></td></tr>
+  </tbody></table></div></div>`;
+
+  if(id==='workflows') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">工作流 Workflows</h1><span class="chip ok">100% 标准 GitHub Actions YAML</span></div><div class="page-h-r"><button class="btn sm" onclick="toast('内置 Schema 严格校验通过（0 错误）')">校验全部 YAML</button></div></div><div class="page-body"><div class="card"><div class="card-h"><span class="card-t">kstudio/.github/workflows/cross-build.yml（零私有语法锁定）</span><button class="btn xs primary" onclick="navTo('builds')">去构建中心运行</button></div><div class="card-b"><pre class="code">name: Cross Platform Build
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { type: choice, default: candidate, options: [candidate, signed, release] }
+jobs:
+  build-macos:
+    strategy: { fail-fast: false, max-parallel: 1, matrix: { arch: [arm64, x64] } }
+    runs-on: [self-hosted, macos, arm64]
+  cross-windows:
+    strategy: { fail-fast: false, max-parallel: 1, matrix: { arch: [arm64, x64] } }
+    runs-on: [self-hosted, linux, arm64, cross-windows-msvc]
+  package-windows:
+    needs: [cross-windows]
+    runs-on: [self-hosted, windows, \${{ matrix.arch }}]</pre></div></div></div>`;
+
+  if(id==='runners') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">构建节点 Runners</h1></div><div class="page-h-r"><button class="btn sm" onclick="toast('已探测全部 5 个执行器健康状态（模拟）')">全部测试连通性</button></div></div><div class="page-body"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>节点 ID</th><th>Executor 类型</th><th>平台 / 架构</th><th>标签集合 (runs-on 匹配)</th><th>状态</th></tr></thead><tbody>
+    <tr><td class="mono">macos-local</td><td>LocalNativeExecutor</td><td class="mono">macos / arm64</td><td class="mono">self-hosted, macos, arm64, x64-cross, gui-sign</td><td>${statusChip('succeeded')}</td></tr>
+    ${VMS.map(v=>`<tr><td class="mono">${v.id}</td><td>QemuExecutor (${v.accel})</td><td class="mono">${v.os} / ${v.arch}</td><td class="mono">self-hosted, ${v.os}, ${v.arch}, qemu${v.id==='krun-arm64'?', cross-linux-x64, cross-windows-msvc':''}</td><td>${statusChip(v.status==='running'?'succeeded':'stopped')}</td></tr>`).join('')}
+  </tbody></table></div></div>`;
+
+  if(id==='artifacts') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">构建产物 Artifacts</h1><span class="chip mono">本地持久化仓库 · 1.66 GiB</span></div><div class="page-h-r"><button class="btn sm" onclick="toast('已执行保留策略 GC：保留已发布版本与最近 10 次构建（模拟）')">清理过期产物</button></div></div><div class="page-body"><div class="card"><div class="card-b">${renderDetailArtifactsTab(RUNS[1])}</div></div></div>`;
+
+  if(id==='cache') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">缓存管理 Cache</h1><span class="chip ok">综合命中率 84.2%</span></div><div class="page-h-r"><button class="btn sm danger" onclick="toast('已清理 30 天未访问缓存块，释放 8.4 GiB（模拟）')">回收过期缓存</button></div></div><div class="page-body"><div class="grid-4">
+    <div class="kpi"><div class="kpi-k">Cargo + sccache</div><div class="kpi-v">28.4 GiB</div><div class="kpi-s">KStudio / KCode 跨项目共享</div></div>
+    <div class="kpi"><div class="kpi-k">cargo-xwin SDK/CRT</div><div class="kpi-v">1.6 GiB</div><div class="kpi-s">Windows 11 SDK + MSVC 库</div></div>
+    <div class="kpi"><div class="kpi-k">Bun / Node / Zig</div><div class="kpi-v">4.8 GiB</div><div class="kpi-s">含 Ghostty Zig & node-gyp</div></div>
+    <div class="kpi"><div class="kpi-k">Actions Cache v4</div><div class="kpi-v">3.1 GiB</div><div class="kpi-s">PR 分支只读隔离已开启</div></div>
+  </div></div>`;
+
+  return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">设置 Settings (infra.kcl)</h1></div><div class="page-h-r"><button class="btn sm primary" onclick="toast('已校验并保存 ~/.kact/infra.kcl（模拟）')">保存配置</button></div></div><div class="page-body"><div class="card"><div class="card-h"><span class="card-t">~/.kact/infra.kcl — 本机 32 GiB 资源红线与安全策略</span></div><div class="card-b"><pre class="code">host {
+    vm_root = "\${env.KACT_VM_ROOT}"
+    reserve_host_ram_mb = 7168       # 保留 7 GiB 给 macOS
+    max_guest_ram_mb    = 13312      # 最多并发 2 台 6 GiB VM
+    swap_pressure_pause_mb = 4096    # Swap > 4 GiB 暂停新派发
+    min_free_disk_gb = 30
+}</pre></div></div></div>`;
+}
+
+// =========================================================================
+// COMMAND PALETTE (Cmd+K)
+// =========================================================================
+function openCmdk(){ openModal('cmdk-modal'); const i=document.getElementById('cmdk-q'); i.value=''; renderCmdk(); setTimeout(()=>i.focus(),30); }
+function renderCmdk(){
+  const q = (document.getElementById('cmdk-q').value||'').toLowerCase();
+  const cmds = [
+    ...NAV_ITEMS.map(n=>({ t:`跳转：${n.zh} (${n.en})`, fn:()=>{closeModal('cmdk-modal'); navTo(n.id);} })),
+    { t:'操作：创建 QEMU 虚拟机（9 步向导）', fn:()=>{closeModal('cmdk-modal'); openVmWizard();} },
+    { t:'操作：停止全部虚拟机（安全卸载外置盘）', fn:()=>{closeModal('cmdk-modal'); stopAllVms();} },
+    { t:'操作：切换深色 / 浅色主题', fn:()=>{closeModal('cmdk-modal'); toggleTheme();} }
+  ].filter(c=>!q || c.t.toLowerCase().includes(q));
+  document.getElementById('cmdk-list').innerHTML = cmds.map((c,i)=>`<button class="nav-btn" style="width:100%" onclick="window._cmdkFns[${i}]()">${esc(c.t)}</button>`).join('');
+  window._cmdkFns = cmds.map(c=>c.fn);
+}
+
+// =========================================================================
+// MAIN RENDER & SIMULATED LIVE LOG TICKER
+// =========================================================================
+function renderAll(){
+  renderTopbar();
+  renderSidebar();
+  const stage = document.getElementById('stage');
+  if(CUR_PAGE==='dashboard') stage.innerHTML = renderDashboard();
+  else if(CUR_PAGE==='builds') stage.innerHTML = renderBuilds();
+  else if(CUR_PAGE==='detail'){ stage.innerHTML = renderDetail(); requestAnimationFrame(drawDagEdges); }
+  else if(CUR_PAGE==='vms') stage.innerHTML = renderVms();
+  else if(CUR_PAGE==='envs') stage.innerHTML = renderEnvs();
+  else if(CUR_PAGE==='releases') stage.innerHTML = renderReleases();
+  else stage.innerHTML = renderSimplePage(CUR_PAGE);
+}
+
+setInterval(()=>{
+  if(CUR_PAGE==='detail' && DETAIL_TAB==='logs' && LOG_PLAYING && LOG_CURSOR < SIM_LOG_STREAM.length){
+    LOG_CURSOR += 1;
+    renderAll();
+    const lb = document.getElementById('sim-log-body');
+    if(lb) lb.scrollTop = lb.scrollHeight;
+  }
+}, 1400);
+
+window.addEventListener('keydown', e=>{
+  if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==='k'){ e.preventDefault(); openCmdk(); }
+  if(e.key==='Escape'){ ['vm-wiz-modal','vm-console-modal','cmdk-modal'].forEach(closeModal); }
+});
+window.addEventListener('resize', ()=>{ if(CUR_PAGE==='detail') drawDagEdges(); });
+
+renderAll();
+</script>
+</body>
+</html>

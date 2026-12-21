@@ -1,0 +1,18 @@
+# model-check-design freeze: spec=WaveSchedulerDag.tla config=WaveSchedulerDag.cfg at 2026-12-20T09:34Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv d92bf9f110032252c99af02e045103eca6fd9ac0eba111fe9eb4d47d6cfcbf25 DepOrderPreserved
+inv 153c140f58d878a861c32fa9c1e8d4b8d7e31c4b32f73710231b97cb3830ec67 WaveConcurrencyBounded
+inv e714fd0b6f0f24d748a6e3e83140ee5f7e2ff1948b8741e87b10e894ff412e15 SkippedImpliesUpstreamFailed
+inv 0d3c08bca70d025fdea20c452e2e9b0ecf6b9f976a3b15a133d0afcef3a80379 RunTerminalComplete
+const MaxVmConc 2
+const MaxNativeConc 1
+const HasSecondPair FALSE
+action CompleteJobFail
+action CompleteJobOk
+action DispatchWave
+action Done
+action FinishRun
+action JoinWave
+action RequestCancel
+action SkipBlockedDownstream
+deadlock on
