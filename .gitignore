@@ -13,3 +13,6 @@ __pycache__/
 .actrc
 .bmc/
 .k-state/
+
+ui/dist/
+ui/node_modules/

@@ -53,6 +53,7 @@ fn test_kcl_parse_and_compile() {
     src.append("    links = [{ name = \"Health\", url = \"http://127.0.0.1:8080/healthz\" }]\n");
     src.append("}\n");
     src.append("local_resource \"migrate\" {\n");
+    src.append("    cmd_timeout_sec = 420\n");
     src.append("    cmd = \"echo migrated\", deps = [\"./migrations\"], resource_deps = [\"db\"]\n");
     src.append("    trigger_mode = \"manual\", auto_init = \"${arg.seed}\"\n");
     src.append("}\n");
@@ -81,6 +82,7 @@ fn test_kcl_parse_and_compile() {
     assert_true(ws.images[0].live_update.runs.len == 1, "1 run rule");
     assert_true(ws.resources.len == 3, "3 resources");
     assert_true(ws.resources[1].image_idx == 0, "api linked to image 0");
+    assert_true(ws.resources[2].cmd_timeout_sec == 420, "migrate timeout parsed");
     assert_true(ws.resources[2].auto_init == false, "migrate auto_init=false from default arg");
 
     // YAML image rewrite check
@@ -109,6 +111,15 @@ fn test_dag_cycle_and_syntax_errors() {
     let berr = kcl_ctx::parse(bad, doc2);
     assert_true(kboot_ddd::is_err(berr), "syntax error must fail");
     assert_true(find(berr.message[..], "line 1") >= 0, "diagnostic includes line number");
+}
+
+fn reject_cmd_timeout(source: const u8[:]) {
+    var doc = kcl_ctx::KclDoc { .. };
+    assert_true(!kboot_ddd::is_err(kcl_ctx::parse(source, doc)), "valid KCL syntax");
+    var keys: u8[..63][>..] = []; var vals: u8[..255][>..] = [];
+    var ws = workspace_ctx::DevWorkspace { .. };
+    let err = workspace_ctx::compile_kcl_doc(doc, keys[..], vals[..], keys[..], vals[..], ws);
+    assert_true(kboot_ddd::is_err(err) && err.field[..] == "cmd_timeout_sec", "invalid command timeout rejected");
 }
 
 fn test_live_update_policy_and_session_state() {
@@ -180,6 +191,14 @@ fn test_live_update_policy_and_session_state() {
     let rq2 = session_ctx::finish_build(states[1], true, true, "", 350);
     assert_true(!rq2 && states[1].live_update_count == 1, "live update counted");
     states[1].runtime_status = session_ctx::RT_OK;
+    assert_true(session_ctx::local_budget_ms(false, 0, 0, 420) == 420000, "cold build timeout");
+    assert_true(session_ctx::local_budget_ms(true, 0, 600000, 420) == 420000, "CI uses command cap");
+    assert_true(session_ctx::local_budget_ms(true, 599000, 600000, 420) == 1000, "command cannot extend CI");
+    assert_true(session_ctx::local_budget_ms(false, 123, 600000) == 120000, "dev command timeout");
+    assert_true(session_ctx::local_budget_ms(true, 7000, 600000) == 593000, "CI remaining time");
+    assert_true(session_ctx::local_budget_ms(true, 9900, 10000) == 100, "CI short deadline");
+    assert_true(session_ctx::local_budget_ms(true, 10000, 10000) == 0, "CI deadline reached");
+    assert_true(session_ctx::local_budget_ms(true, 10001, 10000) == 0, "CI deadline expired");
     assert_true(session_ctx::evaluate_ci_verdict(ws, states[..], 350, 10000) == session_ctx::CI_PASS, "CI PASS");
 
     // Disable api -> trigger must return conflict
@@ -191,6 +210,10 @@ fn test_live_update_policy_and_session_state() {
 fn main() {
     test_kcl_parse_and_compile();
     test_dag_cycle_and_syntax_errors();
+    reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = 0 }");
+    reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = 2147484 }");
+    reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = \"30\" }");
+    reject_cmd_timeout("k8s_resource \"a\" { cmd_timeout_sec = 30 }");
     test_live_update_policy_and_session_state();
     print("kcl_domain_tests: ALL PASSED");
 }

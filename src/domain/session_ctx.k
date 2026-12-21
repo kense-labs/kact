@@ -260,6 +260,18 @@ fn is_resource_ready(rs: const ResourceState&) -> bool {
     return rs.runtime_status == RT_OK;
 }
 
+// A synchronous local build can use the remaining CI time. Zero means
+// the session expired and no further resource should be launched.
+fn local_budget_ms(ci: bool, elapsed: i64, timeout: i64, command_sec: i32 = 0) -> i32 {
+    let limit = command_sec * 1000;
+    if !ci || timeout <= 0 { return if limit > 0 { limit } else { 120000 }; }
+    if elapsed >= timeout { return 0; }
+    let remaining = timeout - (if elapsed > 0 { elapsed } else { 0 });
+    if limit > 0 && remaining > limit { return limit; }
+    if remaining > 2147483647 { return 2147483647; }
+    return remaining as! i32;
+}
+
 // Evaluate `kact ci` terminal verdict across all auto_init enabled resources
 fn evaluate_ci_verdict(ws: const workspace_ctx::DevWorkspace&, states: const ResourceState[:],
                        elapsed_ms: i64, timeout_ms: i64) -> i32 {

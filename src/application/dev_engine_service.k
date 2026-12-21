@@ -18,8 +18,10 @@ import src.infrastructure.file_watcher;
 import src.infrastructure.kiri_builder;
 import src.infrastructure.k8s_adapter;
 import src.infrastructure.local_process;
+import src.infrastructure.process_guard;
 
 struct EngineOptions {
+    self_exe: u8[..255] = "",
     kcl_file: u8[..255] = "",
     work_dir: u8[..255] = ".",
     kiri_socket: u8[..255] = "",
@@ -28,6 +30,7 @@ struct EngineOptions {
     port: i32 = 10350,
     mode: u8[..15] = "up", // up | ci
     stream: bool = true,
+    open_browser: bool = false,
     poll_ms: i32 = 300,
     timeout_sec: i32 = 0, // 0 = use settings.ci_timeout_sec
     arg_keys: u8[..63][..16] = [],
@@ -38,18 +41,82 @@ struct PendingChanges {
     paths: u8[..255][..64] = [],
 }
 
+fn browser_host(host: const u8[:]) -> const u8[:] {
+    if host.len == 0 || host == "0.0.0.0" || host == "::" { return "127.0.0.1"; }
+    return host;
+}
+
+fn launch_browser(host: const u8[:], port: i32) -> bool {
+    if port <= 0 { return false; }
+    var ci_env: u8[>..] = [];
+    if env("CI", ci_env) && ci_env.len > 0 { return false; }
+    let url = str("http://", browser_host(host), ":", port, "/");
+    var opener: u8[>..] = [];
+    var br_env: u8[>..] = [];
+    if env("BROWSER", br_env) && br_env.len > 0 {
+        let br = trim(br_env[..]);
+        if br == "none" { return false; }
+        if file_exists(br) { opener.append(br); }
+    }
+    if opener.len == 0 {
+        if file_exists("/usr/bin/open") {
+            opener.append("/usr/bin/open");
+        } else if file_exists("/usr/bin/xdg-open") {
+            var disp: u8[>..] = [];
+            if (env("DISPLAY", disp) && disp.len > 0) || (env("WAYLAND_DISPLAY", disp) && disp.len > 0) {
+                opener.append("/usr/bin/xdg-open");
+            }
+        }
+    }
+    if opener.len == 0 { return false; }
+    var argv: u8[>..] = [];
+    argv.append(opener[..]); argv.push(0);
+    argv.append(url[..]); argv.push(0);
+    argv.push(0);
+    // Do not tag with KACT_SESSION_ID so kact shutdown never kills the browser.
+    let h = proc_spawn_ex(argv[..], "", "", true, "", true, true);
+    if h < 0 { return false; }
+    let st = proc_poll(h, 500);
+    if st < 0 || (st & 4) != 0 { let _ = proc_wait(h); }
+    proc_close(h);
+    return true;
+}
+
+// Deterministic FNV-1a 32-bit hash -> 12 distinct ANSI 256-color codes matching the Web UI palette.
+fn resource_ansi_color(res_name: const u8[:]) -> const u8[:] {
+    var h: u32 = 2166136261;
+    for i in res_name.len {
+        h = h ^ res_name[i];
+        h = (((h as u64) * 16777619) & 0xffffffff) as! u32;
+    }
+    let idx = (h % 12) as i32;
+    if idx == 0 { return "\x1b[38;5;33m"; }   // blue
+    if idx == 1 { return "\x1b[38;5;35m"; }   // emerald
+    if idx == 2 { return "\x1b[38;5;135m"; }  // violet
+    if idx == 3 { return "\x1b[38;5;172m"; }  // amber
+    if idx == 4 { return "\x1b[38;5;197m"; }  // rose
+    if idx == 5 { return "\x1b[38;5;37m"; }   // cyan
+    if idx == 6 { return "\x1b[38;5;63m"; }   // indigo
+    if idx == 7 { return "\x1b[38;5;70m"; }   // lime
+    if idx == 8 { return "\x1b[38;5;164m"; }  // fuchsia
+    if idx == 9 { return "\x1b[38;5;202m"; }  // orange
+    if idx == 10 { return "\x1b[38;5;30m"; }  // teal
+    return "\x1b[38;5;39m";                   // sky
+}
+
 fn emit_log(db: const kboot_orm::Db&, stream: bool, res_name: const u8[:], level: const u8[:], msg: const u8[:]) {
     state_store::append_log(db, res_name, level, msg);
     if !stream { return; }
     var line: u8[>..] = [];
+    let rc = resource_ansi_color(res_name);
     if level == "error" {
-        format(line, "\x1b[31m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m \x1b[31m", msg, "\x1b[0m\n");
     } else if level == "ok" {
-        format(line, "\x1b[32m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m \x1b[32m", msg, "\x1b[0m\n");
     } else if level == "live" {
-        format(line, "\x1b[36m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m \x1b[36m", msg, "\x1b[0m\n");
     } else {
-        format(line, "\x1b[33m[", res_name, "]\x1b[0m ", msg, "\n");
+        format(line, rc, "[", res_name, "]\x1b[0m ", msg, "\n");
     }
     write_stdout(line[..]);
     flush_stdout();
@@ -143,7 +210,7 @@ fn stop_resource_proc(res_name: const u8[:], procs: local_process::RunningProc[>
 }
 
 // Execute a single build/deploy/live_update/local step for resource `idx`
-fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
+fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
                            ws: const workspace_ctx::DevWorkspace&, base_dir: const u8[:],
                            kubectl_bin: const u8[:], kubeconfig: const u8[:],
                            has_kiri: bool, kiri_ep: const kiri::Endpoint&,
@@ -151,7 +218,8 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
                            pending: PendingChanges[>..]&,
                            built_tags: u8[..255][>..]&,
                            forwards: k8s_adapter::RunningForward[>..]&,
-                           procs: local_process::RunningProc[>..]&) {
+                           procs: local_process::RunningProc[>..]&,
+                           sg: process_guard::SessionGuard&) {
     let r = ws.resources[idx];
     let now0 = kboot_ddd::now_ms();
     session_ctx::begin_build(states[idx], now0);
@@ -165,7 +233,9 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
         if r.cmd.len > 0 {
             emit_log(db, stream, r.name[..], "info", str("running local cmd: ", r.cmd[..])[..]);
             var out: u8[>..] = [];
-            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", 120000, out);
+            var cmd_pgid: u8[>..] = [];
+            process_guard::alloc_pgid_file(sg, cmd_pgid);
+            let rc = local_process::run_shell_sync(r.cmd[..], cwd[..], "", budget, out, sg.session_id[..], cmd_pgid[..], sg.control_port);
             emit_multiline_logs(db, stream, r.name[..], if rc == 0 { "info" } else { "error" }, out[..]);
             if rc != 0 {
                 ok = false;
@@ -175,7 +245,9 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool,
         if ok && r.serve_cmd.len > 0 {
             stop_resource_proc(r.name[..], procs);
             var rp = local_process::RunningProc { .. };
-            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp) {
+            var srv_pgid: u8[>..] = [];
+            process_guard::alloc_pgid_file(sg, srv_pgid);
+            if local_process::start_background(r.name[..], r.serve_cmd[..], cwd[..], rp, sg.session_id[..], srv_pgid[..], sg.control_port) {
                 var placed = false;
                 for pi in procs.len {
                     if !procs[pi].active {
@@ -387,6 +459,7 @@ fn run_down(opts: const EngineOptions&) -> i32 {
         return 1;
     }
     let base_dir = kcl_loader::path_dirname(kcl_path[..]);
+    process_guard::reap_stale_sessions(base_dir);
     var has_k8s = ws.k8s_sources.len > 0;
     for i in ws.resources.len {
         if ws.resources[i].kind == workspace_ctx::RES_K8S { has_k8s = true; break; }
@@ -502,11 +575,41 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     for ii in ws.images.len { built_tags.push(ws.images[ii].ref); }
     var forwards: k8s_adapter::RunningForward[>..] = [];
     var procs: local_process::RunningProc[>..] = [];
+    var sg = process_guard::SessionGuard { .. };
+    process_guard::start(opts.self_exe[..], base_dir, sg);
+    sg.control_port = opts.port;
 
     sync_all_states_to_db(db, sess, states[..]);
     emit_log(db, opts.stream, "kact", "ok",
              str("started '", ws.name[..], "' (mode=", opts.mode[..], ", resources=", ws.resources.len,
                  ", control-api=http://", opts.host[..], ":", opts.port, ")")[..]);
+    if opts.open_browser && launch_browser(opts.host[..], opts.port) {
+        emit_log(db, opts.stream, "kact", "ok",
+                 str("opened browser: http://", browser_host(opts.host[..]), ":", opts.port, "/")[..]);
+    }
+    var ep_line: u8[>..] = [];
+    var seen_urls: u8[..255][>..] = [];
+    for ri in ws.resources.len {
+        for li in ws.resources[ri].links.len {
+            let lk = ws.resources[ri].links[li];
+            if lk.url.len == 0 { continue; }
+            var dup = false;
+            for si in seen_urls.len {
+                if seen_urls[si][..] == lk.url[..] { dup = true; break; }
+            }
+            if dup { continue; }
+            seen_urls.push(lk.url);
+            if ep_line.len > 0 { ep_line.append("  |  "); }
+            if lk.name.len > 0 && lk.name[..] != lk.url[..] {
+                ep_line.append(lk.name[..]);
+                ep_line.append(": ");
+            }
+            ep_line.append(lk.url[..]);
+        }
+    }
+    if ep_line.len > 0 {
+        emit_log(db, opts.stream, "kact", "ok", str("endpoints: ", ep_line[..])[..]);
+    }
 
     var prev_snaps: file_watcher::FileStamp[>..] = [];
     var curr_snaps: file_watcher::FileStamp[>..] = [];
@@ -686,8 +789,10 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         for ri in ws.resources.len {
             if is_cancelled() { break; }
             if scheduler_ctx::check_resource_runnable(ws, states[..], ri as! i32, 0, hold) {
-                execute_resource_update(db, opts.stream, ws, base_dir, kubectl_bin, kubeconfig,
-                                        has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs);
+                let budget = session_ctx::local_budget_ms(ci_mode, kboot_ddd::now_ms() - sess.started_at_ms, timeout_ms, ws.resources[ri].cmd_timeout_sec);
+                if budget == 0 { break; }
+                execute_resource_update(db, opts.stream, budget, ws, base_dir, kubectl_bin, kubeconfig,
+                                        has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs, sg);
             } else if hold.len > 0 && states[ri].hold_reason[..] != hold[..] {
                 states[ri].hold_reason = kboot_ddd::clip(hold[..], 127);
                 let _ = state_store::upsert_resource(db, states[ri]);
@@ -716,10 +821,59 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
         sleep_ms(if opts.poll_ms > 50 { opts.poll_ms } else { 250 });
     }
 
-    // 6. Clean teardown of all TCP port-forwards & local background processes (zero orphans!)
+    // 6. Clean teardown in reverse DAG order (dependents first, base infra like postgres last)
     sess.shutting_down = true;
     let _ = state_store::save_session(db, sess);
+    process_guard::mark_shutting_down(sg);
     for j in forwards.len { k8s_adapter::stop_tcp_forward(forwards[j]); }
-    for j in procs.len { local_process::stop_background(procs[j]); }
+
+    // Compute topological depth for each workspace resource so waves tear down leaf -> root.
+    var depth: i32[>..] = [];
+    for _ in ws.resources.len { depth.push(0); }
+    var max_depth: i32 = 0;
+    for _ in ws.resources.len {
+        var changed = false;
+        for ri in ws.resources.len {
+            let r = ws.resources[ri];
+            var d: i32 = depth[ri];
+            for di in r.resource_deps.len {
+                let dep_idx = workspace_ctx::find_resource_idx(ws, r.resource_deps[di][..]);
+                if dep_idx >= 0 && depth[dep_idx] + 1 > d {
+                    d = depth[dep_idx] + 1;
+                }
+            }
+            if d != depth[ri] {
+                depth[ri] = d;
+                if d > max_depth { max_depth = d; }
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+    var stopped: bool[>..] = [];
+    for _ in procs.len { stopped.push(false); }
+    var wave: i64[>..] = [];
+    var d = max_depth;
+    while d >= 0 {
+        wave.clear();
+        for j in procs.len {
+            if !procs[j].active || stopped[j] { continue; }
+            let ri = workspace_ctx::find_resource_idx(ws, procs[j].resource_name[..]);
+            let pd = if ri >= 0 { depth[ri] } else { max_depth };
+            if pd == d {
+                wave.push(j as! i64);
+                stopped[j] = true;
+            }
+        }
+        if wave.len > 0 { local_process::stop_batch_background(procs, wave[..]); }
+        d -= 1;
+    }
+    wave.clear();
+    for j in procs.len {
+        if procs[j].active { wave.push(j as! i64); }
+    }
+    if wave.len > 0 { local_process::stop_batch_background(procs, wave[..]); }
+
+    process_guard::stop_clean(sg);
     return exit_code;
 }

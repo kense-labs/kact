@@ -94,6 +94,7 @@ struct DevResource {
     readiness_url: u8[..255] = "",
     // Shared scheduling & UI fields
     sidebar: bool = true,
+    cmd_timeout_sec: i32 = 0,
     labels: u8[..63][..8] = [],
     resource_deps: u8[..63][..16] = [],
     port_forwards: PortForwardSpec[..8] = [],
@@ -646,6 +647,14 @@ fn compile_kcl_doc_ex(doc: const kcl_ctx::KclDoc&,
                 if tmp[..] == "manual" { res.trigger_mode = TRIGGER_MANUAL; }
                 else if tmp[..] == "auto" { res.trigger_mode = TRIGGER_AUTO; }
                 else { return kboot_ddd::err_validation("trigger_mode", str("invalid trigger_mode: ", tmp[..])[..]); }
+            }
+            let cmd_limit = kcl_ctx::find_child(doc, cur, "cmd_timeout_sec");
+            if cmd_limit >= 0 {
+                if res.kind != RES_LOCAL || doc.nodes[cmd_limit].kind != kcl_ctx::KCL_INT ||
+                   doc.nodes[cmd_limit].int_val < 1 || doc.nodes[cmd_limit].int_val > 2147483 {
+                    return kboot_ddd::err_validation("cmd_timeout_sec", "expected a positive local command timeout in seconds (max 2147483)");
+                }
+                res.cmd_timeout_sec = doc.nodes[cmd_limit].int_val as! i32;
             }
             let sb = kcl_ctx::find_child(doc, cur, "sidebar");
             if sb >= 0 {
