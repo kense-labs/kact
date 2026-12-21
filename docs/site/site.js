@@ -396,7 +396,7 @@ jobs:
         term: [
           { cls: "k-term-dim", txt: "[解析] 已展开 matrix 矩阵，共 6 个跨平台任务" },
           { cls: "k-term-ok", txt: "[路由] macos/arm64 → 本机原生执行器" },
-          { cls: "k-term-ok", txt: "[路由] linux/arm64 → 本地 QEMU HVF 虚拟机" },
+          { cls: "k-term-ok", txt: "[路由] linux/arm64 → 本地硬件加速虚拟机 (HVF)" },
           { cls: "k-term-ok", txt: "[脱敏] 日志自动隐藏 GitHub Token 与签名密钥" },
         ],
         desc: isZh
@@ -604,7 +604,7 @@ kact release stage --project kstudio --tag v0.3.32 --stage-dir ./dist`,
   const ARCH_DATA = {
     "darwin-arm64": { title: isZh ? "macOS ARM64 · 本机原生编译" : "macOS ARM64 · Host Native", tag: "NATIVE", detail: isZh ? "直接在你的 Apple Silicon Mac 上编译、测试、签名并提交 Apple 公证，无需启动任何虚拟机。" : "Compiles, tests, signs, and notarizes directly on Apple Silicon with zero VM overhead.", log: `$ kact build --target darwin-arm64\n# 执行环境: 本机原生 macOS\n# 产出文件: KStudio-arm64.dmg, KStudio-arm64.zip\n# 签名公证: codesign + xcrun notarytool 已通过` },
     "darwin-x64":   { title: isZh ? "macOS Intel x64 · 本机交叉编译" : "macOS Intel x64 · Cross Native", tag: "ROSETTA 2", detail: isZh ? "同样不需要虚拟机：在 ARM64 Mac 上直接交叉编译出 Intel 版应用，并用自带的 Rosetta 2 跑通启动验证。" : "Cross-compiles x86_64 macOS binaries natively and verifies startup under Rosetta 2.", log: `$ kact build --target darwin-x64\n# 执行环境: 本机交叉编译 + Rosetta 2 验证\n# 产出文件: KStudio-x64.dmg, KStudio-x64.zip\n# 签名公证: codesign + Apple Notary 已通过` },
-    "linux-arm64":  { title: isZh ? "Linux ARM64 · 硬件加速主力机" : "Linux ARM64 · HVF Workhorse", tag: "HVF 加速", detail: isZh ? "开启 Apple 硬件虚拟化（接近原生速度），既是 Linux ARM64 打包机，也顺便帮 Linux x64 和 Windows 做快速交叉编译。" : "Near-native Apple HVF virtualization — builds Linux ARM64 and cross-compiles Linux x64 & Windows.", log: `$ kact build --target linux-arm64\n# 执行环境: QEMU ARM64 (Apple HVF 硬件加速)\n# 产出文件: KStudio-arm64.AppImage, .tar.gz\n# 编译缓存: 挂载 42 GiB 独立持久化缓存盘` },
+    "linux-arm64":  { title: isZh ? "Linux ARM64 · 硬件加速主力机" : "Linux ARM64 · HVF Workhorse", tag: "HVF 加速", detail: isZh ? "开启 Apple 硬件虚拟化（接近原生速度），既是 Linux ARM64 打包机，也顺便帮 Linux x64 和 Windows 做快速交叉编译。" : "Near-native Apple HVF virtualization — builds Linux ARM64 and cross-compiles Linux x64 & Windows.", log: `$ kact build --target linux-arm64\n# 执行环境: Linux ARM64 虚拟机 (Apple HVF 硬件加速)\n# 产出文件: KStudio-arm64.AppImage, .tar.gz\n# 编译缓存: 挂载 42 GiB 独立持久化缓存盘` },
     "linux-x64":    { title: isZh ? "Linux x64 · 先交叉编译再打包" : "Linux x64 · Cross then Package", tag: "提速 4.7×", detail: isZh ? "重编译在 ARM64 硬件加速机里 5 分钟跑完，x64 模拟机只负责最后 3 分钟的 AppImage 打包和真实启动验证。" : "Heavy compile runs on ARM64 HVF; x64 VM only packages the AppImage and runs a real smoke test.", log: `$ kact build --target linux-x64\n# 第 1 步: Linux ARM64 HVF 交叉编译 (fast)\n# 第 2 步: Linux x64 虚拟机打包 + 启动冒烟\n# 产出文件: KStudio-x64.AppImage, .tar.gz` },
     "win32-arm64":  { title: isZh ? "Windows ARM64 · 单目标精准打包" : "Windows ARM64 · Single-Target", tag: "CARGO-XWIN", detail: isZh ? "在 Linux HVF 虚拟机里用 cargo-xwin 交叉编出 Windows 程序，再传进 Windows 虚拟机用 Inno Setup 封装成 EXE 并实测安装。" : "Cross-compiled via cargo-xwin on HVF, then packaged & smoke-tested with Inno Setup on Windows.", log: `$ kact build --target win32-arm64\n# 第 1 步: cargo-xwin 交叉编译 Windows ARM64\n# 第 2 步: Windows 虚拟机执行 Inno Setup 封装与静默安装测试\n# 产出文件: KStudio-Setup-arm64.exe, .zip` },
     "win32-x64":    { title: isZh ? "Windows x64 · 绕开模拟编译瓶颈" : "Windows x64 · Fast Cross + Win11", tag: "WIN11 + TPM2", detail: isZh ? "不在慢速 x86 模拟机里编 Rust/C++，而是交叉编好二进制后送进带 TPM2 的 Win11 虚拟机，几分钟内打完 EXE 并验证启动。" : "Skips slow x86 emulated compilation; ships the binary into Win11 + TPM2 for fast EXE packaging.", log: `$ kact build --target win32-x64\n# 第 1 步: cargo-xwin 交叉编译 Windows x64\n# 第 2 步: Win11 24H2 虚拟机封装 EXE 并验证安装启动\n# 产出文件: KStudio-Setup-x64.exe, .zip` },
@@ -628,9 +628,9 @@ kact release stage --project kstudio --tag v0.3.32 --stage-dir ./dist`,
     budget: {
       file: "规则 1 · 内存防卡死与进程清理", cmd: "$ tlc VmLeaseAndBudget.tla && cbmc bmc/build_budget.c",
       pill: isZh ? "数学验证通过 · 0 反例" : "VERIFIED · 0 COUNTEREXAMPLES",
-      code: `// 无论并发任务以什么顺序到达，永远保证：\n// 1. 所有运行中虚拟机总内存 ≤ 13 GiB\n// 2. 同时最多运行 2 台虚拟机\n// 3. 虚拟机停止或崩溃后绝不残留僵尸 QEMU/swtpm 进程\nInv_GuestRamWithinBudget == SumGuestRam(active) <= 13312\nInv_MaxParallelVms       == Cardinality(active) <= 2`,
+      code: `// 无论并发任务以什么顺序到达，永远保证：\n// 1. 所有运行中虚拟机总内存 ≤ 13 GiB\n// 2. 同时最多运行 2 台虚拟机\n// 3. 虚拟机停止或崩溃后绝不残留僵尸虚拟机进程\nInv_GuestRamWithinBudget == SumGuestRam(active) <= 13312\nInv_MaxParallelVms       == Cardinality(active) <= 2`,
       out: isZh ? "✓ TLA+ 全状态检验通过（5/5 规则，0 死锁）\n✓ CBMC 有界模型检验通过（5/5 断言，6/6 覆盖）" : "✓ TLA+ passed (5/5 invariants, 0 deadlocks)\n✓ CBMC 6.11 passed (5/5 assertions, 6/6 covers)",
-      note: isZh ? "不用担心本地跑 6 个平台把工作 Mac 撑爆，或者强杀任务后后台留下吃内存的孤儿虚拟机。" : "Guarantees local 6-arch builds never freeze your Mac or leave orphan QEMU/swtpm processes behind.",
+      note: isZh ? "不用担心本地跑 6 个平台把工作 Mac 撑爆，或者强杀任务后后台留下吃内存的孤儿虚拟机。" : "Guarantees local 6-arch builds never freeze your Mac or leave orphan VM processes behind.",
     },
     cow: {
       file: "规则 2 · 磁盘分层与 Windows 合规", cmd: "$ tlc VmAsCodeCoW.tla && cbmc bmc/vm_iac_policy.c",

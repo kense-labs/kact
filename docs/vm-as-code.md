@@ -1,6 +1,6 @@
-# KAct VM-as-Code：像 Vagrant 一样用 Git 管理 QEMU 构建虚拟机
+# KAct VM-as-Code：像 Vagrant 一样用 Git 管理 本地虚拟化 构建虚拟机
 
-> 将跨平台构建所需的 QEMU 虚拟机声明为 Git 可版本化、可 Code Review、可漂移检测、可秒级重置的基础设施代码（VM-as-Code），同时严守 Apple Silicon 硬件虚拟化边界与 Windows 介质合规红线。
+> 将跨平台构建所需的 本地虚拟机声明为 Git 可版本化、可 Code Review、可漂移检测、可秒级重置的基础设施代码（VM-as-Code），同时严守 Apple Silicon 硬件虚拟化边界与 Windows 介质合规红线。
 
 ---
 
@@ -24,9 +24,9 @@
 
 ```text
 Layer 0 [OS Base, chmod 0444 只读]       $VM_ROOT/templates/os-<name>-<os_hash8>.qcow2
-   ▲  (qemu-img backing file)
+   ▲  (vm-disk-tool backing file)
 Layer 1 [Toolchain, chmod 0444 只读]     $VM_ROOT/templates/tpl-<name>-<tools_hash8>.qcow2
-   ▲  (qemu-img backing file)
+   ▲  (vm-disk-tool backing file)
 Layer 2 [Instance Overlay, 可写]         $VM_ROOT/vms/<name>/overlay.qcow2   (<100ms 重置)
 
 Detached Persistent Cache Volume         $VM_ROOT/caches/<volume>.qcow2      (重置与重烘焙永不清空)

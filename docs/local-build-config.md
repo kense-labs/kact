@@ -12,7 +12,7 @@
 | 语法标准 | 100% 标准 GitHub Actions YAML 1.2（通过 `kact --validate` 内置 Schema 严格校验） | 复用 `kact` 现有纯 K KCL 加载器（`src/infrastructure/kcl_loader.k`） |
 | 谁来维护 | 业务项目开发者 | 本机构建机运维 / `kact` Web UI 自动生成 |
 | 能否直接跑在 GitHub Actions | **可以**（无缝兼容，无私有关键字污染） | 仅由 `kact` 本机引擎读取，不提交敏感路径/私钥到公开仓库 |
-| 声明内容 | `on`、`jobs`、`needs`、`strategy.matrix`、`runs-on` 标签、`steps`、`actions/checkout`、`actions/upload-artifact`、`actions/download-artifact` | QEMU 虚拟机规格、Runner 标签集合、VM 模板、32 GiB 资源预算、工具链版本锁、缓存目录、自动启停策略、交叉编译路由映射 |
+| 声明内容 | `on`、`jobs`、`needs`、`strategy.matrix`、`runs-on` 标签、`steps`、`actions/checkout`、`actions/upload-artifact`、`actions/download-artifact` | 本地虚拟机规格、Runner 标签集合、VM 模板、32 GiB 资源预算、工具链版本锁、缓存目录、自动启停策略、交叉编译路由映射 |
 
 ---
 
@@ -41,7 +41,7 @@ runs-on:
      - **模式 A（推荐，显式 DAG 分阶段）**：工作流用标准 `needs` + `actions/upload-artifact@v4` / `download-artifact@v4` 拆出 `compile`（路由至 `[self-hosted, linux, arm64, hvf]`）和 `package-and-test`（路由至目标 OS/Arch）。不仅在 `kact` DAG 界面上清晰展示交叉编译依赖，而且放到任何标准 GHA 环境也同样成立。
      - **模式 B（零改动兼容单 Job 矩阵）**：对于简单小型项目（如纯 K/Go/轻量 CLI），业务 YAML 只需单 Job 6 矩阵；由 `infra.kcl` 的 `cross_route` 规则在底层透明路由编译与验证，无需改动业务 YAML。
 4. **修正 4：`actions/checkout@v4` 本地语义**
-   - `runner.k:L97` 的 `is_local_checkout_step` 已经识别 `actions/checkout`。在 Host 模式复用本地工作树；在 QEMU/SSH 模式下，`kact` 执行器拦截 `actions/checkout@v4` 并自动以**白名单 `git archive` / `git ls-files` 快照（校验 SHA-256）**同步到客户机隔离工作目录，完全离线且不触发 GitHub 网络克隆。
+   - `runner.k:L97` 的 `is_local_checkout_step` 已经识别 `actions/checkout`。在 Host 模式复用本地工作树；在 本地虚拟化/SSH 模式下，`kact` 执行器拦截 `actions/checkout@v4` 并自动以**白名单 `git archive` / `git ls-files` 快照（校验 SHA-256）**同步到客户机隔离工作目录，完全离线且不触发 GitHub 网络克隆。
 
 ### 2.2 推荐的标准六架构业务工作流模板（零私有语法）
 
@@ -90,7 +90,7 @@ jobs:
           name: dist-darwin-${{ matrix.arch }}
           path: dist/darwin-${{ matrix.arch }}/**
 
-  # 2) Linux ARM64 原生构建（QEMU HVF）
+  # 2) Linux ARM64 原生构建（硬件加速虚拟机 (HVF)）
   build-linux-arm64:
     name: Linux (arm64)
     runs-on: [self-hosted, linux, arm64]
@@ -179,7 +179,7 @@ jobs:
 
 ## 3. `kact` 本机构建基础设施配置（`~/.kact/infra.kcl`）
 
-复用 `kact` 已有 KCL 解析引擎（`src/domain/kcl_ctx.k` + `src/infrastructure/kcl_loader.k`），声明本机硬件预算、QEMU 虚拟机、Runner 标签、工具链锁与缓存策略（**绝不包含任何密码、私钥内容或 Token**）：
+复用 `kact` 已有 KCL 解析引擎（`src/domain/kcl_ctx.k` + `src/infrastructure/kcl_loader.k`），声明本机硬件预算、本地虚拟机、Runner 标签、工具链锁与缓存策略（**绝不包含任何密码、私钥内容或 Token**）：
 
 ```kcl
 # ~/.kact/infra.kcl — 本机构建基础设施声明（由 CLI / Web UI 共同读写，不提交至业务仓库）
@@ -227,7 +227,7 @@ runner "macos-local" {
     env_probe = ["xcrun metal --version", "arch -x86_64 /usr/bin/true"]
 }
 
-# ---- 2. QEMU Linux ARM64 (HVF 主力编译与交叉编译机) ----
+# ---- 2. 本地虚拟化 Linux ARM64 (HVF 主力编译与交叉编译机) ----
 vm "krun-arm64" {
     os = "linux"
     arch = "arm64"
@@ -239,17 +239,17 @@ vm "krun-arm64" {
     disk = "${host.vm_root}/krun-arm64/disk.qcow2"
     disk_mode = "persistent"
     cache_disk = "${host.data_dir}/caches/cargo-xwin-cache.qcow2"
-    uefi_code = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd"
+    uefi_code = "/opt/homebrew/share/vm/edk2-aarch64-code.fd"
     uefi_vars = "${host.vm_root}/krun-arm64/vars.fd"
     ssh_port = 22464
     ssh_key = "${host.vm_root}/krun-arm64/id_ed25519"
     qmp_sock = "${host.vm_root}/krun-arm64/qmp.sock"
     auto_start = true
     idle_shutdown_sec = 900
-    labels = ["self-hosted", "linux", "arm64", "qemu", "hvf", "cross-linux-x64", "cross-windows-msvc"]
+    labels = ["self-hosted", "linux", "arm64", "vm", "hvf", "cross-linux-x64", "cross-windows-msvc"]
 }
 
-# ---- 3. QEMU Linux x64 (TCG 轻量打包与原生冒烟机) ----
+# ---- 3. 本地虚拟化 Linux x64 (TCG 轻量打包与原生冒烟机) ----
 vm "krun-amd64" {
     os = "linux"
     arch = "x64"
@@ -266,10 +266,10 @@ vm "krun-amd64" {
     qmp_sock = "${host.vm_root}/krun-amd64/qmp.sock"
     auto_start = true
     idle_shutdown_sec = 300
-    labels = ["self-hosted", "linux", "x64", "qemu", "tcg"]
+    labels = ["self-hosted", "linux", "x64", "vm", "tcg"]
 }
 
-# ---- 4. QEMU Windows ARM64 ----
+# ---- 4. 本地虚拟化 Windows ARM64 ----
 vm "win-arm64" {
     os = "windows"
     arch = "arm64"
@@ -281,7 +281,7 @@ vm "win-arm64" {
     tpm = true
     disk = "${host.vm_root}/win-ARM64/disk.qcow2"
     disk_mode = "ephemeral_cow"
-    uefi_code = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd"
+    uefi_code = "/opt/homebrew/share/vm/edk2-aarch64-code.fd"
     uefi_vars = "${host.vm_root}/win-ARM64/vars.fd"
     ssh_port = 22564
     ssh_key = "${host.vm_root}/win-ARM64/id_ed25519"
@@ -289,10 +289,10 @@ vm "win-arm64" {
     transport = "ssh_ps"                       # 默认自动 SSH+PowerShell，可选 "fat32_usb" 隔离回退
     auto_start = true
     idle_shutdown_sec = 300
-    labels = ["self-hosted", "windows", "arm64", "qemu", "inno"]
+    labels = ["self-hosted", "windows", "arm64", "vm", "inno"]
 }
 
-# ---- 5. QEMU Windows x64 ----
+# ---- 5. 本地虚拟化 Windows x64 ----
 vm "win-x64" {
     os = "windows"
     arch = "x64"
@@ -304,7 +304,7 @@ vm "win-x64" {
     tpm = true
     disk = "${host.vm_root}/win-x64/disk.qcow2"
     disk_mode = "ephemeral_cow"
-    uefi_code = "/opt/homebrew/share/qemu/edk2-x86_64-code.fd"
+    uefi_code = "/opt/homebrew/share/vm/edk2-x86_64-code.fd"
     uefi_vars = "${host.vm_root}/win-x64/vars.fd"
     ssh_port = 22964
     ssh_key = "${host.vm_root}/win-x64/id_ed25519"
@@ -312,7 +312,7 @@ vm "win-x64" {
     transport = "ssh_ps"
     auto_start = true
     idle_shutdown_sec = 300
-    labels = ["self-hosted", "windows", "x64", "qemu", "tcg", "inno"]
+    labels = ["self-hosted", "windows", "x64", "vm", "tcg", "inno"]
 }
 
 # ---- 6. 交叉编译路由表（供单 Job 矩阵模式与 UI 卡片展示加速路径） ----

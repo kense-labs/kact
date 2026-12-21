@@ -7,8 +7,8 @@
 ## 1. 总体分层架构
 
 新架构不是推倒重写，而是在 `kact` 现有核心引擎之上进行**三项结构性升级**：
-1. **打通执行层**：将 `runner_env.k` 中的 `is_host` 二元分支抽象为统一的 **Executor 接口层**，把现有 Host、Kiri、SSH 和新增的 QEMU / Cross 执行器全部收编到单工作流 DAG 调度之下。
-2. **补齐调度与虚拟化底座**：在 `domain/` 层新增零 I/O 的 **资源预算调度策略**（防 32 GiB 宿主机内存抖动）与 **多标签 Runner 匹配器**，在 `infrastructure/` 层新增 **QEMU Manager**、**Toolchain Env Manager**、**Artifact & Release Manager**。
+1. **打通执行层**：将 `runner_env.k` 中的 `is_host` 二元分支抽象为统一的 **Executor 接口层**，把现有 Host、本地容器运行时、SSH 和新增的 本地虚拟化 / Cross 执行器全部收编到单工作流 DAG 调度之下。
+2. **补齐调度与虚拟化底座**：在 `domain/` 层新增零 I/O 的 **资源预算调度策略**（防 32 GiB 宿主机内存抖动）与 **多标签 Runner 匹配器**，在 `infrastructure/` 层新增 **VM Manager**、**Toolchain Env Manager**、**Artifact & Release Manager**。
 3. **状态持久化与控制台统一**：将 CI/Build/VM/Artifact/Release 状态从临时 `dev_state.db` 剥离至 `$HOME/.kact/build.db`（持久化 WAL），并将 `web_dashboard.k` + `web_dashboard_ci.k` 升级为统一的多模块可视化管理台。
 
 ```mermaid
@@ -43,10 +43,10 @@ flowchart TB
     end
 
     subgraph Infrastructure["Infrastructure Layer (src/infrastructure/)"]
-        QEMU["qemu_manager.k (QMP JSON + swtpm + UEFI + qcow2 CoW)"]
+        本地虚拟化["vm_manager.k (QMP JSON + swtpm + UEFI + qcow2 CoW)"]
         SSH["ssh_transport.k (Step-level SSH/SFTP/PS-Base64 + Multiplexing)"]
         LOCAL["local_executor.k (Host /bin/sh + macOS GUI Keychain Bridge)"]
-        KIRI["kiri_builder.k / kiri.k (Container Executor)"]
+        CONT["container_builder.k / container-runtime.k (Container Executor)"]
         ENV["env_manager.k (Toolchain Probe / Lock / Shared Cache Pool)"]
         STORE["build_store.k (~/.kact/build.db, vms.db, runners.db, artifacts/)"]
         METRICS["host_metrics.k (vm_stat / sysctl / df / QMP Memory Probe)"]
@@ -58,12 +58,12 @@ flowchart TB
     UI --> API
 
     BORD --> WF & RUN & RMATCH & BUDGET & STORE
-    VMAPP --> VMFSM & QEMU & STORE
+    VMAPP --> VMFSM & 本地虚拟化 & STORE
     RELAPP --> RELPOL & GHREL & STORE
 
     RUN --> EXEC & PROTO
-    EXEC --> LOCAL & QEMU & SSH & KIRI
-    QEMU --> SSH & METRICS
+    EXEC --> LOCAL & 本地虚拟化 & SSH & CONT
+    本地虚拟化 --> SSH & METRICS
     BORD --> ENV
 ```
 
@@ -95,7 +95,7 @@ flowchart TB
 |--------|-------------------|------|
 | macOS 系统与桌面常驻 | 7.0 GiB（保留水位） | 不可挤占，保证宿主机响应与 GUI 钥匙串可用 |
 | 本机 Native Rust/LLVM 编译槽位 | 6.0 GiB / 槽 | `darwin-arm64` 或 `darwin-x64`（两者串行，共享 Cargo 缓存） |
-| 单台 QEMU VM 槽位 | `vm.memory_mb`（默认 6.0 GiB + 0.5 GiB 开销） | 含 QEMU TCG JIT 翻译缓冲与 `swtpm` |
+| 单台 本地 VM 槽位 | `vm.memory_mb`（默认 6.0 GiB + 0.5 GiB 开销） | 含 跨架构模拟虚拟机 (TCG) JIT 翻译缓冲与 `swtpm` |
 | **安全并发红线** | **宿主机可用内存保留 ≥ 4 GiB，Swap 增长率 < 阈值** | 实测最多允许 **2 台 6 GiB VM 并行**（13 GiB），或 **1 台 VM + 1 个 Native 编译**（12.5 GiB）；绝不允许 4 台 VM（26 GiB）同时启动 |
 
 #### 调度决策算法
@@ -115,9 +115,9 @@ flowchart TB
 ```k
 // 核心类型设计（纯 K，零外部 C 依赖）
 let EXEC_LOCAL_NATIVE: i32  = 1;  // 本机 macOS/Linux/Windows 原生进程
-let EXEC_QEMU_VM: i32       = 2;  // 本机托管 QEMU 虚拟机（自动管理生命周期 + SSH/QMP）
+let EXEC_本地虚拟化_VM: i32       = 2;  // 本机托管 本地虚拟机（自动管理生命周期 + SSH/QMP）
 let EXEC_SSH_REMOTE: i32    = 3;  // 外部或跳板 SSH 构建节点（复用 ssh_runners.k）
-let EXEC_KIRI_CONTAINER: i32 = 4; // Kiri OCI 容器（复用 kiri.k）
+let EXEC_CONTAINER: i32 = 4; // 本地容器运行时 OCI 容器（复用 container-runtime.k）
 let EXEC_CROSS_BRIDGE: i32  = 5;  // 组合执行器：Stage A 交叉编译节点 + Stage B 目标验证节点
 
 struct RunnerCapabilities {
@@ -126,7 +126,7 @@ struct RunnerCapabilities {
     os: u8[..15] = "",           // macos | linux | windows
     arch: u8[..15] = "",         // arm64 | x64
     accel: u8[..15] = "",        // native | hvf | tcg | container | cross
-    labels: u8[..255] = "",      // CSV: self-hosted,linux,arm64,qemu,hvf
+    labels: u8[..255] = "",      // CSV: self-hosted,linux,arm64,vm,hvf
     max_cpus: i32 = 4,
     ram_mb: i32 = 6144,
     supports_gui: bool = false,  // macOS 登录态签名 / Windows 桌面冒烟
@@ -157,17 +157,17 @@ struct ExecStepRes {
 每个执行器统一实现 9 个标准原语（由 `executor::dispatch_*` 路由）：
 1. `capabilities(runner_id) -> RunnerCapabilities`（能力与平台架构声明）
 2. `health_check(runner_id) -> HealthStatus`（QMP 存活 + SSH 连通 + 磁盘余量 + 工具链探针）
-3. `prepare_session(runner_id, run_id, lease) -> SessionHandle`（必要时自动启动 QEMU VM、恢复干净快照、注入反向 Artifact/Cache 隧道）
+3. `prepare_session(runner_id, run_id, lease) -> SessionHandle`（必要时自动启动 本地 VM、恢复干净快照、注入反向 Artifact/Cache 隧道）
 4. `upload(session, local_path, remote_path, mode)`（支持 git-archive / zstd 流 / virtiofs / SFTP）
 5. `download(session, remote_path, local_path)`（产物与测试报告拉取 + SHA-256 即时校验）
 6. `exec_step(session, req, log_sink) -> ExecStepRes`（流式 stdout/stderr 实时脱敏写入 SQLite + SSE 推送，支持 Windows UTF-16LE Base64 PowerShell）
-7. `cancel(session)`（POSIX `SIGTERM`/`SIGKILL` 进程组，Windows `taskkill /T /F`，QEMU 必要时 QMP reset）
+7. `cancel(session)`（POSIX `SIGTERM`/`SIGKILL` 进程组，Windows `taskkill /T /F`，本地虚拟化 必要时 QMP reset）
 8. `collect_artifacts(session, globs, artifact_store)`（对接 `artifacts.k` 登记 SHA-256 与元数据）
 9. `cleanup_session(session, keep_warm)`（清理临时工作目录、归还 VM Lease、触发空闲关机计时器）
 
-### 2.4 QEMU Manager（本地虚拟化管理）
+### 2.4 VM Manager（本地虚拟化管理）
 
-详细设计见独立文档 [`qemu-runner.md`](./qemu-runner.md)。核心职责：
+详细设计见独立文档 [`vm-runner.md`](./vm-runner.md)。核心职责：
 - 接管 `<vm-root>` 现有 4 台虚拟机（零破坏导入），不再依赖手工 `./vm` / `./winvm` / `./monitor` 脚本。
 - 全面升级为 **QMP JSON Unix Socket** 协议控制（精确查询运行态、内存、热插拔虚拟介质、优雅 ACPI 关机、创建/恢复快照）。
 - 统一管理 `swtpm` 生命周期、UEFI `edk2-*-code.fd` + 独立 `vars.fd`、`qcow2` 基础模板 + CoW 增量盘、SSH 端口池与空闲自动回收。
@@ -184,7 +184,7 @@ struct ExecStepRes {
 
 在复用 `src/artifacts.k`（v4 Twirp+Protobuf+HS256）的基础上，升级为**持久化产物仓库**（默认路径 `$KACT_DATA_DIR/artifacts`，可配置至外置 NVMe）：
 
-- **客户机直连通道**：启动构建时，`artifacts.k` 绑定 `127.0.0.1:<port>`，并通过 QEMU SSH Reverse Forward (`-R 127.0.0.1:<port>:127.0.0.1:<port>`) 注入到 Linux/Windows 客户机环境中的 `ACTIONS_RUNTIME_URL` 和 `ACTIONS_RUNTIME_TOKEN`，使标准 `actions/upload-artifact@v4` 与 `download-artifact@v4` 在 VM 内原样工作。
+- **客户机直连通道**：启动构建时，`artifacts.k` 绑定 `127.0.0.1:<port>`，并通过 本地虚拟化 SSH Reverse Forward (`-R 127.0.0.1:<port>:127.0.0.1:<port>`) 注入到 Linux/Windows 客户机环境中的 `ACTIONS_RUNTIME_URL` 和 `ACTIONS_RUNTIME_TOKEN`，使标准 `actions/upload-artifact@v4` 与 `download-artifact@v4` 在 VM 内原样工作。
 - **结构化元数据索引（`build.db` `artifacts` 表）**：记录 `run_id`、`project`、`git_sha`、`version`、`os`、`arch`、`kind`（`installer` / `archive` / `update_feed` / `sbom` / `checksums` / `test_report` / `log`）、`sha256`、`size_bytes`、`sign_status`（`unsigned` / `adhoc` / `developer_id` / `notarized` / `authenticode`）、`verified`、`retention_days`、`storage_path`。
 - **自动校验与保留策略**：入库即计算并持久化 SHA-256；支持按“保留最近 N 次构建 / 永久保留已发布 Release 资产”自动 GC 清理。
 
@@ -219,7 +219,7 @@ sequenceDiagram
 ### 2.8 Observability（可观测性）
 
 - **实时日志流**：Control API 新增 `GET /api/build/runs/:id/stream`（HTTP SSE 推送），前端断线可凭 `Last-Event-ID`（SQLite `seq`）无缝续传，消除纯轮询延迟。
-- **结构化指标采集**：`host_metrics.k` 每 2 秒采样宿主机 CPU 负载、物理内存（Active/Wired/Compressed/Free）、Swap 使用量、系统盘与外置盘余量、活跃 QEMU 进程 RSS 与 QMP 状态、缓存命中率。
+- **结构化指标采集**：`host_metrics.k` 每 2 秒采样宿主机 CPU 负载、物理内存（Active/Wired/Compressed/Free）、Swap 使用量、系统盘与外置盘余量、活跃 虚拟机进程 RSS 与 QMP 状态、缓存命中率。
 - **耗时分析与错误定位**：自动记录每个 Job/Step 的排队时间、VM 预热时间、传输时间、编译时间、测试时间；日志索引自动标注 `error:` / `FAILED` / `panic` 行号，支持一键跳转下一个错误。
 
 ---
@@ -231,7 +231,7 @@ sequenceDiagram
 | 数据库 / 目录 | 路径 | 生命周期 | 核心表 / 内容 |
 |---------------|------|----------|---------------|
 | **全局持久控制面库** | `$HOME/.kact/build.db`（或 `$KACT_DATA_DIR/build.db`） | **永久持久**（绝不随 `kact up` 删除） | `projects`、`build_runs`、`build_jobs`、`build_steps`、`build_logs`（单行放宽至 4096B + 分块溢出）、`artifacts`、`releases`、`release_assets`、`cache_stats`、`audit_events` |
-| **基础设施注册表** | `$HOME/.kact/runners.db`（已有） + `$HOME/.kact/vms.db`（新增） | **永久持久** | 兼容现有 `ssh_runners` 表；新增 `qemu_vms`、`vm_snapshots`、`vm_leases`、`toolchain_probes` |
+| **基础设施注册表** | `$HOME/.kact/runners.db`（已有） + `$HOME/.kact/vms.db`（新增） | **永久持久** | 兼容现有 `ssh_runners` 表；新增 `vm_vms`、`vm_snapshots`、`vm_leases`、`toolchain_probes` |
 | **大体积二进制数据** | `<external-nvme>/kact-data/`（可配置） | **按保留策略 GC** | `vms/`（指向或兼容现有 `kact-vms`）、`artifacts/`、`cache/`（Actions Cache + sccache + xwin） |
 | **Dev 临时会话库** | `<workspace>/.kact/dev_state.db` | 仅限 `kact up` 期间（保持现有行为） | `dev_session`、`dev_resources`、`dev_logs`、`dev_commands` |
 
@@ -246,15 +246,15 @@ flowchart LR
     SRC --> M1["macOS ARM64\nNative Host (M6)\nBuild -> Sign/Notarize -> Smoke"]
     SRC --> M2["macOS x64\nHost Cross (--target x86_64)\nBuild -> Sign/Notarize -> Rosetta Smoke"]
 
-    SRC --> L1["Linux ARM64\nQEMU krun-arm64 (HVF)\nBuild -> Package -> Smoke"]
-    SRC --> L2A["Linux x64 [Stage A]\nQEMU krun-arm64 (HVF)\nClang+Sysroot Cross Compile"]
-    L2A -->|"zstd binary (~70MB)"| L2B["Linux x64 [Stage B]\nQEMU krun-amd64 (TCG)\nnode-gyp -> AppImage/tar.gz -> Smoke"]
+    SRC --> L1["Linux ARM64\n本地虚拟化 krun-arm64 (HVF)\nBuild -> Package -> Smoke"]
+    SRC --> L2A["Linux x64 [Stage A]\n本地虚拟化 krun-arm64 (HVF)\nClang+Sysroot Cross Compile"]
+    L2A -->|"zstd binary (~70MB)"| L2B["Linux x64 [Stage B]\n本地虚拟化 krun-amd64 (TCG)\nnode-gyp -> AppImage/tar.gz -> Smoke"]
 
-    SRC --> W1A["Windows ARM64 [Stage A]\nQEMU krun-arm64 (HVF)\ncargo-xwin aarch64-msvc"]
-    W1A -->|"portable ZIP + SHA256"| W1B["Windows ARM64 [Stage B]\nQEMU win-ARM64\nISCC -> Silent Install -> Smoke -> Uninstall"]
+    SRC --> W1A["Windows ARM64 [Stage A]\n本地虚拟化 krun-arm64 (HVF)\ncargo-xwin aarch64-msvc"]
+    W1A -->|"portable ZIP + SHA256"| W1B["Windows ARM64 [Stage B]\n本地虚拟化 win-ARM64\nISCC -> Silent Install -> Smoke -> Uninstall"]
 
-    SRC --> W2A["Windows x64 [Stage A]\nQEMU krun-arm64 (HVF)\ncargo-xwin x86_64-msvc"]
-    W2A -->|"portable ZIP + SHA256"| W2B["Windows x64 [Stage B]\nQEMU win-x64 (TCG)\nISCC -> Silent Install -> Smoke -> Uninstall"]
+    SRC --> W2A["Windows x64 [Stage A]\n本地虚拟化 krun-arm64 (HVF)\ncargo-xwin x86_64-msvc"]
+    W2A -->|"portable ZIP + SHA256"| W2B["Windows x64 [Stage B]\n本地虚拟化 win-x64 (TCG)\nISCC -> Silent Install -> Smoke -> Uninstall"]
 
     M1 & M2 & L1 & L2B & W1B & W2B --> ART["Local Artifact Store\nSHA-256 + SBOM + Reports"]
     ART --> REL["2-Phase Release Manager\nBinaries -> Verify -> Feeds -> Public Probe"]
@@ -266,14 +266,14 @@ flowchart LR
 
 | 风险域 | 防护机制 | 实现锚点 |
 |--------|----------|----------|
-| **不可信工作流隔离** | 默认策略：非信任仓库或含 `pull_request` 的工作流禁止运行在 Host Native Runner，强制路由至隔离 QEMU CoW 快照盘或 Kiri 限制容器（`--container-options-policy=restrict --container-daemon-socket=-`）。 | `docker_policy.k` + `runner_match_ctx.k` |
-| **VM 与宿主机文件边界** | **禁止**把宿主机 `$HOME` 或 `/` 挂载进 VM；仅传递白名单源码包（类似 `kcode/scripts/qemu-package.sh:L54` 的 `git ls-files` 白名单）或单一隔离构建目录；SSH 端口严格绑定 `127.0.0.1` 并禁用端口转发（`-o ClearAllForwardings=yes`）。 | `qemu_manager.k` + `ssh_transport.k` |
+| **不可信工作流隔离** | 默认策略：非信任仓库或含 `pull_request` 的工作流禁止运行在 Host Native Runner，强制路由至隔离 本地虚拟化 CoW 快照盘或 本地容器运行时 限制容器（`--container-options-policy=restrict --container-daemon-socket=-`）。 | `docker_policy.k` + `runner_match_ctx.k` |
+| **VM 与宿主机文件边界** | **禁止**把宿主机 `$HOME` 或 `/` 挂载进 VM；仅传递白名单源码包（类似 `kcode/scripts/vm-package.sh:L54` 的 `git ls-files` 白名单）或单一隔离构建目录；SSH 端口严格绑定 `127.0.0.1` 并禁用端口转发（`-o ClearAllForwardings=yes`）。 | `vm_manager.k` + `ssh_transport.k` |
 | **SSH 密钥与主机指纹管理** | 每台 VM 生成独立 Ed25519 密钥对（`0600` 权限，位于 `<vm-dir>/id_ed25519`）与独立 `known_hosts`；执行器强制 `StrictHostKeyChecking=yes` + 校验解析地址为 `127.0.0.1`（防 DNS/别名劫持）。 | `ssh_transport.k` |
 | **GitHub Token 管理** | 优先读取运行时环境变量或 `gh auth token`（经 macOS Keychain），绝不写入 `build.db`、日志或工作流文件；发布权限仅在 Release 阶段按需注入，构建步骤默认最小只读权限或无 Token。 | `cli.k` + `github_release.k` |
 | **macOS 签名证书与 GUI 钥匙串** | 登录态钥匙串在纯后台/SSH 会话中处于锁定状态（`kstudio/docs/packaging.md:L66`）。`local_executor.k` 仅接受证书名 `IDENTITY` 与 `NOTARY_PROFILE` 名称，签名私钥永不导出；当检测到非 GUI 会话时自动阻断签名并提示用户或通过显式授权的 GUI 桥接执行。 | `local_executor.k` + `env_manager.k` |
 | **Windows 签名证书** | 区分“开发/测试无签名构建”与“正式发布 Authenticode 签名”；正式发布阶段支持在宿主机（`osslsigncode` / HSM / 云 KMS）或受控 Windows 签名 VM 内注入短期凭证，私钥不落盘到测试 VM 镜像中。 | `release_service.k` |
 | **日志敏感信息脱敏** | 复用 `logger::add_mask` + `mask_text`（长串优先替换，防子串逃逸），并扩展到 `build_store::append_log` 写入前与 SSE 输出前双道脱敏，自动注册 `GITHUB_TOKEN`、所有 `.secrets`、Apple App-Specific Password 及私钥头特征。 | `logger.k` + `build_store.k` |
 | **构建缓存污染防护** | 缓存 Key 强制绑定 `(project, target_triple, rust_toolchain, lockfile_sha256, trust_tier)`；不可信 PR 分支仅可读主干缓存（Read-Only），禁止回写公共缓存池。 | `artifactcache.k` + `env_manager.k` |
-| **镜像来源与完整性校验** | 所有 Ubuntu Cloud Image、Windows ESD/ISO、OVMF 固件与工具链下载均须通过 `SHA256SUMS` 校验（拒绝无校验和来源）；公开仓库绝不提交主机名、绝对路径、密码、密钥或 TPM 状态。 | `qemu_manager.k` |
-| **中断恢复与宿主机重启自愈** | `kact` 启动时扫描 `build.db` 中处于 `running` 的历史任务与 `vms.db` 中记录的 QEMU PID：存活 PID 重新接管监控，已消失 PID 标记为 `interrupted`（可一键“从中断步骤恢复”），并自动回收孤儿 `swtpm` 与残留租约。 | `build_orchestrator.k` + `vm_service.k` |
+| **镜像来源与完整性校验** | 所有 Ubuntu Cloud Image、Windows ESD/ISO、OVMF 固件与工具链下载均须通过 `SHA256SUMS` 校验（拒绝无校验和来源）；公开仓库绝不提交主机名、绝对路径、密码、密钥或 TPM 状态。 | `vm_manager.k` |
+| **中断恢复与宿主机重启自愈** | `kact` 启动时扫描 `build.db` 中处于 `running` 的历史任务与 `vms.db` 中记录的 本地虚拟化 PID：存活 PID 重新接管监控，已消失 PID 标记为 `interrupted`（可一键“从中断步骤恢复”），并自动回收孤儿 `swtpm` 与残留租约。 | `build_orchestrator.k` + `vm_service.k` |
 | **控制面网络安全** | 沿用 `control_api.k:L176-L221` 的本地 loopback 绑定、Host 头白名单、Origin 校验、`X-Kact-Control: 1` 头强制要求；发布等高危变更操作增加显式二次确认令牌。 | `control_api.k` |

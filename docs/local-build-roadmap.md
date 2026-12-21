@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     P0["Phase 0 [P0]\n架构审计与基线"] --> P1["Phase 1 [P0]\n统一 Runner/Executor\n& 持久 build.db"]
-    P1 --> P2["Phase 2 [P0]\nQEMU 生命周期\n与模板管理"]
+    P1 --> P2["Phase 2 [P0]\n虚拟机生命周期\n与模板管理"]
     P2 --> P3["Phase 3 [P0]\n跨平台矩阵与\n32GiB 内存调度"]
     P3 --> P4["Phase 4 [P1]\n构建中心与\n实时日志页面"]
     P2 --> P5["Phase 5 [P1]\n虚拟机与环境\n管理页面"]
@@ -44,7 +44,7 @@ flowchart LR
 
 ### Phase 1：统一 Runner / Executor 接口与多标签路由 `[P0]`
 
-- **目标**：消除 `runner_env.k`（仅 Host/Kiri）与 `ssh_runners.k`（整包远端 `kact`）的割裂，实现单工作流内多 Job 异构执行。
+- **目标**：消除 `runner_env.k`（仅 Host/本地容器运行时）与 `ssh_runners.k`（整包远端 `kact`）的割裂，实现单工作流内多 Job 异构执行。
 - **具体任务**：
   1. 在 `domain/` 新增多标签集合匹配器 `runner_match_ctx.k`（支持 `runs-on: [self-hosted, ${{ matrix.os }}, ${{ matrix.arch }}]` 全标签匹配，兼容旧 `-P` 映射）。
   2. 新增统一 `src/executor.k` 分发层，抽象 `prepare_session` / `upload` / `download` / `exec_step` / `cancel` / `collect_artifacts` / `cleanup_session`。
@@ -61,23 +61,23 @@ flowchart LR
 
 ---
 
-### Phase 2：QEMU 生命周期、QMP 与模板管理 `[P0]`
+### Phase 2：虚拟机生命周期、QMP 与模板管理 `[P0]`
 
 - **目标**：将 `<vm-root>` 全部手工脚本（`vm`/`winvm`/`monitor`/`fat`/`verify`）收编为纯 K `kact vm` 托管基础设施，零破坏接管现有 4 台 VM。
 - **具体任务**：
   1. 实现纯 K 零 I/O 状态机 `src/domain/vm_fsm_ctx.k`（`Created`/`Provisioning`/`Stopped`/`Starting`/`Ready`/`Busy`/`Stopping`/`Error` + 租约与空闲回收规则）。
-  2. 实现纯 K QMP JSON 客户端 `src/infrastructure/qemu_qmp.k`（Unix Socket 握手、`query-status`、`system_powerdown`、`screendump`、`blockdev-add`）。
-  3. 实现 `src/infrastructure/qemu_manager.k` & `src/application/vm_service.k`：统一托管 QEMU、`swtpm` 2.0、UEFI `pflash`、独立 `known_hosts`、`qcow2` 快照与 CoW Overlay 盘、空闲自动关机、外置盘安全停机（`kact vm stop --all`）。
+  2. 实现纯 K QMP JSON 客户端 `src/infrastructure/vm_qmp.k`（Unix Socket 握手、`query-status`、`system_powerdown`、`screendump`、`blockdev-add`）。
+  3. 实现 `src/infrastructure/vm_manager.k` & `src/application/vm_service.k`：统一托管 本地虚拟化、`swtpm` 2.0、UEFI `pflash`、独立 `known_hosts`、`qcow2` 快照与 CoW Overlay 盘、空闲自动关机、外置盘安全停机（`kact vm stop --all`）。
   4. 实现 `kact vm import`（零破坏导入现有 4 台 VM）与 `kact vm create`（Linux `cloud-init` / Windows `autounattend.xml` + `SHA256SUMS` 校验）。
-  5. 实现 `QemuExecutor` 接入 `src/executor.k`（含按需自动启动 VM + 归还租约）。
+  5. 实现 `VmExecutor` 接入 `src/executor.k`（含按需自动启动 VM + 归还租约）。
 - **涉及源码文件**：`src/executor.k`、`src/interfaces/cli_router.k`、`src/infrastructure/kcl_loader.k`
-- **新增模块**：`src/domain/vm_fsm_ctx.k`、`src/infrastructure/qemu_qmp.k`、`src/infrastructure/qemu_manager.k`、`src/application/vm_service.k`、`src/infrastructure/infra_config.k`
+- **新增模块**：`src/domain/vm_fsm_ctx.k`、`src/infrastructure/vm_qmp.k`、`src/infrastructure/vm_manager.k`、`src/application/vm_service.k`、`src/infrastructure/infra_config.k`
 - **接口与数据结构**：`VmSpec`、`VmRuntimeState`、`VmLease`、`QmpResponse`、`VmSnapshot`；CLI 子命令 `kact vm list|import|create|start|stop|restart|status|snapshot|restore|console|ssh|stop-all`
 - **前置依赖**：Phase 1
 - **工作量估算**：6–8 人日
 - **风险**：Windows `swtpm` 或 `vars.fd` 异常锁死导致重启失败 → 实现启动前孤儿进程清理 + QMP 超时保护 + `vars.fd` 备份恢复。
-- **验收标准**：`kact vm import` 无损接管现有 4 台 VM；`kact vm start/stop/snapshot/restore` 在 Linux 与 Windows VM 上实测 100% 通过；关闭全部 VM 后零残留 `qemu`/`swtpm` 进程。
-- **可独立交付成果**：全自动托管 QEMU 虚拟机管理器与 `QemuExecutor`。
+- **验收标准**：`kact vm import` 无损接管现有 4 台 VM；`kact vm start/stop/snapshot/restore` 在 Linux 与 Windows VM 上实测 100% 通过；关闭全部 VM 后零残留 `vm`/`swtpm` 进程。
+- **可独立交付成果**：全自动托管 本地虚拟机管理器与 `VmExecutor`。
 
 ---
 
@@ -85,7 +85,7 @@ flowchart LR
 
 - **目标**：实现 32 GiB 宿主机安全内存调度、节点级 DAG 流式派发、交叉编译自动路由与失败步骤断点恢复。
 - **具体任务**：
-  1. 实现宿主机遥测采集 `src/infrastructure/host_metrics.k`（macOS `vm_stat`/`sysctl`/`df`/活跃 QEMU RSS）。
+  1. 实现宿主机遥测采集 `src/infrastructure/host_metrics.k`（macOS `vm_stat`/`sysctl`/`df`/活跃 本地虚拟化 RSS）。
   2. 实现领域层 `src/domain/resource_budget_ctx.k`（32 GiB RAM/Swap/磁盘硬预算准入、VM Lease 复用优先级、波次排程）。
   3. 改造 `runner.k` 从 Stage 屏障改为**节点级就绪队列** + `build_steps` 持久化检查点 + `kact build --resume <run_id>` 断点恢复。
   4. 支持 `~/.kact/infra.kcl` 的 `cross_route` 声明与 `kact build` 一键多架构触发。
@@ -120,7 +120,7 @@ flowchart LR
 
 ### Phase 5：虚拟机管理与构建环境管理页面 `[P1]`
 
-- **目标**：将 QEMU 虚拟机生命周期、9 步创建向导与跨节点工具链环境治理全面可视化。
+- **目标**：将 本地虚拟机生命周期、9 步创建向导与跨节点工具链环境治理全面可视化。
 - **具体任务**：
   1. 新增 `src/infrastructure/env_manager.k`（探测 Rust/K/LLVM/Zig/Bun/Node/xwin/Inno/sysroot/macOS SDK 版本、生成环境锁文件与漂移报告）。
   2. 在 `control_api.k` 新增 `/api/vms/*` 与 `/api/envs/*` 路由。
@@ -144,7 +144,7 @@ flowchart LR
   2. 支持 `batch_targets` 合并单次 `krun-arm64` 作业（共享 proc-macro 编译），同时修复 KStudio 双目标重复编译。
   3. 引入 `zstd -3` 产物压缩传输、增量源码同步（`rsync`/`git bundle`）、VM 提前 90s 预热、VirtIO-Net Windows 驱动模板升级与 `win-ARM64` 受控 HVF 探针测试。
   4. 新增 UI「缓存管理」页面与 `kact cache stats/prune`。
-- **涉及源码文件**：`src/artifactcache.k`、`src/infrastructure/qemu_manager.k`、`src/infrastructure/ssh_transport.k`、`src/application/build_orchestrator.k`
+- **涉及源码文件**：`src/artifactcache.k`、`src/infrastructure/vm_manager.k`、`src/infrastructure/ssh_transport.k`、`src/application/build_orchestrator.k`
 - **新增模块**：`src/infrastructure/cache_pool.k`、`src/interfaces/web_cache_console.k`
 - **前置依赖**：Phase 3、Phase 5
 - **工作量估算**：5–7 人日
@@ -177,11 +177,11 @@ flowchart LR
 
 - **目标**：按 [`kstudio-migration.md`](./kstudio-migration.md) 将 KStudio 6 架构构建与发布平稳迁移到 `kact` 统一平台，且保留旧脚本作为回退直至正式版验证通过。
 - **具体任务**：
-  1. 修复 `kstudio/port/tools/qemu-win-stage:L23` 双目标重复编译 Bug。
+  1. 修复 `kstudio/port/tools/vm-win-stage:L23` 双目标重复编译 Bug。
   2. 新增标准 `.github/workflows/cross-build.yml` 与可选 `.kact/build.kcl`。
-  3. 将 KStudio Windows Stage B 从手工 FAT32 USB 盘迁移至自动 SSH + PowerShell（保留 `qemu-media` 作为离线兜底）。
+  3. 将 KStudio Windows Stage B 从手工 FAT32 USB 盘迁移至自动 SSH + PowerShell（保留 `vm-media` 作为离线兜底）。
   4. 跑通 KStudio 全部 6 架构候选构建、macOS Developer ID 签名公证与 Draft Release 验收。
-- **涉及源码文件**：`kstudio/port/tools/qemu-win-stage`、`kstudio/.github/workflows/cross-build.yml`（新增）、`kstudio/.kact/build.kcl`（新增）
+- **涉及源码文件**：`kstudio/port/tools/vm-win-stage`、`kstudio/.github/workflows/cross-build.yml`（新增）、`kstudio/.kact/build.kcl`（新增）
 - **前置依赖**：Phase 4、Phase 5、Phase 6、Phase 7
 - **工作量估算**：4–5 人日
 - **风险**：macOS 签名钥匙串在后台线程锁定 → 使用 `local_executor.k` GUI 会话桥接并严格校验 `codesign --verify --deep --strict` + `spctl`。
@@ -194,7 +194,7 @@ flowchart LR
 
 - **目标**：验证平台通用性，将 KCode 与纯 K 生态项目（`kact` 自身、`krun`、`kfik`、`kchat`）以极简配置接入。
 - **具体任务**：
-  1. 迁移 `kcode/scripts/kact-{macos,qemu}.yml` 与 `qemu-package.sh` 至标准 `cross-build.yml`，与 KStudio 共享同一套 `krun-arm64`/`krun-amd64`/`win-*` VM 与 `sccache` 缓存池。
+  1. 迁移 `kcode/scripts/kact-{macos,vm}.yml` 与 `vm-package.sh` 至标准 `cross-build.yml`，与 KStudio 共享同一套 `krun-arm64`/`krun-amd64`/`win-*` VM 与 `sccache` 缓存池。
   2. 为 `kact`、`krun`、`kfik` 提供 <30 行纯 K 跨平台构建模板，替代手工发版。
   3. 在 KCode 中增加轻量“打开 kact 构建控制台”入口（内嵌 Webview 指向 `:10350`）。
 - **涉及源码文件**：`kcode/.github/workflows/cross-build.yml`、`kact/.github/workflows/local-release.yml`
@@ -224,12 +224,12 @@ flowchart LR
 
 | 优先级 | 包含阶段 | 预估总工期 | 核心里程碑 |
 |--------|----------|-----------|------------|
-| **P0（立即可动）** | Phase 0、1、2、3 | ~18–23 人日 | `build.db` 持久化 + 统一 Executor + 托管 QEMU（零破坏接管 4 VM）+ 32 GiB 内存感知六架构 CLI 构建 |
+| **P0（立即可动）** | Phase 0、1、2、3 | ~18–23 人日 | `build.db` 持久化 + 统一 Executor + 托管 本地虚拟化（零破坏接管 4 VM）+ 32 GiB 内存感知六架构 CLI 构建 |
 | **P1（产品化闭环）** | Phase 4、5、6、7、8 | ~25–31 人日 | `:10350` 完整可视化构建中心 + VM/环境/发布页面 + 缓存提速 + KStudio 正式迁移 |
 | **P2（生态扩张与加固）** | Phase 9、10 | ~8–10 人日 | KCode / KAct / KRun / KFik 接入 + 真实 E2E 3 轮压测 + TLA+ 验证 |
 
 ### 推荐立刻启动的第一阶段任务（Week 1 最小高价值切片）
 
-1. **P0-1（1 天）**：在 KStudio 中先行修复 `kstudio/port/tools/qemu-win-stage:L23` 的双目标重复编译 Bug（最小 1 行改动，立省 ~50% Windows 编译耗时）。
+1. **P0-1（1 天）**：在 KStudio 中先行修复 `kstudio/port/tools/vm-win-stage:L23` 的双目标重复编译 Bug（最小 1 行改动，立省 ~50% Windows 编译耗时）。
 2. **P0-2（2 天）**：在 `kact` 中拆分持久化 `build_store.k`（`$HOME/.kact/build.db`），彻底解决 `kact up` 重启清空 CI 运行历史与日志的问题。
 3. **P0-3（3 天）**：在 `kact` 中实现 `src/domain/runner_match_ctx.k`（`runs-on` 多标签集合匹配）与 `src/executor.k` 统一执行器骨架，打通 Host + SSH 步级异构执行与 Artifact v4 反向隧道。

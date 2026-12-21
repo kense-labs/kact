@@ -267,7 +267,7 @@ pre.code{margin:0;padding:12px;border-radius:var(--radius);background:var(--log-
 <div class="modal-bg" id="vm-wiz-modal" onclick="if(event.target===this)closeModal('vm-wiz-modal')">
   <div class="modal">
     <div class="modal-h">
-      <h3 id="wiz-title">创建 QEMU 虚拟机向导（9 步）</h3>
+      <h3 id="wiz-title">创建 本地虚拟机向导（9 步）</h3>
       <button class="btn sm ghost icon" onclick="closeModal('vm-wiz-modal')">✕</button>
     </div>
     <div class="modal-b" id="wiz-body"></div>
@@ -312,7 +312,7 @@ pre.code{margin:0;padding:12px;border-radius:var(--radius);background:var(--log-
 <script>
 // =========================================================================
 // MOCK STATE — Explicitly labeled SIMULATED DATA (grounded in real hardware
-// topology: Apple M6 12-core / 32 GiB RAM / 4 QEMU VMs / KStudio v0.3.32)
+// topology: Apple M6 12-core / 32 GiB RAM / 4 本地 VMs / KStudio v0.3.32)
 // =========================================================================
 let LANG = 'zh';
 let CUR_PAGE = 'dashboard';
@@ -340,7 +340,7 @@ const HOST = {
   sysDiskTotalGb: 460,
   extDiskFreeTb: 6.6,
   extDiskTotalTb: 7.5,
-  qemuVersion: '11.1.3',
+  vmVersion: '11.1.3',
   klangVersion: '0.8.5',
   swtpmVersion: '0.10.2'
 };
@@ -348,9 +348,9 @@ const HOST = {
 const TARGETS = [
   { id:'darwin-arm64', os:'macos', name:'macOS ARM64', arch:'arm64', env:'Native Host', accel:'Native', badge:'ok', ready:true, last:'succeeded', etaMin:4, artifacts:'DMG · ZIP · SBOM', ramGb:5.5, selected:true, progress:100, runner:'macos-local' },
   { id:'darwin-x64',   os:'macos', name:'macOS Intel', arch:'x64',   env:'Cross + Rosetta 2', accel:'Cross Compile', badge:'ok', ready:true, last:'succeeded', etaMin:5, artifacts:'DMG · ZIP · SBOM', ramGb:5.5, selected:true, progress:100, runner:'macos-local' },
-  { id:'win32-arm64',  os:'windows', name:'Windows ARM64', arch:'arm64', env:'HVF Cross → win-ARM64', accel:'QEMU TCG', badge:'warn', ready:true, last:'succeeded', etaMin:11, artifacts:'EXE · ZIP · Feed', ramGb:6.0, selected:true, progress:68, runner:'win-arm64', cross:'krun-arm64' },
-  { id:'win32-x64',    os:'windows', name:'Windows x64', arch:'x64',   env:'HVF Cross → win-x64', accel:'QEMU TCG', badge:'warn', ready:true, last:'running', etaMin:14, artifacts:'EXE · ZIP · Feed', ramGb:6.0, selected:true, progress:42, runner:'win-x64', cross:'krun-arm64' },
-  { id:'linux-arm64',  os:'linux', name:'Linux ARM64', arch:'arm64', env:'QEMU krun-arm64', accel:'QEMU HVF', badge:'live', ready:true, last:'succeeded', etaMin:5, artifacts:'AppImage · tar.gz', ramGb:6.0, selected:true, progress:100, runner:'krun-arm64' },
+  { id:'win32-arm64',  os:'windows', name:'Windows ARM64', arch:'arm64', env:'HVF Cross → win-ARM64', accel:'跨架构模拟虚拟机 (TCG)', badge:'warn', ready:true, last:'succeeded', etaMin:11, artifacts:'EXE · ZIP · Feed', ramGb:6.0, selected:true, progress:68, runner:'win-arm64', cross:'krun-arm64' },
+  { id:'win32-x64',    os:'windows', name:'Windows x64', arch:'x64',   env:'HVF Cross → win-x64', accel:'跨架构模拟虚拟机 (TCG)', badge:'warn', ready:true, last:'running', etaMin:14, artifacts:'EXE · ZIP · Feed', ramGb:6.0, selected:true, progress:42, runner:'win-x64', cross:'krun-arm64' },
+  { id:'linux-arm64',  os:'linux', name:'Linux ARM64', arch:'arm64', env:'本地虚拟化 krun-arm64', accel:'硬件加速虚拟机 (HVF)', badge:'live', ready:true, last:'succeeded', etaMin:5, artifacts:'AppImage · tar.gz', ramGb:6.0, selected:true, progress:100, runner:'krun-arm64' },
   { id:'linux-x64',    os:'linux', name:'Linux x64', arch:'x64',   env:'HVF Cross → krun-amd64', accel:'HVF→TCG', badge:'live', ready:true, last:'succeeded', etaMin:7, artifacts:'AppImage · tar.gz', ramGb:4.0, selected:true, progress:100, runner:'krun-amd64', cross:'krun-arm64' }
 ];
 
@@ -418,9 +418,9 @@ const SIM_LOG_STREAM = [
   { ts:'15:28:04', job:'build-macos-arm64', step:'Build & Sign', lv:'ok',   msg:'✓ codesign --verify --deep --strict + spctl --assess PASS · KStudio-0.3.33-darwin-arm64.zip (139.8 MB)' },
   { ts:'15:28:12', job:'cross-linux-x64', step:'Cross Compile', lv:'info', msg:'[krun-arm64 HVF] clang --target=x86_64-linux-gnu --sysroot=/mnt/kact-cache/sysroot-x64 -fuse-ld=lld' },
   { ts:'15:31:41', job:'cross-linux-x64', step:'Cross Compile', lv:'ok',   msg:'✓ Uploaded stage-linux-x64-bin (74.2 MB zstd) -> local Artifact v4 server (10.0.2.2:18443)' },
-  { ts:'15:31:45', job:'pkg-linux-x64', step:'Linux x64 Verify', lv:'info', msg:'[qemu] Booting krun-amd64 (CoW overlay from ubuntu-2404-amd64-pkg.qcow2) · QMP ready in 11.4s' },
+  { ts:'15:31:45', job:'pkg-linux-x64', step:'Linux x64 Verify', lv:'info', msg:'[vm] Booting krun-amd64 (CoW overlay from ubuntu-2404-amd64-pkg.qcow2) · QMP ready in 11.4s' },
   { ts:'15:34:43', job:'pkg-linux-x64', step:'Linux x64 Verify', lv:'ok',   msg:'✓ KStudio-0.3.33-linux-x64.AppImage --appimage-extract-and-run --version PASS (2m 58s in TCG)' },
-  { ts:'15:34:45', job:'scheduler', step:'Resource Budget', lv:'info', msg:'[qemu] Stopping idle krun-amd64 (reclaimed 4.0 GiB RAM) -> admitting win-arm64 & win-x64' },
+  { ts:'15:34:45', job:'scheduler', step:'Resource Budget', lv:'info', msg:'[vm] Stopping idle krun-amd64 (reclaimed 4.0 GiB RAM) -> admitting win-arm64 & win-x64' },
   { ts:'15:34:50', job:'cross-win-arm64', step:'Win Cross Stage', lv:'info', msg:'[krun-arm64 HVF] Single-target cargo gc xwin build --target aarch64-pc-windows-msvc (fixed dual-target bug!)' },
   { ts:'15:35:02', job:'cross-win-arm64', step:'Win Cross Stage', lv:'ok',   msg:'✓ llvm-readobj --coff-imports: 0 dynamic vcruntime/msvcp imports (+crt-static verified)' },
   { ts:'15:35:05', job:'cross-win-x64', step:'Win Cross Stage', lv:'info', msg:'[krun-arm64 HVF] Single-target cargo gc xwin build --target x86_64-pc-windows-msvc (GPUI_FXC_PATH verified)' },
@@ -558,7 +558,7 @@ function renderSidebar(){
   }
   html += `<div class="nav-foot mono">
     <div>kact v0.4.0 → v1.0 plan</div>
-    <div>QEMU ${HOST.qemuVersion} · klang ${HOST.klangVersion}</div>
+    <div>本地虚拟化 ${HOST.vmVersion} · klang ${HOST.klangVersion}</div>
   </div>`;
   el.innerHTML = html;
 }
@@ -598,7 +598,7 @@ function renderDashboard(){
       <div class="kpi"><div class="kpi-k"><span>运行中任务</span><span class="dot live"></span></div><div class="kpi-v">${running}</div><div class="kpi-s">1 项队列等待内存槽位</div></div>
       <div class="kpi"><div class="kpi-k"><span>近 30 次成功率</span><span class="chip ok">+4.2%</span></div><div class="kpi-v">93.3%</div><div class="kpi-s">28 成功 · 2 失败 (Win TCG)</div></div>
       <div class="kpi"><div class="kpi-k"><span>六架构平均耗时</span></div><div class="kpi-v">29m 14s</div><div class="kpi-s">优化后温构建目标 ≤30m</div></div>
-      <div class="kpi"><div class="kpi-k"><span>活跃 Runner / VM</span></div><div class="kpi-v">${VMS.filter(v=>v.status==='running').length+1} / 5</div><div class="kpi-s">1 Native · ${VMS.filter(v=>v.status==='running').length} QEMU 运行中</div></div>
+      <div class="kpi"><div class="kpi-k"><span>活跃 Runner / VM</span></div><div class="kpi-v">${VMS.filter(v=>v.status==='running').length+1} / 5</div><div class="kpi-s">1 Native · ${VMS.filter(v=>v.status==='running').length} 本地虚拟化 运行中</div></div>
       <div class="kpi"><div class="kpi-k"><span>编译缓存命中率</span></div><div class="kpi-v">84.2%</div><div class="kpi-s">sccache + Cargo + xwin 共享</div></div>
     </div>
 
@@ -614,12 +614,12 @@ function renderDashboard(){
         <div class="mem-bar">
           <div class="mem-seg" style="width:${osP}%;background:var(--muted)" title="macOS 常驻 ${HOST.ramOsGb} GiB"></div>
           <div class="mem-seg" style="width:${natP}%;background:var(--info)" title="Native 构建 ${HOST.ramNativeGb} GiB"></div>
-          <div class="mem-seg" style="width:${vmP}%;background:var(--warning)" title="QEMU VMs ${vmRam} GiB"></div>
+          <div class="mem-seg" style="width:${vmP}%;background:var(--warning)" title="本地 VMs ${vmRam} GiB"></div>
         </div>
         <div class="mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--text-secondary)">
           <span>■ macOS 系统 ${HOST.ramOsGb} GiB</span>
           <span style="color:var(--info)">■ Native 编译 ${HOST.ramNativeGb} GiB</span>
-          <span style="color:var(--warning)">■ QEMU VMs ${vmRam.toFixed(1)} GiB (${VMS.filter(v=>v.status==='running').length} 台活跃，安全上限 ≤2 台)</span>
+          <span style="color:var(--warning)">■ 本地 VMs ${vmRam.toFixed(1)} GiB (${VMS.filter(v=>v.status==='running').length} 台活跃，安全上限 ≤2 台)</span>
           <span style="color:var(--success)">□ 剩余可用 ${freeRam} GiB</span>
         </div>
         <div class="grid-2" style="margin-top:4px">
@@ -865,7 +865,7 @@ function renderDetail(){
             ${stage0.map(j=>dagNodeHtml(j)).join('')}
           </div>
           ${stage1.length ? `<div class="dag-col">
-            <div class="dag-col-h">Stage 1 · 目标架构 QEMU 封装与原生测试</div>
+            <div class="dag-col-h">Stage 1 · 目标架构 本地虚拟化 封装与原生测试</div>
             ${stage1.map(j=>dagNodeHtml(j)).join('')}
           </div>` : ''}
           <div class="dag-col">
@@ -1055,7 +1055,7 @@ function renderVms(){
   <div class="page-head">
     <div class="page-h-l">
       <h1 class="page-title">虚拟机管理 Virtual Machines</h1>
-      <span class="chip mono">QEMU ${HOST.qemuVersion} · swtpm ${HOST.swtpmVersion}</span>
+      <span class="chip mono">本地虚拟化 ${HOST.vmVersion} · swtpm ${HOST.swtpmVersion}</span>
     </div>
     <div class="page-h-r">
       <div class="tabs">
@@ -1171,7 +1171,7 @@ function renderWiz(){
     `<div class="grid-3"><div class="field"><label>vCPU</label><input class="inp mono" type="number" value="${WIZ.vcpus}" oninput="WIZ.vcpus=+this.value"></div><div class="field"><label>内存 (GiB)</label><input class="inp mono" type="number" value="${WIZ.ramGb}" oninput="WIZ.ramGb=+this.value"></div><div class="field"><label>虚拟磁盘 (GiB)</label><input class="inp mono" type="number" value="${WIZ.diskGb}" oninput="WIZ.diskGb=+this.value"></div></div><div class="alert warn">宿主机总内存 32 GiB，单台推荐 4–6 GiB 并挂载独立持久化缓存盘。</div>`,
     `<div class="grid-2"><div class="field"><label>本地 SSH 映射端口 (127.0.0.1)</label><input class="inp mono" type="number" value="${WIZ.port}" oninput="WIZ.port=+this.value"></div><div class="field"><label>密钥认证</label><input class="inp mono" value="自动生成独立 Ed25519 + 隔离 known_hosts" disabled></div></div>`,
     `<div style="display:flex;gap:8px;flex-wrap:wrap">${['rust','cargo-xwin','llvm-20','zig-0.17.1','bun-1.4.5','node-24','linux-x64-sysroot','inno-setup-6','klang-0.8.5'].map(t=>`<button class="btn sm ${WIZ.tools.includes(t)?'active-pill':''}" onclick="WIZ.tools.includes('${t}')?WIZ.tools=WIZ.tools.filter(x=>x!=='${t}'):WIZ.tools.push('${t}');renderWiz()">${t}</button>`).join('')}</div>`,
-    `<pre class="code">[seed.iso] 生成 cloud-init / autounattend.xml 完成\n[qemu] 正在后台执行无人值守安装与工具链部署（模拟日志）...\n[provision] Installed: ${WIZ.tools.join(', ')}\n[provision] Done in 142s</pre>`,
+    `<pre class="code">[seed.iso] 生成 cloud-init / autounattend.xml 完成\n[vm] 正在后台执行无人值守安装与工具链部署（模拟日志）...\n[provision] Installed: ${WIZ.tools.join(', ')}\n[provision] Done in 142s</pre>`,
     `<div class="alert ok">✓ QMP 握手正常 · ✓ SSH 127.0.0.1:${WIZ.port} 连通 · ✓ 架构匹配 (${WIZ.arch}) · ✓ 全部锁定工具版本一致</div>`,
     `<div class="field"><label>模板与 Runner 名称</label><input class="inp mono" value="${esc(WIZ.tplName)}" oninput="WIZ.tplName=this.value"></div><div class="alert info">保存后将锁定只读基础 <code>qcow2</code> 模板，并自动注册 Runner 标签至 <code>~/.kact/infra.kcl</code>。</div>`
   ];
@@ -1193,7 +1193,7 @@ function renderEnvs(){
       <span class="chip warn">检测到 2 项宿主机工具链版本漂移</span>
     </div>
     <div class="page-h-r">
-      <button class="btn sm" onclick="toast('已对 Host + 4 台 QEMU VM 执行全量只读探针（模拟）')">一键巡检全部节点</button>
+      <button class="btn sm" onclick="toast('已对 Host + 4 台 本地 VM 执行全量只读探针（模拟）')">一键巡检全部节点</button>
       <button class="btn sm primary" onclick="toast('已导出环境锁文件至 ~/.kact/toolchains.lock.kcl（模拟）')">锁定当前版本</button>
     </div>
   </div>
@@ -1330,7 +1330,7 @@ jobs:
 
   if(id==='runners') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">构建节点 Runners</h1></div><div class="page-h-r"><button class="btn sm" onclick="toast('已探测全部 5 个执行器健康状态（模拟）')">全部测试连通性</button></div></div><div class="page-body"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>节点 ID</th><th>Executor 类型</th><th>平台 / 架构</th><th>标签集合 (runs-on 匹配)</th><th>状态</th></tr></thead><tbody>
     <tr><td class="mono">macos-local</td><td>LocalNativeExecutor</td><td class="mono">macos / arm64</td><td class="mono">self-hosted, macos, arm64, x64-cross, gui-sign</td><td>${statusChip('succeeded')}</td></tr>
-    ${VMS.map(v=>`<tr><td class="mono">${v.id}</td><td>QemuExecutor (${v.accel})</td><td class="mono">${v.os} / ${v.arch}</td><td class="mono">self-hosted, ${v.os}, ${v.arch}, qemu${v.id==='krun-arm64'?', cross-linux-x64, cross-windows-msvc':''}</td><td>${statusChip(v.status==='running'?'succeeded':'stopped')}</td></tr>`).join('')}
+    ${VMS.map(v=>`<tr><td class="mono">${v.id}</td><td>VmExecutor (${v.accel})</td><td class="mono">${v.os} / ${v.arch}</td><td class="mono">self-hosted, ${v.os}, ${v.arch}, vm${v.id==='krun-arm64'?', cross-linux-x64, cross-windows-msvc':''}</td><td>${statusChip(v.status==='running'?'succeeded':'stopped')}</td></tr>`).join('')}
   </tbody></table></div></div>`;
 
   if(id==='artifacts') return `<div class="page-head"><div class="page-h-l"><h1 class="page-title">构建产物 Artifacts</h1><span class="chip mono">本地持久化仓库 · 1.66 GiB</span></div><div class="page-h-r"><button class="btn sm" onclick="toast('已执行保留策略 GC：保留已发布版本与最近 10 次构建（模拟）')">清理过期产物</button></div></div><div class="page-body"><div class="card"><div class="card-b">${renderDetailArtifactsTab(RUNS[1])}</div></div></div>`;
@@ -1359,7 +1359,7 @@ function renderCmdk(){
   const q = (document.getElementById('cmdk-q').value||'').toLowerCase();
   const cmds = [
     ...NAV_ITEMS.map(n=>({ t:`跳转：${n.zh} (${n.en})`, fn:()=>{closeModal('cmdk-modal'); navTo(n.id);} })),
-    { t:'操作：创建 QEMU 虚拟机（9 步向导）', fn:()=>{closeModal('cmdk-modal'); openVmWizard();} },
+    { t:'操作：创建 本地虚拟机（9 步向导）', fn:()=>{closeModal('cmdk-modal'); openVmWizard();} },
     { t:'操作：停止全部虚拟机（安全卸载外置盘）', fn:()=>{closeModal('cmdk-modal'); stopAllVms();} },
     { t:'操作：切换深色 / 浅色主题', fn:()=>{closeModal('cmdk-modal'); toggleTheme();} }
   ].filter(c=>!q || c.t.toLowerCase().includes(q));

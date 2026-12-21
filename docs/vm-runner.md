@@ -1,14 +1,14 @@
-# kact QEMU 虚拟化构建基础设施与生命周期设计
+# kact 本地虚拟化 虚拟化构建基础设施与生命周期设计
 
-> **实测基线**：macOS Apple Silicon (M6, 12 核, 32 GiB RAM) + QEMU **11.1.3** + `swtpm` **0.10.2** + 现有 `<vm-root>`（4 台 VM：127+ GiB 实占存储于外置 7.5 TiB NVMe，系统盘仅剩 85 GiB）。
+> **实测基线**：macOS Apple Silicon (M6, 12 核, 32 GiB RAM) + 本地虚拟化 **11.1.3** + `swtpm` **0.10.2** + 现有 `<vm-root>`（4 台 VM：127+ GiB 实占存储于外置 7.5 TiB NVMe，系统盘仅剩 85 GiB）。
 
 ---
 
 ## 1. 设计目标与零破坏导入原则
 
-现有 `<vm-root>` 目录已经运行着四台经过真实发布验证的虚拟机（`krun-arm64`、`krun-amd64`、`win-ARM64`、`win-x64`）。`kact` 的 QEMU Manager 必须遵循：
+现有 `<vm-root>` 目录已经运行着四台经过真实发布验证的虚拟机（`krun-arm64`、`krun-amd64`、`win-ARM64`、`win-x64`）。`kact` 的 VM Manager 必须遵循：
 1. **零破坏接管**：支持通过 `kact vm import <dir>` 直接纳管现有 `disk.qcow2`、`vars.fd`、`tpm/`、`id_ed25519`，不重装、不删除任何现有虚拟机。
-2. **协议化控制**：淘汰现有脆弱的 HMP 字符串脚本（`<vm-root>/monitor`），所有由 `kact` 启动的 VM 统一暴露 **QMP（QEMU Machine Protocol, JSON over Unix Socket）** 通道，实现精确状态查询、优雅关机、快照与热插拔。
+2. **协议化控制**：淘汰现有脆弱的 HMP 字符串脚本（`<vm-root>/monitor`），所有由 `kact` 启动的 VM 统一暴露 **QMP（本地虚拟化 Machine Protocol, JSON over Unix Socket）** 通道，实现精确状态查询、优雅关机、快照与热插拔。
 3. **诚实的虚拟化加速矩阵**：严禁假设所有目标都能开硬件加速，必须基于 Apple Silicon 平台真实限制制定最优构建路径。
 
 ---
@@ -19,14 +19,14 @@
 |----------|---------|------------------------------|----------|
 | **macOS ARM64** | 宿主机原生 | 原生 Apple Silicon 执行，无虚拟化损耗 | 直接运行 `LocalNativeExecutor` |
 | **macOS x64** | 宿主机交叉编译 + Rosetta 2 验证 | `cargo --target x86_64-apple-darwin` 原生编译；最终 `.app`/DMG 冒烟依赖 macOS Rosetta 2 (`arch -x86_64`) | 直接运行 `LocalNativeExecutor` |
-| **Linux ARM64** | QEMU `aarch64` 虚拟机 | **稳定支持 HVF**（`-machine virt,accel=hvf -cpu host`），已在本机 `krun-arm64` 验证，性能接近宿主机原生 90%+ | **全生态主力算力节点**：承担 Linux ARM64 原生编译 + Linux x64 交叉编译 + Windows x64/ARM64 `cargo-xwin` 交叉编译 |
-| **Linux x64** | 混合路径：`krun-arm64` HVF 交叉编译 → `krun-amd64` TCG 打包测试 | Apple Silicon 宿主机**不支持**对 `x86_64` 客户机启用 HVF（ISA 不同），QEMU 只能使用 `-machine q35 -accel tcg,thread=multi`（CPU 密集编译慢 8–15×） | **禁止在 `krun-amd64` 内全量编译 Rust/C++**；仅在其中跑 `node-gyp`、AppImage/tar.gz 打包与 ELF 冒烟（KCode 实测仅需 ~3 分钟！） |
-| **Windows ARM64** | 混合路径：`krun-arm64` HVF `cargo-xwin` → `win-ARM64` 打包测试 | **关键技术限制（实测核验）**：虽然宿主机与客户机同为 `arm64`，但截至本机 QEMU 11.1.3，现有 `winvm:L7` 仍使用 `-accel tcg,thread=multi`。原因是 Windows 11 ARM64 内核对 GICv3/虚拟定时器/ACPI/UEFI 特性与 QEMU HVF 的兼容性存在已知边界（部分组合会蓝屏或卡死在启动阶段）。因此 **不可假设 HVF 必然可用**。 | **双轨策略**：① 编译阶段全部前移至 `krun-arm64` HVF（`cargo-xwin --target aarch64-pc-windows-msvc`），彻底绕开 Windows CPU 瓶颈；② 对 `win-ARM64` 实施**受控 HVF 兼容探针**（实验模式开启 `-machine virt,accel=hvf,highmem=on -cpu host`，通过基线启动+ISCC+GUI冒烟后才允许切换，失败自动回退 `tcg,thread=multi`） |
+| **Linux ARM64** | 本地虚拟化 `aarch64` 虚拟机 | **稳定支持 HVF**（`-machine virt,accel=hvf -cpu host`），已在本机 `krun-arm64` 验证，性能接近宿主机原生 90%+ | **全生态主力算力节点**：承担 Linux ARM64 原生编译 + Linux x64 交叉编译 + Windows x64/ARM64 `cargo-xwin` 交叉编译 |
+| **Linux x64** | 混合路径：`krun-arm64` HVF 交叉编译 → `krun-amd64` TCG 打包测试 | Apple Silicon 宿主机**不支持**对 `x86_64` 客户机启用 HVF（ISA 不同），本地虚拟化 只能使用 `-machine q35 -accel tcg,thread=multi`（CPU 密集编译慢 8–15×） | **禁止在 `krun-amd64` 内全量编译 Rust/C++**；仅在其中跑 `node-gyp`、AppImage/tar.gz 打包与 ELF 冒烟（KCode 实测仅需 ~3 分钟！） |
+| **Windows ARM64** | 混合路径：`krun-arm64` HVF `cargo-xwin` → `win-ARM64` 打包测试 | **关键技术限制（实测核验）**：虽然宿主机与客户机同为 `arm64`，但截至本机 本地虚拟化 11.1.3，现有 `winvm:L7` 仍使用 `-accel tcg,thread=multi`。原因是 Windows 11 ARM64 内核对 GICv3/虚拟定时器/ACPI/UEFI 特性与 硬件加速虚拟机 (HVF) 的兼容性存在已知边界（部分组合会蓝屏或卡死在启动阶段）。因此 **不可假设 HVF 必然可用**。 | **双轨策略**：① 编译阶段全部前移至 `krun-arm64` HVF（`cargo-xwin --target aarch64-pc-windows-msvc`），彻底绕开 Windows CPU 瓶颈；② 对 `win-ARM64` 实施**受控 HVF 兼容探针**（实验模式开启 `-machine virt,accel=hvf,highmem=on -cpu host`，通过基线启动+ISCC+GUI冒烟后才允许切换，失败自动回退 `tcg,thread=multi`） |
 | **Windows x64** | 混合路径：`krun-arm64` HVF `cargo-xwin` → `win-x64` TCG 打包测试 | Apple Silicon **物理上不支持** `x86_64` 硬件虚拟化，必须使用 `-machine q35 -accel tcg,thread=multi`；且 Windows 桌面 GUI 进程在 TCG 下极慢（KStudio 冒烟超时需设至 20 分钟） | **TCG 极小化原则**：Windows x64 VM 绝不运行 Rust/LLVM/Zig 编译，仅执行：① 校验已打包便携 ZIP；② Inno Setup (`ISCC.exe`) 封装；③ 静默安装 + 版本/冒烟测试 + 卸载清理 |
 
 ---
 
-## 3. QEMU 虚拟机生命周期状态机
+## 3. 本地虚拟机生命周期状态机
 
 该状态机设计为纯领域模块 `src/domain/vm_fsm_ctx.k`（零 I/O，可做 TLA+ 验证）：
 
@@ -39,15 +39,15 @@ stateDiagram-v2
 
     Stopped --> Starting: 手动启动 / 调度器按需拉起 (Lease > 0)
     Starting --> Ready: QMP 就绪 + SSH/Guest 探针通过
-    Starting --> Error: QEMU/swtpm 启动失败或 SSH 超时
+    Starting --> Error: 虚拟机/swtpm 启动失败或 SSH 超时
 
     Ready --> Busy: 分配构建租约 (Lease 绑定 run_id)
     Busy --> Ready: 任务完成 / 清理工作目录 (Lease 归零)
-    Busy --> Error: QEMU 进程意外退出 / OOM / 失联
+    Busy --> Error: 虚拟机进程意外退出 / OOM / 失联
 
     Ready --> Stopping: 空闲超时 (idle_timeout_sec) / 手动停止 / 内存回收
     Stopping --> Stopped: QMP system_powerdown 成功 (超时后 quit)
-    Stopped --> Snapshotting: qemu-img snapshot / 创建 CoW Overlay
+    Stopped --> Snapshotting: vm-disk-tool snapshot / 创建 CoW Overlay
     Snapshotting --> Stopped: 快照落盘
 
     Error --> Stopped: 自动清理孤儿 swtpm/PID + 恢复基线快照
@@ -57,7 +57,7 @@ stateDiagram-v2
 ### 关键生命周期不变量
 
 1. **进程与 TPM 绑定清理**：Windows VM 启动前拉起 `swtpm socket --tpm2`，无论正常关机还是异常崩溃，`vm_service` 必须在 `Stopped`/`Error` 转换中确保 `swtpm` 进程和 `tpm.sock`/`qmp.sock` 同步回收，零孤儿进程。
-2. **外置盘安全卸载守卫（`kact vm eject-ready`）**：因 VM 镜像存放于外置 NVMe（`<external-nvme>`），提供一键优雅停止所有 VM、等待全部 `qemu.pid` 消失并校验零打开文件句柄，防止直接弹出外置盘损坏 `qcow2`。
+2. **外置盘安全卸载守卫（`kact vm eject-ready`）**：因 VM 镜像存放于外置 NVMe（`<external-nvme>`），提供一键优雅停止所有 VM、等待全部 `vm.pid` 消失并校验零打开文件句柄，防止直接弹出外置盘损坏 `qcow2`。
 3. **空闲自动关机（Idle Auto-Shutdown）**：当 `active_leases == 0` 持续超过 `idle_timeout_sec`（默认 Linux HVF 15 分钟，TCG VM 5 分钟）或调度器需要为另一台 VM 腾出 6 GiB 内存时，自动发送 QMP `system_powerdown` 关机释放 RAM。
 
 ---
@@ -70,7 +70,7 @@ stateDiagram-v2
 ```text
 -qmp unix:<vm-dir>/qmp.sock,server=on,wait=off
 ```
-`src/infrastructure/qemu_qmp.k`（纯 K Unix Domain Socket + `json` 标准库）实现轻量 QMP 客户端：
+`src/infrastructure/vm_qmp.k`（纯 K Unix Domain Socket + `json` 标准库）实现轻量 QMP 客户端：
 - 握手：`{"execute":"qmp_capabilities"}`
 - 存活与状态：`{"execute":"query-status"}`（区分 `running` / `paused` / `shutdown` / `internal-error`）
 - 内存气球/状态探测：`{"execute":"query-balloon"}` / 宿主机 `ps -o rss=`
@@ -82,7 +82,7 @@ stateDiagram-v2
 
 | 配置项 | Linux ARM64 (HVF) | Linux x64 (TCG) | Windows ARM64 (TCG / 实验 HVF) | Windows x64 (TCG) |
 |--------|-------------------|-----------------|--------------------------------|-------------------|
-| 二进制 | `qemu-system-aarch64` | `qemu-system-x86_64` | `qemu-system-aarch64` | `qemu-system-x86_64` |
+| 二进制 | `local-vm-runtime` | `local-vm-runtime` | `local-vm-runtime` | `local-vm-runtime` |
 | Machine | `virt,accel=hvf` | `q35` | `virt,highmem=on` | `q35` |
 | CPU | `-cpu host -smp 4` | `-accel tcg,thread=multi -cpu max -smp 4` | `-accel tcg,thread=multi -cpu max -smp 4`（实验门控 HVF） | `-accel tcg,thread=multi -cpu max -smp 4` |
 | 内存 | `6144 MiB`（可配 8192 MiB） | `4096–6144 MiB`（仅打包验证可降配省内存） | `6144 MiB` | `6144 MiB` |
@@ -123,7 +123,7 @@ stateDiagram-v2
 ### 两种 VM 运行模式
 
 1. **持久化构建型（Persistent + 独立缓存盘）**：适用于 `krun-arm64`（HVF 编译主力），将系统盘与缓存盘（`/mnt/kact-cache`）分离；系统更新或出错可回滚系统快照，而不丢失数十 GiB 的 Cargo / `cargo-xwin` / `sysroot` 缓存。
-2. **一次性纯净验证型（Ephemeral CoW Overlay）**：适用于 `win-x64`、`win-ARM64`、`krun-amd64` 的安装包静默安装/卸载测试。每次构建前通过 `qemu-img create -f qcow2 -F qcow2 -b <template> overlay.qcow2` 在 **<100ms** 内生成干净测试盘，确保“无残留旧版本、无注册表污染”，任务完成后自动销毁增量盘（失败时可选择保留现场供排查）。
+2. **一次性纯净验证型（Ephemeral CoW Overlay）**：适用于 `win-x64`、`win-ARM64`、`krun-amd64` 的安装包静默安装/卸载测试。每次构建前通过 `vm-disk-tool create -f qcow2 -F qcow2 -b <template> overlay.qcow2` 在 **<100ms** 内生成干净测试盘，确保“无残留旧版本、无注册表污染”，任务完成后自动销毁增量盘（失败时可选择保留现场供排查）。
 
 ---
 
@@ -145,7 +145,7 @@ stateDiagram-v2
 
 初始化流程：
 - 自动生成 `seed.iso`（包含 `autounattend.xml` + OpenSSH Server 离线包 + VirtIO-Win 驱动 + Inno Setup 6 安装包 + `provision.ps1`）。
-- 首次启动完成 OOBE 后自动启用 `sshd` 服务并写入专用 `administrators_authorized_keys`（仅监听 `127.0.0.1:<port>` 转发），使后续 Stage B 打包与验证默认走 **全自动 SSH + PowerShell**（对齐 KCode 已验证路径），同时保留 FAT32 虚拟盘（`qemu-media` 模式）作为离线/无网络排障兜底。
+- 首次启动完成 OOBE 后自动启用 `sshd` 服务并写入专用 `administrators_authorized_keys`（仅监听 `127.0.0.1:<port>` 转发），使后续 Stage B 打包与验证默认走 **全自动 SSH + PowerShell**（对齐 KCode 已验证路径），同时保留 FAT32 虚拟盘（`vm-media` 模式）作为离线/无网络排障兜底。
 
 ### 6.3 9 步虚拟机创建向导（CLI & Web UI 统一模型）
 
@@ -157,4 +157,4 @@ stateDiagram-v2
 6. **选择构建工具链模板**：勾选预装包（`rust-native` / `rust-xwin` / `linux-x64-sysroot` / `bun-node` / `zig` / `inno-setup` / `klang`）
 7. **自动安装与初始化**：拉起 VM 并实时流式展示 `console.log` / `cloud-init` / `provision.ps1` 日志（Windows 阶段支持内嵌 VNC/截图预览）
 8. **健康检查与工具链验证**：自动运行架构核验、SSH 连通性、磁盘读写、工具版本锁定比对
-9. **保存为可复用构建模板**：优雅关机并锁定只读 `qcow2` 模板，自动注册 Runner 标签（如 `self-hosted,linux,arm64,qemu,hvf`）
+9. **保存为可复用构建模板**：优雅关机并锁定只读 `qcow2` 模板，自动注册 Runner 标签（如 `self-hosted,linux,arm64,vm,hvf`）

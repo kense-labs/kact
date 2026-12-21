@@ -30,7 +30,7 @@ kact Console (:10350)
 ├── 工作流 Workflows        [P1] 标准 .github/workflows/*.yml 浏览、Schema 校验、DAG 预览
 ├── 构建中心 Builds         [P0 · 核心] 6 架构目标选择卡片、并发与内存预算守卫、一键六架构启动 & 历史
 │   └── 构建任务详情 Detail  [P0 · 核心] 可视化交叉编译 DAG、Job/Step 树、SSE 实时日志、时间线、资源曲线、节点重试/断点恢复
-├── 构建节点 Runners        [P1] Local Native / QEMU / SSH / Kiri 统一节点池、标签与健康探针
+├── 构建节点 Runners        [P1] Local Native / 本地虚拟化 / SSH / 本地容器运行时 统一节点池、标签与健康探针
 ├── 虚拟机 Virtual Machines [P0] 卡片/列表视图、启停/快照/克隆/控制台/SSH、9 步创建向导、外置盘安全卸载
 ├── 构建环境 Environments   [P1] 工具链版本锁、SDK/sysroot/xwin/fxc 状态、环境漂移比对、初始化日志
 ├── 构建产物 Artifacts      [P1] 产物索引、SHA-256、CycloneDX SBOM、签名状态、保留清理、下载
@@ -47,7 +47,7 @@ kact Console (:10350)
 
 - **顶部 KPI 条（5 列高密度指标卡）**：运行中任务（含活体呼吸点）、排队等待数、近 30 次构建成功率、平均六架构总耗时、活跃 Runner / 运行中 VM 数（如 `2 / 4 VMs · 12.0 GiB`）。
 - **宿主机资源健康带（针对 32 GiB Mac 定制）**：
-  - 物理内存分段条（macOS 系统 + Native 编译 + QEMU VM 占用 + 可用余量）+ Swap 告警灯；
+  - 物理内存分段条（macOS 系统 + Native 编译 + 本地 VM 占用 + 可用余量）+ Swap 告警灯；
   - CPU 12 核利用率 + 外置 NVMe（`<external-nvme>`）与系统盘 `/` 可用空间双进度条。
 - **双栏主区**：左栏为「最近构建记录」（状态图标 + 项目 + 版本/Tag + 6 架构迷你状态矩阵点 + 耗时 + 跳转详情）；右栏为「最近发布版本」与「快捷操作面板」（新建六架构构建、运行工作流、创建虚拟机、发布版本、安全停止所有 VM）。
 
@@ -66,12 +66,12 @@ kact Console (:10350)
 │ [▓▓▓▓▓▓▓▓░░] DMG · ZIP · SBOM│ [▓▓▓▓▓▓▓░░░] DMG · ZIP · SBOM│
 ├──────────────────────────────┼──────────────────────────────┤
 │ [✓] Windows ARM64            │ [✓] Windows x64              │
-│ QEMU (HVF Cross -> Win VM)   │ QEMU (HVF Cross -> TCG VM)   │
+│ 本地虚拟化 (HVF Cross -> Win VM)   │ 本地虚拟化 (HVF Cross -> TCG VM)   │
 │ 就绪 · 上次 ✓ · 预计 ~11m    │ 就绪 · 上次 ✓ · 预计 ~15m    │
 │ [▓▓▓▓▓░░░░░] EXE · ZIP       │ [▓▓▓░░░░░░░] EXE · ZIP       │
 ├──────────────────────────────┼──────────────────────────────┤
 │ [✓] Linux ARM64              │ [✓] Linux x64                │
-│ QEMU HVF (krun-arm64)        │ QEMU HVF Cross -> TCG Verify │
+│ 硬件加速虚拟机 (HVF) (krun-arm64)        │ 硬件加速虚拟机 (HVF) Cross -> TCG Verify │
 │ 就绪 · 上次 ✓ · 预计 ~6m     │ 就绪 · 上次 ✓ · 预计 ~8m     │
 │ [▓▓▓▓▓▓▓▓▓░] AppImage · tgz  │ [▓▓▓▓▓▓░░░░] AppImage · tgz  │
 └──────────────────────────────┴──────────────────────────────┘
@@ -79,7 +79,7 @@ kact Console (:10350)
 
 - **卡片交互细节**：
   - 点击卡片切换勾选；支持顶栏「全选 6 架构」「仅 macOS」「仅 Linux」「仅 Windows」「仅失败重试」快捷胶囊。
-  - 每卡显示：OS 矢量图标、架构、执行器 + 加速方式徽章（`Native` / `Cross` / `QEMU HVF` / `QEMU TCG`）、环境就绪状态点（未就绪时可直接点击诊断）、上次构建结果、预计耗时、当前进度条。
+  - 每卡显示：OS 矢量图标、架构、执行器 + 加速方式徽章（`Native` / `Cross` / `硬件加速虚拟机 (HVF)` / `跨架构模拟虚拟机 (TCG)`）、环境就绪状态点（未就绪时可直接点击诊断）、上次构建结果、预计耗时、当前进度条。
   - 主按钮：**「启动跨平台构建（已选 N 个目标）」** — 点击后校验宿主机磁盘与工具链探针，立即创建持久化 Run 并平滑跳转至构建任务详情页。
 
 ### 页面 3：构建任务详情（Build Detail）
@@ -108,7 +108,7 @@ kact Console (:10350)
 
 ### 页面 5：构建环境管理（Environments）
 
-- 按节点（Host + 各 QEMU VM）与工具链维度展示矩阵表：Rust、K/Klang、LLVM 20、Zig、Bun、Node、`cargo-xwin`、Inno Setup 6、Linux x64 `sysroot`、macOS SDK、签名证书状态。
+- 按节点（Host + 各 本地 VM）与工具链维度展示矩阵表：Rust、K/Klang、LLVM 20、Zig、Bun、Node、`cargo-xwin`、Inno Setup 6、Linux x64 `sysroot`、macOS SDK、签名证书状态。
 - 自动高亮**版本漂移**（例如宿主机 `bun 1.4.2` vs 锁定 `1.4.5`），支持「一键巡检全部环境」「锁定当前版本清单」「查看初始化日志」「应用更新脚本」。
 
 ### 页面 6：发布管理（Releases）
@@ -131,7 +131,7 @@ kact Console (:10350)
 |--------|------|------|
 | **Build Center** | `GET /api/build/overview`、`POST /api/build/start`、`GET /api/build/runs/:id`、`GET /api/build/runs/:id/stream` (SSE)、`POST /api/build/runs/:id/retry`、`POST /api/build/runs/:id/resume`、`POST /api/build/runs/:id/cancel` | 六架构矩阵触发、DAG 状态、实时日志流、单节点重试与断点恢复 |
 | **Projects** | `GET /api/projects`、`POST /api/projects/register`、`POST /api/projects/:id/sync-version` | 多项目纳管与版本探测 |
-| **Virtual Machines** | `GET /api/vms`、`POST /api/vms/create`、`POST /api/vms/import`、`POST /api/vms/:id/{start,stop,restart,clone,snapshot,restore,set-template}`、`GET /api/vms/:id/console`、`POST /api/vms/stop-all` | QEMU 全生命周期、QMP 状态与外置盘安全停机 |
+| **Virtual Machines** | `GET /api/vms`、`POST /api/vms/create`、`POST /api/vms/import`、`POST /api/vms/:id/{start,stop,restart,clone,snapshot,restore,set-template}`、`GET /api/vms/:id/console`、`POST /api/vms/stop-all` | 本地虚拟化 全生命周期、QMP 状态与外置盘安全停机 |
 | **Environments** | `GET /api/envs`、`POST /api/envs/probe`、`POST /api/envs/lock` | 工具链探测、漂移比对与版本锁 |
 | **Artifacts & Cache** | `GET /api/artifacts`、`GET /api/artifacts/:id/download`、`POST /api/artifacts/gc`、`GET /api/cache/stats`、`POST /api/cache/prune` | 产物索引下载、SHA-256/SBOM 查看与缓存清理 |
 | **Releases** | `GET /api/releases`、`POST /api/releases/verify-matrix`、`POST /api/releases/publish`、`POST /api/releases/backfill`、`POST /api/releases/rollback` | 6×5 完整性校验、两阶段发布与回滚 |

@@ -27,10 +27,10 @@ DOCS_SPEC = [
     ("overview-zh", "README.zh-CN.md", "快速入门", "KAct 总览与快速开始", "KAct Overview (ZH)"),
     ("overview-en", "README.md", "快速入门", "Overview & Quickstart (EN)", "Overview & Quickstart"),
     ("local-build-architecture", "docs/local-build-architecture.md", "跨平台构建架构", "目标架构与模块设计", "Target Build Architecture"),
-    ("local-build-ui", "docs/local-build-ui.md", "跨平台构建架构", "Zeron 构建控制台 UI", "Zeron Build Console UI"),
+    ("local-build-ui", "docs/local-build-ui.md", "跨平台构建架构", "Web 构建控制台 UI", "Web Build Console UI"),
     ("local-build-analysis", "docs/local-build-analysis.md", "跨平台构建架构", "现状审计与能力差距", "Architecture Audit & Gaps"),
-    ("vm-as-code", "docs/vm-as-code.md", "QEMU 与代码化虚拟机", "Git 代码化 QEMU (VM-as-Code)", "Git-Managed QEMU VM-as-Code"),
-    ("qemu-runner", "docs/qemu-runner.md", "QEMU 与代码化虚拟机", "QEMU Runner 与生命周期", "QEMU Runner & Lifecycle"),
+    ("vm-as-code", "docs/vm-as-code.md", "虚拟化与代码化虚拟机", "Git 代码化虚拟机 (VM-as-Code)", "Git-Managed VM-as-Code"),
+    ("vm-runner", "docs/vm-runner.md", "虚拟化与代码化虚拟机", "虚拟机运行器与生命周期", "VM Runner & Lifecycle"),
     ("local-build-config", "docs/local-build-config.md", "配置、性能与迁移", "声明式配置与 GHA 兼容", "Declarative Config & GHA"),
     ("local-build-performance", "docs/local-build-performance.md", "配置、性能与迁移", "性能基线与交叉编译优化", "Performance & Cross-Compile"),
     ("kstudio-migration", "docs/kstudio-migration.md", "配置、性能与迁移", "KStudio 六架构迁移实践", "KStudio 6-Arch Migration"),
@@ -187,7 +187,7 @@ _KW_SET = {
     "name", "on", "jobs", "steps", "strategy", "matrix", "runs-on", "uses", "run", "with", "env", "needs",
     "SELECT", "FROM", "WHERE", "CREATE", "TABLE", "INSERT", "INTO", "UPDATE", "SET", "PRIMARY", "KEY", "TEXT", "INTEGER",
     "MODULE", "EXTENDS", "VARIABLES", "CONSTANT", "CONSTANTS", "THEOREM", "INIT", "NEXT",
-    "kact", "curl", "git", "make", "python3", "node", "cargo", "qemu-img", "ssh", "scp", "gh", "brew", "chmod",
+    "kact", "curl", "git", "make", "python3", "node", "cargo", "ssh", "scp", "gh", "brew", "chmod",
 }
 
 _TY_SET = {
@@ -497,7 +497,7 @@ def render_cmdk(lang: str) -> str:
   <div class="kui-cmdk">
     <div class="kui-cmdk-head">
       {kui_icon("search", 15)}
-      <input type="text" id="k-cmdk-input" class="kui-cmdk-input" placeholder="{'搜索 KAct 文档、QEMU VM-as-Code、波次调度与形式化证明…' if is_zh else 'Search KAct docs, QEMU VM-as-Code, wave scheduler, TLA+…'}" autocomplete="off">
+      <input type="text" id="k-cmdk-input" class="kui-cmdk-input" placeholder="{'搜索 KAct 文档、代码化虚拟机、波次调度与形式化证明…' if is_zh else 'Search KAct docs, VM-as-Code, wave scheduler, TLA+…'}" autocomplete="off">
       <kbd class="kui-cmdk-esc" id="k-cmdk-close">ESC</kbd>
     </div>
     <div class="kui-cmdk-results" id="k-cmdk-results"></div>
@@ -520,22 +520,22 @@ def render_footer(lang: str, root: str) -> str:
           {kense_emblem_svg(22, "kense-bars-footer")}
           <span>KAct</span>
         </a>
-        <p>{'100% 纯 K 构建的本地全栈开发编排、6 架构跨平台构建、Git 代码化 QEMU 虚拟机与本地 GitHub Actions 执行引擎。' if is_zh else '100% pure-K local full-stack dev orchestrator, 6-arch cross-platform build system, Git QEMU VM-as-Code, and local GitHub Actions engine.'}</p>
+        <p>{'100% 纯 K 构建的本地全栈开发编排、6 架构跨平台构建、Git 代码化虚拟机与本地 GitHub Actions 执行引擎。' if is_zh else '100% pure-K local full-stack dev orchestrator, 6-arch cross-platform build system, Git VM-as-Code, and local GitHub Actions engine.'}</p>
       </div>
       <div class="k-footer-col">
         <h3>{'核心文档' if is_zh else 'Documentation'}</h3>
         <ul>
           <li><a href="{root}docs/overview-{'zh' if is_zh else 'en'}.html">{'快速开始与总览' if is_zh else 'Overview & Quickstart'}</a></li>
           <li><a href="{root}docs/local-build-architecture.html">{'跨平台构建架构' if is_zh else 'Build Architecture'}</a></li>
-          <li><a href="{root}docs/local-build-ui.html">{'Zeron 构建控制台' if is_zh else 'Zeron Build Console'}</a></li>
+          <li><a href="{root}docs/local-build-ui.html">{'Web 构建控制台' if is_zh else 'Web Build Console'}</a></li>
           <li><a href="{root}docs/local-build-config.html">{'声明式配置与 GHA' if is_zh else 'Declarative Config & GHA'}</a></li>
         </ul>
       </div>
       <div class="k-footer-col">
         <h3>{'虚拟化与优化' if is_zh else 'Virtualization & Tuning'}</h3>
         <ul>
-          <li><a href="{root}docs/vm-as-code.html">{'Git 代码化 QEMU (VM-as-Code)' if is_zh else 'Git QEMU VM-as-Code'}</a></li>
-          <li><a href="{root}docs/qemu-runner.html">{'QEMU Runner 生命周期' if is_zh else 'QEMU Runner Lifecycle'}</a></li>
+          <li><a href="{root}docs/vm-as-code.html">{'Git 代码化虚拟机 (VM-as-Code)' if is_zh else 'Git VM-as-Code'}</a></li>
+          <li><a href="{root}docs/vm-runner.html">{'虚拟机运行器生命周期' if is_zh else 'VM Runner Lifecycle'}</a></li>
           <li><a href="{root}docs/local-build-performance.html">{'性能基线与波次调度' if is_zh else 'Performance & Waves'}</a></li>
           <li><a href="{root}docs/kstudio-migration.html">{'KStudio 六架构实战' if is_zh else 'KStudio 6-Arch Practice'}</a></li>
         </ul>
@@ -567,9 +567,9 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
     en_href = "en/index.html" if is_zh else "index.html"
     title = "KAct — 本地跨平台构建与开发编排平台" if is_zh else "KAct — Local Cross-Platform Build & Dev Platform"
     desc = (
-        "100% 纯 K 构建的本地全栈开发编排、6 架构本地跨平台构建、Vagrant 风格 Git 代码化 QEMU 虚拟机与本地 GitHub Actions 引擎。"
+        "100% 纯 K 构建的本地全栈开发编排、6 架构本地跨平台构建、Vagrant 风格 Git 代码化虚拟机与本地 GitHub Actions 引擎。"
         if is_zh
-        else "100% pure-K local full-stack dev orchestrator, 6-arch local cross-platform build system, Vagrant-style Git QEMU VMs, and local GitHub Actions engine."
+        else "100% pure-K local full-stack dev orchestrator, 6-arch local cross-platform build system, Vagrant-style Git build VMs, and local GitHub Actions engine."
     )
 
     # Exact 3-slot Klang reel (native / emerald / indigo) with concise labels so ZH & EN never clip
@@ -582,7 +582,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
         if is_zh
         else [
             ("dev", 0, '<path d="M6 8.5 11.5 13 6 17.5M13.5 17.5h6.5"/><rect x="3" y="4" width="20" height="18" rx="3"/>', "6-Arch Builds"),
-            ("build", 1, '<path d="m13 3-8.5 4.8v9.4L13 22l8.5-4.8V7.8L13 3Z"/><path d="M13 12.5 4.5 7.8M13 12.5l8.5-4.7M13 12.5V22"/>', "Git QEMU VMs"),
+            ("build", 1, '<path d="m13 3-8.5 4.8v9.4L13 22l8.5-4.8V7.8L13 3Z"/><path d="M13 12.5 4.5 7.8M13 12.5l8.5-4.7M13 12.5V22"/>', "Git Build VMs"),
             ("vm", -1, '<path d="M14.5 3 6 14h6l-1.5 9L20 11.5h-6L14.5 3Z"/>', "Local CI & K3s"),
         ]
     )
@@ -595,7 +595,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
 
     cmd_tabs = [
         ("macOS / Linux", "curl -fsSL https://github.com/kense-labs/kact/releases/latest/download/install.sh | sh", True),
-        ("kact up (K3s)", "kact up --port 10350   # KCL DAG + Bundled k3s v1.37.7 + Kiri Live Update", False),
+        ("kact up (K3s)", "kact up --port 10350   # KCL DAG + Bundled k3s v1.37.7 + Live Update", False),
         ("kact ui", "kact ui --port 10360   # 6-Arch Build Console + Wave Scheduler + VM Cockpit", False),
         ("kact vm", "kact vm up --all && kact vm diff   # .kact/vms.kcl + 3-Layer qcow2 CoW", False),
         ("kact push", "kact push --validate -W .github/workflows/ci.yml   # Zero Cloud Runners", False),
@@ -612,14 +612,14 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
         [
             ("dev", start_href, "一条命令拉起全栈开发环境（kact up）", "写一份 kact.kcl 就能同时管本机服务和 Kubernetes 容器。内置轻量 K3s 免装 Docker Desktop，改代码自动热更新，按 Ctrl+C 一键全清干净。"),
             ("build", docs_href, "一台 Mac 打全 6 种系统安装包（kact build）", "不用买多台机器，也不用等 GitHub Actions 排队。一台 Apple Silicon Mac 就能编出 macOS / Windows / Linux（ARM64 + x64）全部 6 个安装包，并附带实时网页控制台。"),
-            ("vm", f"{root}docs/vm-as-code.html", "像写代码一样管理构建虚拟机（kact vm）", "把 QEMU 虚拟机配置与脚本提交进 Git（类似 Vagrant），新人拉代码就能还原一模一样的编译机；三层快照磁盘 <0.1 秒恢复干净环境，还不丢几十 GB 编译缓存。"),
+            ("vm", f"{root}docs/vm-as-code.html", "像写代码一样管理构建虚拟机（kact vm）", "把本地构建虚拟机的配置与脚本提交进 Git（类似 Vagrant），新人拉代码就能还原一模一样的编译机；三层快照磁盘 <0.1 秒恢复干净环境，还不丢几十 GB 编译缓存。"),
             ("gha", f"{root}docs/local-build-config.html", "本地直跑 GitHub Actions 与防 404 发版", "一行不改就能在本机运行仓库里现有的 .github/workflows/*.yml，省掉云端 Runner 账单；发版前自动校验 6 份安装包可公开下载，确认无误才推自动更新。"),
         ]
         if is_zh
         else [
             ("dev", start_href, "One Command for Full-Stack Dev (kact up)", "Manage local processes and Kubernetes together in one kact.kcl with bundled K3s (no Docker Desktop needed), instant hot-reload, and clean Ctrl+C teardown."),
             ("build", docs_href, "Build All 6 Platforms on One Mac (kact build)", "No cloud CI queues or extra build boxes. Compile and package macOS, Windows, and Linux (ARM64 + x64) on a single Apple Silicon Mac with a live web dashboard."),
-            ("vm", f"{root}docs/vm-as-code.html", "Manage Build VMs in Git Like Code (kact vm)", "Commit QEMU VM configs and setup scripts to Git like Vagrant. Three-layer disk snapshots reset to a clean OS in <0.1s while keeping 40+ GB build caches intact."),
+            ("vm", f"{root}docs/vm-as-code.html", "Manage Build VMs in Git Like Code (kact vm)", "Commit build VM configs and setup scripts to Git like Vagrant. Three-layer disk snapshots reset to a clean OS in <0.1s while keeping 40+ GB build caches intact."),
             ("gha", f"{root}docs/local-build-config.html", "Run GitHub Actions Locally & Ship Safely", "Run existing .github/workflows/*.yml locally with zero cloud runner bills, and verify every platform installer is publicly downloadable before unlocking auto-updates."),
         ]
     )
@@ -631,16 +631,16 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
 
     gateways = (
         [
-            ("目标架构与模块设计", f"{root}docs/local-build-architecture.html", "深入 Workflow Engine、波次调度器、QEMU 管理器、产物库与三段式发布门禁。"),
-            ("Git 代码化 QEMU 规范", f"{root}docs/vm-as-code.html", "详解 .kact/vms.kcl、L0/L1/L2 三层 CoW 磁盘拓扑、独立缓存盘与 .kbox 合规模型。"),
-            ("Zeron 构建控制台 UI", f"{root}docs/local-build-ui.html", "6 架构矩阵选择、实时日志流、VM 驾驶舱与内嵌可交互 HTML 原型。"),
+            ("目标架构与模块设计", f"{root}docs/local-build-architecture.html", "深入 Workflow Engine、波次调度器、本地虚拟机管理器、产物库与三段式发布门禁。"),
+            ("Git 代码化虚拟机规范", f"{root}docs/vm-as-code.html", "详解 .kact/vms.kcl、L0/L1/L2 三层写时复制磁盘拓扑、独立缓存盘与 .kbox 合规模型。"),
+            ("Web 构建控制台 UI", f"{root}docs/local-build-ui.html", "6 架构矩阵选择、实时日志流、VM 驾驶舱与内嵌可交互 HTML 原型。"),
             ("KStudio 六架构实战", f"{root}docs/kstudio-migration.html", "从零散脚本迁移至声明式 KAct 流水线，彻底消除 Windows 双目标重复编译。"),
         ]
         if is_zh
         else [
-            ("Target Build Architecture", f"{root}docs/local-build-architecture.html", "Workflow Engine, Wave Scheduler, QEMU Manager, Artifact Store, and 3-Stage Release Gate."),
-            ("Git QEMU VM-as-Code", f"{root}docs/vm-as-code.html", ".kact/vms.kcl schema, 3-layer qcow2 CoW topology, detached caches, and 403 compliance."),
-            ("Zeron Build Console UI", f"{root}docs/local-build-ui.html", "6-arch build matrix, live log streaming, VM cockpit, and interactive HTML prototype."),
+            ("Target Build Architecture", f"{root}docs/local-build-architecture.html", "Workflow Engine, Wave Scheduler, Local VM Manager, Artifact Store, and 3-Stage Release Gate."),
+            ("Git VM-as-Code", f"{root}docs/vm-as-code.html", ".kact/vms.kcl schema, 3-layer CoW disk topology, detached caches, and 403 compliance."),
+            ("Web Build Console UI", f"{root}docs/local-build-ui.html", "6-arch build matrix, live log streaming, VM cockpit, and interactive HTML prototype."),
             ("KStudio 6-Arch Practice", f"{root}docs/kstudio-migration.html", "Real-world v0.3.32 migration eliminating scattered scripts and double MSVC builds."),
         ]
     )
@@ -664,7 +664,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
         "// 无论并发任务以什么顺序到达，永远保证：\n"
         "// 1. 所有运行中虚拟机总内存 ≤ 13 GiB\n"
         "// 2. 同时最多运行 2 台虚拟机\n"
-        "// 3. 虚拟机停止或崩溃后绝不残留僵尸 QEMU/swtpm 进程\n"
+        "// 3. 虚拟机停止或崩溃后绝不残留僵尸虚拟机进程\n"
         "Inv_GuestRamWithinBudget == SumGuestRam(active) <= 13312\n"
         "Inv_MaxParallelVms       == Cardinality(active) <= 2"
     )
@@ -738,7 +738,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
       <div class="k-pill-tabs k-type-tabs" role="tablist">
         <button type="button" class="k-pill-tab k-type-tab" data-type-chapter="dev" aria-pressed="true">{'1. 启动本地开发' if is_zh else '1. Local Dev'}</button>
         <button type="button" class="k-pill-tab k-type-tab" data-type-chapter="cross" aria-pressed="false">{'2. 打包 6 个平台' if is_zh else '2. 6-Platform Build'}</button>
-        <button type="button" class="k-pill-tab k-type-tab" data-type-chapter="vm" aria-pressed="false">{'3. Git 管理虚拟机' if is_zh else '3. Git QEMU VMs'}</button>
+        <button type="button" class="k-pill-tab k-type-tab" data-type-chapter="vm" aria-pressed="false">{'3. Git 管理虚拟机' if is_zh else '3. Git Build VMs'}</button>
         <button type="button" class="k-pill-tab k-type-tab" data-type-chapter="gha" aria-pressed="false">{'4. 本地跑 GitHub Actions' if is_zh else '4. Local GitHub Actions'}</button>
         <button type="button" class="k-pill-tab k-type-tab" data-type-chapter="release" aria-pressed="false">{'5. 安全校验发版' if is_zh else '5. Safe Release'}</button>
       </div>
@@ -909,7 +909,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
           <div class="k-cordis-nodes">
             <button type="button" class="k-cordis-node is-selected" data-arch-id="darwin-arm64"><span class="k-node-dot"></span><div><strong>darwin-arm64</strong><small>DMG · ZIP · Apple Notarized</small></div><span class="k-node-tag">NATIVE</span></button>
             <button type="button" class="k-cordis-node" data-arch-id="darwin-x64"><span class="k-node-dot"></span><div><strong>darwin-x64</strong><small>Cross Native + Rosetta 2 Smoke</small></div><span class="k-node-tag">CROSS</span></button>
-            <button type="button" class="k-cordis-node" data-arch-id="linux-arm64"><span class="k-node-dot"></span><div><strong>linux-arm64</strong><small>QEMU HVF Workhorse (~90%+)</small></div><span class="k-node-tag">HVF</span></button>
+            <button type="button" class="k-cordis-node" data-arch-id="linux-arm64"><span class="k-node-dot"></span><div><strong>linux-arm64</strong><small>HVF VM Workhorse (~90%+)</small></div><span class="k-node-tag">HVF</span></button>
             <button type="button" class="k-cordis-node" data-arch-id="linux-x64"><span class="k-node-dot"></span><div><strong>linux-x64</strong><small>HVF Cross → x86_64 TCG Smoke</small></div><span class="k-node-tag">HVF→TCG</span></button>
             <button type="button" class="k-cordis-node" data-arch-id="win32-arm64"><span class="k-node-dot"></span><div><strong>win32-arm64</strong><small>cargo-xwin → Inno Setup EXE</small></div><span class="k-node-tag">XWIN</span></button>
             <button type="button" class="k-cordis-node" data-arch-id="win32-x64"><span class="k-node-dot"></span><div><strong>win32-x64</strong><small>cargo-xwin → Win11 TPM2 Verify</small></div><span class="k-node-tag">WIN11</span></button>
@@ -943,7 +943,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
               <div class="k-code-card-bar"><span id="wb-fv-cmd">$ tlc VmLeaseAndBudget.tla && cbmc bmc/build_budget.c</span><span class="k-code-tag">EXIT 0</span></div>
               <div class="k-diag-body" id="wb-fv-out">{html.escape(fv_default_out)}</div>
             </div>
-            <div class="k-root-graph" id="wb-fv-note">{'保证 32 GiB Apple Silicon Mac 在任何并发交错与异常退出下绝不超发内存、绝不残留孤儿 QEMU/swtpm 进程。' if is_zh else 'Guarantees a 32 GiB Apple Silicon Mac never overcommits guest RAM or leaks orphan QEMU/swtpm PIDs.'}</div>
+            <div class="k-root-graph" id="wb-fv-note">{'保证 32 GiB Apple Silicon Mac 在任何并发交错与异常退出下绝不超发内存、绝不残留孤儿虚拟机进程。' if is_zh else 'Guarantees a 32 GiB Apple Silicon Mac never overcommits guest RAM or leaks orphan VM processes.'}</div>
           </div>
         </div>
       </div>
@@ -1127,9 +1127,9 @@ def build_site(out_dir: Path, run_check: bool) -> int:
     (out_dir / "en" / "index.html").write_text(render_landing("en", css_v, js_v), encoding="utf-8")
 
     search_items: list[dict[str, str]] = [
-        {"title": "KAct 首页 · 本地跨平台构建与全栈开发编排", "section": "首页", "url": "index.html", "snippet": "单台 Apple Silicon Mac 6 架构构建、同捆 K3s、Git 代码化 QEMU、本地 GHA 引擎"},
+        {"title": "KAct 首页 · 本地跨平台构建与全栈开发编排", "section": "首页", "url": "index.html", "snippet": "单台 Apple Silicon Mac 6 架构构建、同捆 K3s、Git 代码化虚拟机、本地 GHA 引擎"},
         {"title": "交互工作台 · 32 GiB 波次调度 & 三层 CoW", "section": "首页", "url": "index.html#k-live-studio", "snippet": "32 GiB 宿主机内存保护、Layer 0/1/2 CoW、6 架构路由、TLA+ 与 CBMC 形式化证明"},
-        {"title": "KAct English Landing Page", "section": "Home (EN)", "url": "en/index.html", "snippet": "6-Arch Local Cross-Platform Build, Git QEMU VM-as-Code, Bundled k3s, Local GHA"},
+        {"title": "KAct English Landing Page", "section": "Home (EN)", "url": "en/index.html", "snippet": "6-Arch Local Cross-Platform Build, Git VM-as-Code, Bundled k3s, Local GHA"},
     ]
 
     doc_records: list[tuple[str, str, str, list[tuple[int, str, str]]]] = []
