@@ -16,12 +16,13 @@ SPECS=(
     VmLeaseAndBudget
     ReleaseTwoPhaseGate
     WaveSchedulerDag
+    VmAsCodeCoW
 )
 
 TMP_CFG="$(mktemp -d /tmp/kact-lb-tla-XXXXXX)"
 trap 'rm -rf "$TMP_CFG"' EXIT
 
-echo "=== kact Local Cross-Platform Build Formal Verification Suite (3 TLA+ Specs / 13 Invariants) ==="
+echo "=== kact Local Cross-Platform Build Formal Verification Suite (4 TLA+ Specs / 19 Invariants) ==="
 
 echo ""
 echo "--- [1/5] Code Anchor Verification (anchors.sh) ---"
@@ -42,6 +43,7 @@ echo "--- [3/5] +1 Scaled Exhaustive TLC Verification ---"
 sed 's/MaxSteps = 5/MaxSteps = 6/' "$ROOT/specs/tla/VmLeaseAndBudget.cfg" > "$TMP_CFG/VmLeaseAndBudget_p1.cfg"
 sed 's/NumTargets = 2/NumTargets = 3/' "$ROOT/specs/tla/ReleaseTwoPhaseGate.cfg" > "$TMP_CFG/ReleaseTwoPhaseGate_p1.cfg"
 sed 's/HasSecondPair = FALSE/HasSecondPair = TRUE/' "$ROOT/specs/tla/WaveSchedulerDag.cfg" > "$TMP_CFG/WaveSchedulerDag_p1.cfg"
+sed 's/MaxSteps = 4/MaxSteps = 5/' "$ROOT/specs/tla/VmAsCodeCoW.cfg" > "$TMP_CFG/VmAsCodeCoW_p1.cfg"
 
 echo "[VmLeaseAndBudget — +1 (MaxSteps=6)]"
 bash "$SCRIPTS/model-check-design.sh" "specs/tla/VmLeaseAndBudget.tla" --config "$TMP_CFG/VmLeaseAndBudget_p1.cfg" | grep -E "checks:|deadlock|states:|actions|VERDICT:|reason:"
@@ -49,9 +51,11 @@ echo "[ReleaseTwoPhaseGate — +1 (NumTargets=3)]"
 bash "$SCRIPTS/model-check-design.sh" "specs/tla/ReleaseTwoPhaseGate.tla" --config "$TMP_CFG/ReleaseTwoPhaseGate_p1.cfg" | grep -E "checks:|deadlock|states:|actions|VERDICT:|reason:"
 echo "[WaveSchedulerDag — +1 (HasSecondPair=TRUE, 5 jobs)]"
 bash "$SCRIPTS/model-check-design.sh" "specs/tla/WaveSchedulerDag.tla" --config "$TMP_CFG/WaveSchedulerDag_p1.cfg" | grep -E "checks:|deadlock|states:|actions|VERDICT:|reason:"
+echo "[VmAsCodeCoW — +1 (MaxSteps=5)]"
+bash "$SCRIPTS/model-check-design.sh" "specs/tla/VmAsCodeCoW.tla" --config "$TMP_CFG/VmAsCodeCoW_p1.cfg" | grep -E "checks:|deadlock|states:|actions|VERDICT:|reason:"
 
 echo ""
-echo "--- [4/5] Able-to-Fail Planted Mutant Proofs (13/13 Invariants) ---"
+echo "--- [4/5] Able-to-Fail Planted Mutant Proofs (19/19 Invariants) ---"
 run_m() {
     echo "[$1]"
     bash "$SCRIPTS/able-to-fail.sh" "$2" --config "$3" --line "$4" --from "$5" --to "$6" | grep -E "VERDICT:|reason:"
@@ -102,6 +106,26 @@ run_m "WaveSchedulerDag / RunTerminalComplete" \
     "specs/tla/WaveSchedulerDag.tla" "specs/tla/WaveSchedulerDag.cfg" 106 \
     '/\ (cancelReq \/ (\A j \in Jobs : jobState[j] # "pending"))' '/\ TRUE'
 
+# VmAsCodeCoW (6 invariants — every mutant mutates a real action transition)
+run_m "VmAsCodeCoW / NoResetWhileLeased" \
+    "specs/tla/VmAsCodeCoW.tla" "specs/tla/VmAsCodeCoW.cfg" 181 \
+    '/\ leases = 0 /\ ~vmRunning' '/\ TRUE'
+run_m "VmAsCodeCoW / BackingFilesAlwaysReadOnly" \
+    "specs/tla/VmAsCodeCoW.tla" "specs/tla/VmAsCodeCoW.cfg" 153 \
+    "l1ReadOnly' = TRUE" "l1ReadOnly' = FALSE"
+run_m "VmAsCodeCoW / CacheVolumePreserved" \
+    "specs/tla/VmAsCodeCoW.tla" "specs/tla/VmAsCodeCoW.cfg" 183 \
+    "cacheIntact' = cacheIntact" "cacheIntact' = FALSE"
+run_m "VmAsCodeCoW / LicensedImageNeverExported" \
+    "specs/tla/VmAsCodeCoW.tla" "specs/tla/VmAsCodeCoW.cfg" 193 \
+    '/\ ~licensed' '/\ TRUE'
+run_m "VmAsCodeCoW / Layer1RebuildPreservesLayer0" \
+    "specs/tla/VmAsCodeCoW.tla" "specs/tla/VmAsCodeCoW.cfg" 156 \
+    "lastOpMutatedL0OnL1Bake' = FALSE" "lastOpMutatedL0OnL1Bake' = TRUE"
+run_m "VmAsCodeCoW / InSyncImpliesHashMatch" \
+    "specs/tla/VmAsCodeCoW.tla" "specs/tla/VmAsCodeCoW.cfg" 115 \
+    "reportedInSync' = (localOsVer = specOsVer /\ localToolsVer = specToolsVer)" "reportedInSync' = TRUE"
+
 echo ""
 echo "--- [5/5] Frozen Invariants & Escape-Hatch Audit ---"
 for s in "${SPECS[@]}"; do
@@ -113,4 +137,4 @@ done
 bash "$SCRIPTS/escape-hatches.sh" "$BASE_REF"
 
 echo ""
-echo "=== ALL 3 KACT LOCAL BUILD TLA+ SPECS (13/13 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="
+echo "=== ALL 4 KACT LOCAL BUILD TLA+ SPECS (19/19 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="

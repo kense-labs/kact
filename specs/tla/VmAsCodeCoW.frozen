@@ -1,0 +1,21 @@
+# model-check-design freeze: spec=VmAsCodeCoW.tla config=VmAsCodeCoW.cfg at 2026-12-21T03:18Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 58395f8037faebc617c0e98c3348b6e489378fb70c8e5ad68276cd71b3c93b04 NoResetWhileLeased
+inv 013c2a84203ebd89d0dd7906484d07a5c4aea711f7e6bd24b51d79049583737b BackingFilesAlwaysReadOnly
+inv 37746c2713abf21e2ca30fe0cfc65319e0482164d62b663d00755149cca79a0e CacheVolumePreserved
+inv a57d2917a82bfc9d5f213d9c3d564150fe9b89f8e75fa3ec8e04a78fd620628b LicensedImageNeverExported
+inv 56ef0405630c3fc7a73af8d8ff8db471acefceedfde3b9279b67ac9798cd62b9 InSyncImpliesHashMatch
+inv 5474296e890400a50bef15ecf54cf7884a7bb28daee24f0b3364da124334012b Layer1RebuildPreservesLayer0
+const MaxVersions 2
+const MaxSteps 4
+action AcquireLease
+action ConvergeFullUp
+action Done
+action ExportBox
+action GitEditOsBase
+action GitEditToolsScript
+action ProvisionLayer1
+action ReleaseLeaseAndHalt
+action ResetOverlay
+action SyncLock
+deadlock on

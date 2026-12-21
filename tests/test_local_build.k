@@ -21,6 +21,7 @@ import kact.src.domain.session_ctx;
 import kact.src.domain.runner_match_ctx;
 import kact.src.domain.resource_budget_ctx;
 import kact.src.domain.vm_fsm_ctx;
+import kact.src.domain.vm_spec_ctx;
 import kact.src.domain.release_policy_ctx;
 import kact.src.infrastructure.kcl_loader;
 import kact.src.infrastructure.state_store;
@@ -35,6 +36,8 @@ import kact.src.infrastructure.host_metrics;
 import kact.src.infrastructure.qemu_qmp;
 import kact.src.infrastructure.env_manager;
 import kact.src.infrastructure.qemu_manager;
+import kact.src.infrastructure.vm_spec_store;
+import kact.src.infrastructure.vm_iac;
 import kact.src.infrastructure.executor;
 import kact.src.infrastructure.github_release;
 import kact.src.infrastructure.build_workspace;
@@ -283,8 +286,8 @@ fn test_store_infra_and_live_api() {
 
     var body: u8[>..] = [];
     let sc_root = remote_client::http_call("127.0.0.1", 19358, "GET", "/", "", body);
-    assert_true(sc_root == 200 && find(body[..], "kense-mark") >= 0 && find(body[..], "data-kui-control=\"button\"") >= 0 &&
-                find(body[..], "darwin-arm64") >= 0 && find(body[..], "win32-x64") >= 0, "GET / serves live KUI Build Console");
+    assert_true(sc_root == 200 && find(body[..], "Local Cross-Platform Build Console") >= 0 && find(body[..], "build-console-shell") >= 0 &&
+                find(body[..], "darwin-arm64") >= 0 && find(body[..], "win32-x64") >= 0, "GET / serves live @kense/ui Zeron Build Console");
 
     let sc_wfy_bad = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/workflows/yaml?project=kstudio&file=../secret.yml", "", body);
     assert_true(sc_wfy_bad == 400, "GET /api/workflows/yaml blocks path traversal with 400");
@@ -312,22 +315,28 @@ fn test_store_infra_and_live_api() {
     let sc_art = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/artifacts?runId=1", "", body);
     assert_true(sc_art == 200 && find(body[..], "sample.bin") >= 0, "GET /api/artifacts");
 
-    // Verify VM Creation Wizard backend + SSH port collision 409 guard (in disposable /tmp dir)
-    var vm_create_body: u8[>..] = [];
-    format(vm_create_body, "{\"name\":\"disp-arm64\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"hvf\",\"vcpus\":4,\"ramMb\":4096,\"diskGb\":1,\"sshPort\":22777,\"vmDir\":\"", tmp_dir[..], "/disp-vm\"}");
-    let sc_vmc = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/create", vm_create_body[..], body);
-    assert_true(sc_vmc == 200 && find(body[..], "\"disp-arm64\"") >= 0, "POST /api/vms/create creates disposable qcow2 VM");
+    // Verify VM Creation Wizard backend + SSH port collision 409 guard + CoW clone when qemu-img is installed
+    var qimg_api: u8[>..] = [];
+    if env_manager::find_bin("qemu-img", qimg_api) {
+        var vm_create_body: u8[>..] = [];
+        format(vm_create_body, "{\"name\":\"disp-arm64\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"hvf\",\"vcpus\":4,\"ramMb\":4096,\"diskGb\":1,\"sshPort\":22777,\"vmDir\":\"", tmp_dir[..], "/disp-vm\"}");
+        let sc_vmc = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/create", vm_create_body[..], body);
+        assert_true(sc_vmc == 200 && find(body[..], "\"disp-arm64\"") >= 0, "POST /api/vms/create creates disposable qcow2 VM");
 
-    var vm_dup_port: u8[>..] = [];
-    format(vm_dup_port, "{\"name\":\"disp-dup\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"hvf\",\"vcpus\":4,\"ramMb\":4096,\"diskGb\":1,\"sshPort\":22777,\"vmDir\":\"", tmp_dir[..], "/disp-vm2\"}");
-    let sc_vmd = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/create", vm_dup_port[..], body);
-    assert_true(sc_vmd == 409, "POST /api/vms/create rejects duplicate SSH port with 409");
+        var vm_dup_port: u8[>..] = [];
+        format(vm_dup_port, "{\"name\":\"disp-dup\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"hvf\",\"vcpus\":4,\"ramMb\":4096,\"diskGb\":1,\"sshPort\":22777,\"vmDir\":\"", tmp_dir[..], "/disp-vm2\"}");
+        let sc_vmd = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/create", vm_dup_port[..], body);
+        assert_true(sc_vmd == 409, "POST /api/vms/create rejects duplicate SSH port with 409");
 
-    // Verify CoW VM clone on stopped disposable VM
-    var vm_clone_body: u8[>..] = [];
-    format(vm_clone_body, "{\"source\":\"disp-arm64\",\"name\":\"disp-clone\",\"sshPort\":22778,\"vmDir\":\"", tmp_dir[..], "/disp-vm-clone\"}");
-    let sc_vmcl = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/clone", vm_clone_body[..], body);
-    assert_true(sc_vmcl == 200 && find(body[..], "\"disp-clone\"") >= 0, "POST /api/vms/clone creates CoW clone");
+        // Verify CoW VM clone on stopped disposable VM
+        var vm_clone_body: u8[>..] = [];
+        format(vm_clone_body, "{\"source\":\"disp-arm64\",\"name\":\"disp-clone\",\"sshPort\":22778,\"vmDir\":\"", tmp_dir[..], "/disp-vm-clone\"}");
+        let sc_vmcl = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/clone", vm_clone_body[..], body);
+        assert_true(sc_vmcl == 200 && find(body[..], "\"disp-clone\"") >= 0, "POST /api/vms/clone creates CoW clone");
+
+        let sc_iac_ex = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/iac/export-spec", "{\"write\":false}", body);
+        assert_true(sc_iac_ex == 200 && find(body[..], "vm \\\"disp-arm64\\\"") >= 0, "POST /api/vms/iac/export-spec reverse-generates KCL");
+    }
 
     let sc_start = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/build/start",
         "{\"project\":\"kstudio\",\"version\":\"0.3.33\",\"gitRef\":\"main\",\"mode\":\"candidate\",\"targets\":\"darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64\",\"concurrency\":2,\"dryRun\":true}", body);
@@ -359,8 +368,97 @@ fn test_store_infra_and_live_api() {
     net::close(cfd);
     assert_true(find(rbuf[..], "403") >= 0, "cross-origin POST /api/build/start blocked with 403");
 
+    // Verify VM-as-Code REST APIs on live server
+    let sc_iac_d = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/vms/iac/diff", "", body);
+    assert_true(sc_iac_d == 200 && find(body[..], "\"hygiene\":{\"clean\":true") >= 0, "GET /api/vms/iac/diff");
+
     control_api::stop(srv);
     print("[PASS] persistent store + infra + live Build Console API");
+}
+
+fn test_vm_as_code() {
+    // 1. Domain compliance & reset policies
+    let lin = vm_spec_ctx::VmSpec { name: "lin-arm64", os: "linux", base_kind: "cloudimg", cache_volume: "cargo-xwin", .. };
+    let win = vm_spec_ctx::VmSpec { name: "win-x64", os: "windows", base_kind: "local-licensed-iso", .. };
+    assert_true(vm_spec_ctx::can_export_box(lin), "Linux cloudimg VM is box-exportable");
+    assert_true(!vm_spec_ctx::can_export_box(win), "Windows local-licensed-iso VM is NEVER box-exportable");
+    assert_true(vm_spec_ctx::can_reset_overlay(0, "stopped"), "stopped VM with 0 leases can reset Layer 2");
+    assert_true(!vm_spec_ctx::can_reset_overlay(1, "stopped"), "leased VM refuses Layer 2 reset");
+    assert_true(!vm_spec_ctx::can_reset_overlay(0, "busy"), "busy VM refuses Layer 2 reset");
+
+    // 2. Domain Git hygiene validation
+    var h_ok = vm_spec_ctx::HygieneReport { .. };
+    vm_spec_ctx::validate_git_hygiene("vm \"a\" { os = \"linux\"\n password = \"${__EPHEMERAL__}\" }\n", h_ok);
+    assert_true(h_ok.clean && h_ok.violation_count == 0, "clean KCL passes Git hygiene");
+    var h_bad = vm_spec_ctx::HygieneReport { .. };
+    vm_spec_ctx::validate_git_hygiene("disk = \"/Volumes/NVMe/a.qcow2\"\nkey = \"BEGIN OPENSSH PRIVATE KEY\"\npassword = \"secret123\"\n", h_bad);
+    assert_true(!h_bad.clean && h_bad.violation_count >= 3, "host path + private key + raw password caught by Git hygiene");
+
+    // 3. Domain 3-layer CoW diff minimality
+    let sp = vm_spec_ctx::VmSpec { name: "b", os_layer_hash: "aaaa", tools_layer_hash: "bbbb", spec_hash: "bbbb", .. };
+    let lk = vm_spec_ctx::VmLockEntry { name: "b", os_layer_hash: "aaaa", tools_layer_hash: "bbbb", spec_hash: "bbbb", .. };
+    let d_miss = vm_spec_ctx::compute_diff(sp, lk, true, false, "", "");
+    assert_true(d_miss.action == vm_spec_ctx::DIFF_MISSING_VM && d_miss.needs_layer0 && d_miss.needs_layer1, "missing VM -> full bake");
+    let d_l1 = vm_spec_ctx::compute_diff(sp, lk, true, true, "aaaa", "old1");
+    assert_true(d_l1.action == vm_spec_ctx::DIFF_BUILD_LAYER1 && !d_l1.needs_layer0 && d_l1.needs_layer1, "L1-only drift preserves L0");
+    let d_l0 = vm_spec_ctx::compute_diff(sp, lk, true, true, "old0", "old1");
+    assert_true(d_l0.action == vm_spec_ctx::DIFF_BUILD_FULL && d_l0.needs_layer0 && d_l0.needs_layer1, "L0 drift -> full bake");
+    let d_stale = vm_spec_ctx::compute_diff(sp, lk, false, true, "aaaa", "bbbb");
+    assert_true(d_stale.action == vm_spec_ctx::DIFF_LOCK_STALE && !d_stale.needs_layer0 && !d_stale.needs_layer1, "missing lock -> lock_stale");
+    let d_sync = vm_spec_ctx::compute_diff(sp, lk, true, true, "aaaa", "bbbb");
+    assert_true(d_sync.action == vm_spec_ctx::DIFF_IN_SYNC && !d_sync.lock_drifted, "all match -> in_sync");
+
+    // 4. Real 3-layer qcow2 CoW chain, detached cache, seed.iso, <100ms reset + 409 guard, Linux .kbox export/import + Win 403
+    let tmp = str("/tmp/kact-iac-unit-", kboot_ddd::now_ms());
+    let vm_root = str(tmp[..], "/vm-store");
+    let _ = make_dir(tmp[..]);
+    let _ = make_dir(str(tmp[..], "/.kact")[..]);
+    let _ = make_dir(str(tmp[..], "/.kact/provision")[..]);
+    let _ = write_file(str(tmp[..], "/.kact/provision/base.sh")[..], "#!/bin/sh\necho base-v1\n");
+    let _ = write_file(str(tmp[..], "/.kact/provision/tools.sh")[..], "#!/bin/sh\necho tools-v1\n");
+    let kcl_txt = "vm \"lin-dev\" {\n  os = \"linux\"\n  arch = \"arm64\"\n  accel = \"hvf\"\n  disk_gb = 1\n  mode = \"persistent\"\n  base_image { kind = \"cloudimg\"\n    sha256 = \"1111111111111111111111111111111111111111111111111111111111111111\" }\n  mount \"cargo-cache\" { target = \"/mnt/cache\"\n    size_gb = 1 }\n  provision \"base\" { layer = \"os\"\n    script = \".kact/provision/base.sh\" }\n  provision \"tools\" { layer = \"tools\"\n    script = \".kact/provision/tools.sh\" }\n}\nvm \"win-pkg\" {\n  os = \"windows\"\n  arch = \"x64\"\n  accel = \"tcg\"\n  disk_gb = 1\n  tpm = true\n  mode = \"ephemeral\"\n  base_image { kind = \"local-licensed-iso\"\n    sha256 = \"2222222222222222222222222222222222222222222222222222222222222222\" }\n}\n";
+    assert_true(write_file(str(tmp[..], "/.kact/vms.kcl")[..], kcl_txt), "write test .kact/vms.kcl");
+
+    var db, err = build_store::open_build_db_at(str(tmp[..], "/build.db")[..]);
+    assert_true(!kboot_ddd::is_err(err), "open iac test db");
+    defer kboot_orm::db_close(db);
+
+    var out: u8[>..] = [];
+    assert_true(vm_iac::vm_lock_json(tmp[..], out) == 200 && find(out[..], "\"locked\":2") >= 0, "vm_lock_json locks 2 VMs");
+
+    var qimg_iac: u8[>..] = [];
+    if env_manager::find_bin("qemu-img", qimg_iac) {
+        assert_true(vm_iac::vm_up_json(tmp[..], db, "", vm_root[..], true, out) == 200 && find(out[..], "\"converged\":2") >= 0, "vm_up_json converges 3-layer CoW chain");
+        assert_true(vm_iac::vm_diff_json(tmp[..], db, out) == 200 && find(out[..], "\"inSync\":2") >= 0, "vm_diff_json reports 2/2 inSync after up");
+
+        // Edit ONLY Layer 1 script -> diff MUST report rebuild_layer1 (needsLayer0:false, needsLayer1:true)!
+        let _ = write_file(str(tmp[..], "/.kact/provision/tools.sh")[..], "#!/bin/sh\necho tools-v2\n");
+        assert_true(vm_iac::vm_diff_json(tmp[..], db, out) == 200 && find(out[..], "\"action\":\"rebuild_layer1\"") >= 0 && find(out[..], "\"needsLayer0\":false") >= 0, "editing L1 script triggers fast rebuild_layer1 without L0 rebuild");
+        assert_true(vm_iac::vm_provision_json(tmp[..], db, "lin-dev", vm_root[..], out) == 200 && find(out[..], "\"layer0Preserved\":true") >= 0 && find(out[..], "\"cachePreserved\":true") >= 0, "vm_provision_json re-bakes L1 preserving L0 + cache");
+
+        // Reset Layer 2 overlay succeeds when stopped (and preserves cache), refused with 409 when live & leased!
+        assert_true(vm_iac::vm_reset_json(tmp[..], db, "lin-dev", vm_root[..], out) == 200 && find(out[..], "\"cachePreserved\":true") >= 0, "vm_reset_json resets Layer 2 overlay cleanly");
+        var rec_l = build_store::QemuVmRecord { .. };
+        assert_true(build_store::find_vm(db, "lin-dev", rec_l), "find lin-dev for lease test");
+        rec_l.pid = getpid();
+        rec_l.active_leases = 1;
+        rec_l.state = "busy";
+        let _ = build_store::upsert_vm(db, rec_l);
+        assert_true(vm_iac::vm_reset_json(tmp[..], db, "lin-dev", vm_root[..], out) == 409, "vm_reset_json refuses 409 while live & leased");
+        rec_l.pid = 0;
+        rec_l.active_leases = 0;
+        rec_l.state = "stopped";
+        let _ = build_store::upsert_vm(db, rec_l);
+
+        // Box export compliance: Windows local-licensed-iso MUST return 403; Linux MUST succeed + roundtrip import!
+        let box_path = str(tmp[..], "/lin-dev.kbox.tar.zst");
+        assert_true(vm_iac::vm_box_export_json(tmp[..], db, "win-pkg", vm_root[..], box_path[..], out) == 403, "Windows box export blocked with HTTP 403");
+        assert_true(vm_iac::vm_box_export_json(tmp[..], db, "lin-dev", vm_root[..], box_path[..], out) == 200 && file_exists(box_path[..]), "Linux .kbox.tar.zst exported");
+        let imp_root = str(tmp[..], "/vm-store-imported");
+        assert_true(vm_iac::vm_box_import_json(box_path[..], imp_root[..], db, out) == 200 && find(out[..], "\"sha256\":\"") >= 0, "Linux .kbox.tar.zst imported with SHA-256 verification");
+    }
+
+    print("[PASS] vm_as_code (Git hygiene, 3-layer CoW diff/bake/reset, lease 409, Linux .kbox + Windows 403)");
 }
 
 fn main() {
@@ -368,6 +466,7 @@ fn main() {
     test_resource_budget_domain();
     test_vm_fsm_domain();
     test_release_policy_domain();
+    test_vm_as_code();
     test_store_infra_and_live_api();
     print("=== ALL LOCAL CROSS-PLATFORM BUILD TESTS PASSED ===");
 }

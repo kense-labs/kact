@@ -23,4 +23,21 @@ MOUT=$(bash "$BMC_SCRIPTS/plant-mutant.sh" bmc/build_budget.c "$LINE" "proj_ram 
 echo "$MOUT"
 echo "$MOUT" | grep -q "CAUGHT" || { echo "MUTANT ESCAPED"; exit 1; }
 
-echo "=== CBMC BOUNDED MODEL CHECK VERIFIED (6/6 COVERS, 5/5 RULES, MUTANT CAUGHT) ==="
+echo "=== CBMC BOUNDED MODEL CHECK #1 VERIFIED (build_budget: 6/6 COVERS, 5/5 RULES, MUTANT CAUGHT) ==="
+
+echo ""
+CMD2=(cbmc bmc/vm_iac_policy.c --function harness --bounds-check --pointer-check --div-by-zero-check --signed-overflow-check)
+echo "=== kact VM-as-Code Policy CBMC Verification (cbmc $(cbmc --version)) ==="
+OUT2=$(bash "$BMC_SCRIPTS/bmc-run.sh" .bmc/vm_iac_policy.log "${CMD2[@]}")
+echo "$OUT2"
+echo "$OUT2" | grep -q "VERIFIED" || { echo "CBMC vm_iac_policy FAILED"; exit 1; }
+echo "$OUT2" | grep -q "covers 6/6 reached" || { echo "INCOMPLETE COVERS in vm_iac_policy"; exit 1; }
+
+echo ""
+echo "--- Planted Mutant Proof (V1: drop Windows compliance block on box export) ---"
+LINE2=$(grep -n "if (os_kind == OS_WINDOWS) return false;" bmc/vm_iac_policy.c | cut -d: -f1)
+MOUT2=$(bash "$BMC_SCRIPTS/plant-mutant.sh" bmc/vm_iac_policy.c "$LINE2" "if (os_kind == OS_WINDOWS) return false;" "if (0) return false;" -- bash "$BMC_SCRIPTS/bmc-run.sh" .bmc/vm_iac_policy_mutant.log "${CMD2[@]}")
+echo "$MOUT2"
+echo "$MOUT2" | grep -q "CAUGHT" || { echo "MUTANT V1 ESCAPED"; exit 1; }
+
+echo "=== ALL CBMC BOUNDED MODEL CHECKS VERIFIED (12/12 COVERS, 10/10 RULES, 2/2 MUTANTS CAUGHT) ==="

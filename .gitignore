@@ -1,5 +1,5 @@
 
-build/
+/build/
 kact
 kact.dSYM/
 *.o

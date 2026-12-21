@@ -94,6 +94,11 @@ struct QemuVmRecord {
     idle_timeout_sec: i32 = 600,
     last_active_ms: i64 = 0,
     created_at_ms: i64 = 0,
+    spec_hash: u8[..64] = "",
+    os_layer_hash: u8[..64] = "",
+    tools_layer_hash: u8[..64] = "",
+    cache_disk_path: u8[..255] = "",
+    vm_mode: u8[..15] = "persistent",
 }
 
 struct ArtifactRecord {
@@ -174,6 +179,12 @@ fn open_build_db_at(path: const u8[:]) -> kboot_orm::Db, kboot_ddd::DomainError 
         kboot_orm::db_close(db);
         return db, merr;
     }
+    // Idempotent additive migrations for VM-as-Code 3-layer CoW columns (safe on existing build.db)
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE qemu_vms ADD COLUMN spec_hash TEXT NOT NULL DEFAULT '';");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE qemu_vms ADD COLUMN os_layer_hash TEXT NOT NULL DEFAULT '';");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE qemu_vms ADD COLUMN tools_layer_hash TEXT NOT NULL DEFAULT '';");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE qemu_vms ADD COLUMN cache_disk_path TEXT NOT NULL DEFAULT '';");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE qemu_vms ADD COLUMN vm_mode TEXT NOT NULL DEFAULT 'persistent';");
     return db, kboot_ddd::ok_err();
 }
 
@@ -471,7 +482,7 @@ fn query_build_logs(db: const kboot_orm::Db&, run_id: i64, after_seq: i64, limit
 
 // ---- QEMU VM Registry ----
 fn upsert_vm(db: const kboot_orm::Db&, v: const QemuVmRecord&) -> kboot_ddd::DomainError {
-    let sql = "INSERT INTO qemu_vms(name, os, os_ver, arch, accel, machine, cpu, vcpus, ram_mb, disk_path, uefi_code, uefi_vars, tpm_enabled, ssh_port, ssh_key, qmp_sock, vm_dir, state, pid, swtpm_pid, active_leases, template_path, labels, role, idle_timeout_sec, last_active_ms, created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET os=excluded.os, os_ver=excluded.os_ver, arch=excluded.arch, accel=excluded.accel, machine=excluded.machine, cpu=excluded.cpu, vcpus=excluded.vcpus, ram_mb=excluded.ram_mb, disk_path=excluded.disk_path, uefi_code=excluded.uefi_code, uefi_vars=excluded.uefi_vars, tpm_enabled=excluded.tpm_enabled, ssh_port=excluded.ssh_port, ssh_key=excluded.ssh_key, qmp_sock=excluded.qmp_sock, vm_dir=excluded.vm_dir, state=excluded.state, pid=excluded.pid, swtpm_pid=excluded.swtpm_pid, active_leases=excluded.active_leases, template_path=excluded.template_path, labels=excluded.labels, role=excluded.role, idle_timeout_sec=excluded.idle_timeout_sec, last_active_ms=excluded.last_active_ms";
+    let sql = "INSERT INTO qemu_vms(name, os, os_ver, arch, accel, machine, cpu, vcpus, ram_mb, disk_path, uefi_code, uefi_vars, tpm_enabled, ssh_port, ssh_key, qmp_sock, vm_dir, state, pid, swtpm_pid, active_leases, template_path, labels, role, idle_timeout_sec, last_active_ms, created_at_ms, spec_hash, os_layer_hash, tools_layer_hash, cache_disk_path, vm_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET os=excluded.os, os_ver=excluded.os_ver, arch=excluded.arch, accel=excluded.accel, machine=excluded.machine, cpu=excluded.cpu, vcpus=excluded.vcpus, ram_mb=excluded.ram_mb, disk_path=excluded.disk_path, uefi_code=excluded.uefi_code, uefi_vars=excluded.uefi_vars, tpm_enabled=excluded.tpm_enabled, ssh_port=excluded.ssh_port, ssh_key=excluded.ssh_key, qmp_sock=excluded.qmp_sock, vm_dir=excluded.vm_dir, state=excluded.state, pid=excluded.pid, swtpm_pid=excluded.swtpm_pid, active_leases=excluded.active_leases, template_path=excluded.template_path, labels=excluded.labels, role=excluded.role, idle_timeout_sec=excluded.idle_timeout_sec, last_active_ms=excluded.last_active_ms, spec_hash=excluded.spec_hash, os_layer_hash=excluded.os_layer_hash, tools_layer_hash=excluded.tools_layer_hash, cache_disk_path=excluded.cache_disk_path, vm_mode=excluded.vm_mode";
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, v.name[..]);
@@ -501,6 +512,11 @@ fn upsert_vm(db: const kboot_orm::Db&, v: const QemuVmRecord&) -> kboot_ddd::Dom
     let _ = kboot_orm::sqlite_bind_int(stmt, 25, v.idle_timeout_sec);
     let _ = kboot_orm::sqlite_bind_int(stmt, 26, v.last_active_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 27, if v.created_at_ms > 0 { v.created_at_ms } else { kboot_ddd::now_ms() });
+    let _ = kboot_orm::sqlite_bind_text(stmt, 28, v.spec_hash[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 29, v.os_layer_hash[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 30, v.tools_layer_hash[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 31, v.cache_disk_path[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 32, if v.vm_mode.len > 0 { v.vm_mode[..] } else { "persistent" });
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("db", "failed upserting qemu_vm"); }
@@ -509,7 +525,7 @@ fn upsert_vm(db: const kboot_orm::Db&, v: const QemuVmRecord&) -> kboot_ddd::Dom
 
 fn list_vms(db: const kboot_orm::Db&, out: QemuVmRecord[>..]&) {
     out.clear();
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT name, os, os_ver, arch, accel, machine, cpu, vcpus, ram_mb, disk_path, uefi_code, uefi_vars, tpm_enabled, ssh_port, ssh_key, qmp_sock, vm_dir, state, pid, swtpm_pid, active_leases, template_path, labels, role, idle_timeout_sec, last_active_ms, created_at_ms FROM qemu_vms ORDER BY name ASC");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT name, os, os_ver, arch, accel, machine, cpu, vcpus, ram_mb, disk_path, uefi_code, uefi_vars, tpm_enabled, ssh_port, ssh_key, qmp_sock, vm_dir, state, pid, swtpm_pid, active_leases, template_path, labels, role, idle_timeout_sec, last_active_ms, created_at_ms, spec_hash, os_layer_hash, tools_layer_hash, cache_disk_path, vm_mode FROM qemu_vms ORDER BY name ASC");
     if kboot_ddd::is_err(err) { return; }
     var b: u8[>..] = [];
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
@@ -541,6 +557,11 @@ fn list_vms(db: const kboot_orm::Db&, out: QemuVmRecord[>..]&) {
         v.idle_timeout_sec = kboot_orm::sqlite_col_int(stmt, 24) as! i32;
         v.last_active_ms = kboot_orm::sqlite_col_int(stmt, 25);
         v.created_at_ms = kboot_orm::sqlite_col_int(stmt, 26);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 27, b); v.spec_hash = kboot_ddd::clip(b[..], 64);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 28, b); v.os_layer_hash = kboot_ddd::clip(b[..], 64);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 29, b); v.tools_layer_hash = kboot_ddd::clip(b[..], 64);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 30, b); v.cache_disk_path = kboot_ddd::clip(b[..], 255);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 31, b); v.vm_mode = kboot_ddd::clip(b[..], 15);
         out.push(v);
     }
     kboot_orm::sqlite_finalize(stmt);
@@ -698,5 +719,10 @@ fn format_vm_json(v: const QemuVmRecord&, out: u8[>..]&) {
     out.append(",\"vmDir\":"); jesc(out, v.vm_dir[..]);
     out.append(",\"labels\":"); jesc(out, v.labels[..]);
     out.append(",\"role\":"); jesc(out, v.role[..]);
+    out.append(",\"specHash\":"); jesc(out, v.spec_hash[..]);
+    out.append(",\"osLayerHash\":"); jesc(out, v.os_layer_hash[..]);
+    out.append(",\"toolsLayerHash\":"); jesc(out, v.tools_layer_hash[..]);
+    out.append(",\"cacheDiskPath\":"); jesc(out, v.cache_disk_path[..]);
+    out.append(",\"vmMode\":"); jesc(out, if v.vm_mode.len > 0 { v.vm_mode[..] } else { "persistent" });
     format(out, ",\"idleTimeoutSec\":", v.idle_timeout_sec, "}");
 }

@@ -1,50 +1,62 @@
---- [Pass 1/3] Starting live kact ui on 127.0.0.1:19628 (DB=/tmp/kact-lb-e2e-TXlYaT/build.db) ---
-  [OK] GET / serves live KUI Build Console HTML + 12/12 views & modals verified
+--- [Pass 1/3] Starting live kact ui on 127.0.0.1:19427 (DB=/tmp/kact-lb-e2e-5MGnYX/build.db) ---
+[OK] verify_ui_chrome.mjs: Real Headless Chrome 1440x900 verified @kense/ui Zeron Build Console across 12/12 views, 6 target cards, SVG Bezier DAG, 9-step VM Wizard, Cmd+K, Light/Dark & ZH/EN (0 console errors, 0 overflow)
+  [OK] GET / serves live @kense/ui Zeron Build Console + 12/12 views & modals verified in Chrome
   [OK] GET /api/metrics/host returns real Apple Silicon RAM/CPU/disk telemetry
   [OK] GET /api/envs & kact env probe return live toolchain versions
   [OK] Cross-origin POST /api/build/start blocked with HTTP 403
   [OK] Zero-destructive import of 4 real QEMU VMs + live /api/vms/probe verified
   [OK] Projects, Workflows, Runners, Cache telemetry & SHA-256 Artifact registration verified
+  [OK] Real qemu-img CoW overlay + snapshot create/apply verified on disposable qcow2
   [OK] 6-arch 9-job cross-compile DAG build #1 succeeded (concurrency clamped 4->2)
   [OK] Parallel wave dispatch, SSE /api/build/stream, VM Wizard (+409 guard) & CoW Clone verified
   [OK] Persistent build.db survived restart & recovered interrupted run
   [OK] Release two-phase barrier (negative + positive 6-arch staging), .kact/build.kcl loader & CLI vm probe verified
+  [OK] Live read-only GitHub Release probe (kense-labs/kstudio v0.3.32): 32 published assets verified
   [OK] kact --validate passed on kstudio/.github/workflows/cross-build.yml
   [OK] kact --validate passed on kcode/.github/workflows/cross-build.yml
   [OK] Real non-dry-run MULTI-OS PARALLEL WAVE executed macOS Native (Darwin) + live krun-arm64 HVF QEMU (Linux aarch64) simultaneously!
   [OK] kstudio/port/tools/qemu-win-stage P0 single-target fix & syntax verified
-=== [Pass 1/3] ALL 12 E2E CHECKS PASSED ===
---- [Pass 2/3] Starting live kact ui on 127.0.0.1:19629 (DB=/tmp/kact-lb-e2e-gORh8Q/build.db) ---
-  [OK] GET / serves live KUI Build Console HTML + 12/12 views & modals verified
+  [OK] Vagrant-style Git VM-as-Code (diff, up 3-layer CoW, provision L1, <100ms reset, Linux .kbox export/import, Windows 403 compliance) verified
+=== [Pass 1/3] ALL 14 E2E CHECKS PASSED ===
+--- [Pass 2/3] Starting live kact ui on 127.0.0.1:19428 (DB=/tmp/kact-lb-e2e-610yj6/build.db) ---
+[OK] verify_ui_chrome.mjs: Real Headless Chrome 1440x900 verified @kense/ui Zeron Build Console across 12/12 views, 6 target cards, SVG Bezier DAG, 9-step VM Wizard, Cmd+K, Light/Dark & ZH/EN (0 console errors, 0 overflow)
+  [OK] GET / serves live @kense/ui Zeron Build Console + 12/12 views & modals verified in Chrome
   [OK] GET /api/metrics/host returns real Apple Silicon RAM/CPU/disk telemetry
   [OK] GET /api/envs & kact env probe return live toolchain versions
   [OK] Cross-origin POST /api/build/start blocked with HTTP 403
   [OK] Zero-destructive import of 4 real QEMU VMs + live /api/vms/probe verified
   [OK] Projects, Workflows, Runners, Cache telemetry & SHA-256 Artifact registration verified
+  [OK] Real qemu-img CoW overlay + snapshot create/apply verified on disposable qcow2
   [OK] 6-arch 9-job cross-compile DAG build #1 succeeded (concurrency clamped 4->2)
   [OK] Parallel wave dispatch, SSE /api/build/stream, VM Wizard (+409 guard) & CoW Clone verified
   [OK] Persistent build.db survived restart & recovered interrupted run
   [OK] Release two-phase barrier (negative + positive 6-arch staging), .kact/build.kcl loader & CLI vm probe verified
+  [OK] Live read-only GitHub Release probe (kense-labs/kstudio v0.3.32): 32 published assets verified
   [OK] kact --validate passed on kstudio/.github/workflows/cross-build.yml
   [OK] kact --validate passed on kcode/.github/workflows/cross-build.yml
   [OK] Real non-dry-run MULTI-OS PARALLEL WAVE executed macOS Native (Darwin) + live krun-arm64 HVF QEMU (Linux aarch64) simultaneously!
   [OK] kstudio/port/tools/qemu-win-stage P0 single-target fix & syntax verified
-=== [Pass 2/3] ALL 12 E2E CHECKS PASSED ===
---- [Pass 3/3] Starting live kact ui on 127.0.0.1:19630 (DB=/tmp/kact-lb-e2e-vrtZcC/build.db) ---
-  [OK] GET / serves live KUI Build Console HTML + 12/12 views & modals verified
+  [OK] Vagrant-style Git VM-as-Code (diff, up 3-layer CoW, provision L1, <100ms reset, Linux .kbox export/import, Windows 403 compliance) verified
+=== [Pass 2/3] ALL 14 E2E CHECKS PASSED ===
+--- [Pass 3/3] Starting live kact ui on 127.0.0.1:19429 (DB=/tmp/kact-lb-e2e-nPSuO5/build.db) ---
+[OK] verify_ui_chrome.mjs: Real Headless Chrome 1440x900 verified @kense/ui Zeron Build Console across 12/12 views, 6 target cards, SVG Bezier DAG, 9-step VM Wizard, Cmd+K, Light/Dark & ZH/EN (0 console errors, 0 overflow)
+  [OK] GET / serves live @kense/ui Zeron Build Console + 12/12 views & modals verified in Chrome
   [OK] GET /api/metrics/host returns real Apple Silicon RAM/CPU/disk telemetry
   [OK] GET /api/envs & kact env probe return live toolchain versions
   [OK] Cross-origin POST /api/build/start blocked with HTTP 403
   [OK] Zero-destructive import of 4 real QEMU VMs + live /api/vms/probe verified
   [OK] Projects, Workflows, Runners, Cache telemetry & SHA-256 Artifact registration verified
+  [OK] Real qemu-img CoW overlay + snapshot create/apply verified on disposable qcow2
   [OK] 6-arch 9-job cross-compile DAG build #1 succeeded (concurrency clamped 4->2)
   [OK] Parallel wave dispatch, SSE /api/build/stream, VM Wizard (+409 guard) & CoW Clone verified
   [OK] Persistent build.db survived restart & recovered interrupted run
   [OK] Release two-phase barrier (negative + positive 6-arch staging), .kact/build.kcl loader & CLI vm probe verified
+  [OK] Live read-only GitHub Release probe (kense-labs/kstudio v0.3.32): 32 published assets verified
   [OK] kact --validate passed on kstudio/.github/workflows/cross-build.yml
   [OK] kact --validate passed on kcode/.github/workflows/cross-build.yml
   [OK] Real non-dry-run MULTI-OS PARALLEL WAVE executed macOS Native (Darwin) + live krun-arm64 HVF QEMU (Linux aarch64) simultaneously!
   [OK] kstudio/port/tools/qemu-win-stage P0 single-target fix & syntax verified
-=== [Pass 3/3] ALL 12 E2E CHECKS PASSED ===
+  [OK] Vagrant-style Git VM-as-Code (diff, up 3-layer CoW, provision L1, <100ms reset, Linux .kbox export/import, Windows 403 compliance) verified
+=== [Pass 3/3] ALL 14 E2E CHECKS PASSED ===
 
 === LOCAL CROSS-PLATFORM BUILD E2E SUITE: 3/3 PASS (0% FLAKE) ===

@@ -24,6 +24,7 @@ import src.infrastructure.state_store;
 import src.infrastructure.build_store;
 import src.infrastructure.host_metrics;
 import src.infrastructure.qemu_manager;
+import src.infrastructure.vm_iac;
 import src.infrastructure.env_manager;
 import src.infrastructure.github_release;
 import src.infrastructure.build_workspace;
@@ -792,6 +793,28 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
         send_http(fd, st, "application/json", bout[..]);
         return true;
     }
+    if path == "/api/vms/iac/diff" {
+        var bd: u8[>..] = [];
+        let _ = query_param(qs, "dir", bd);
+        let eff_bd = if bd.len > 0 { bd[..] } else if cfg.k3s_target.base_dir.len > 0 { cfg.k3s_target.base_dir[..] } else { "." };
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) {
+            send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(bdb);
+        let st = vm_iac::vm_diff_json(eff_bd, bdb, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
+    if path == "/api/vms/iac/spec" {
+        var bd: u8[>..] = [];
+        let _ = query_param(qs, "dir", bd);
+        let eff_bd = if bd.len > 0 { bd[..] } else if cfg.k3s_target.base_dir.len > 0 { cfg.k3s_target.base_dir[..] } else { "." };
+        let st = vm_iac::vm_spec_files_json(eff_bd, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return true;
+    }
     if path == "/api/envs" {
         var probes: env_manager::ToolProbe[>..] = [];
         env_manager::probe_host_toolchains(probes);
@@ -993,6 +1016,55 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
         let st = executor::exec_vm_readonly_smoke_json(bdb, nm, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
+    }
+    if starts_with(path, "/api/vms/iac/") {
+        let bd_s, _ = json::as_string(json::member(root, "dir"));
+        var eff_bd_buf: u8[>..] = [];
+        eff_bd_buf.append(if bd_s.len > 0 { bd_s } else if cfg.k3s_target.base_dir.len > 0 { cfg.k3s_target.base_dir[..] } else { "." });
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let vr, _ = json::as_string(json::member(root, "vmRoot"));
+        var iac_out: u8[>..] = [];
+        if path == "/api/vms/iac/lock" {
+            let st = vm_iac::vm_lock_json(eff_bd_buf[..], iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
+        if path == "/api/vms/iac/export-spec" {
+            let wd, okw = json::as_bool(json::member(root, "write"));
+            let st = vm_iac::vm_export_spec_json(eff_bd_buf[..], bdb, okw && wd, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
+        if path == "/api/vms/iac/up" {
+            let dr, okd = json::as_bool(json::member(root, "dryRun"));
+            let st = vm_iac::vm_up_json(eff_bd_buf[..], bdb, nm, vr, okd && dr, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
+        if path == "/api/vms/iac/provision" {
+            let st = vm_iac::vm_provision_json(eff_bd_buf[..], bdb, nm, vr, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
+        if path == "/api/vms/iac/reset" {
+            let st = vm_iac::vm_reset_json(eff_bd_buf[..], bdb, nm, vr, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
+        if path == "/api/vms/iac/box-export" {
+            let of, _ = json::as_string(json::member(root, "outFile"));
+            let st = vm_iac::vm_box_export_json(eff_bd_buf[..], bdb, nm, vr, of, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
+        if path == "/api/vms/iac/box-import" {
+            let bf, _ = json::as_string(json::member(root, "boxFile"));
+            var r_vr: u8[>..] = [];
+            vm_iac::resolve_vm_root(eff_bd_buf[..], vr, r_vr);
+            let st = vm_iac::vm_box_import_json(bf, r_vr[..], bdb, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
     }
     if path == "/api/projects/discover" {
         let bd, _ = json::as_string(json::member(root, "baseDir"));

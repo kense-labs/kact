@@ -1,0 +1,150 @@
+// KAct Vagrant-Style Git-Managed QEMU Build VM Blueprint (.kact/vms.kcl)
+// Checked into Git alongside .kact/vms.lock and .kact/provision/*.
+// Heavy qcow2 images, UEFI vars, TPM state, SSH private keys, and licensed ISOs NEVER enter Git.
+
+vm "linux-arm64-builder" {
+  os = "linux"
+  arch = "arm64"
+  accel = "hvf"
+  vcpus = 4
+  ram_mb = 6144
+  disk_gb = 40
+  uefi = true
+  tpm = false
+  mode = "persistent"
+  idle_timeout_sec = 900
+  role = "primary-hvf-cross-builder"
+  labels = ["self-hosted", "linux", "arm64", "qemu", "hvf", "cross-win", "cross-linux-x64"]
+
+  base_image {
+    kind = "cloudimg"
+    url = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img"
+    sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+
+  mount "cargo-xwin-cache" {
+    target = "/mnt/kact-cache"
+    size_gb = 60
+  }
+
+  provision "linux-base" {
+    layer = "os"
+    script = ".kact/provision/linux-base.sh"
+  }
+
+  provision "rust-xwin" {
+    layer = "tools"
+    script = ".kact/provision/linux-rust-xwin.sh"
+    env = "RUST_VER=1.86.0,ZIG_VER=0.17.1,BUN_VER=1.4.5"
+  }
+
+  verify = [
+    "uname -m | grep -q aarch64",
+    "rustc --version",
+    "zig version",
+  ]
+}
+
+vm "linux-x64-packager" {
+  os = "linux"
+  arch = "x64"
+  accel = "tcg"
+  vcpus = 4
+  ram_mb = 4096
+  disk_gb = 32
+  uefi = true
+  tpm = false
+  mode = "ephemeral"
+  idle_timeout_sec = 300
+  role = "x64-package-verify"
+  labels = ["self-hosted", "linux", "x64", "qemu", "tcg"]
+
+  base_image {
+    kind = "cloudimg"
+    url = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+    sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+
+  provision "linux-base" {
+    layer = "os"
+    script = ".kact/provision/linux-base.sh"
+  }
+
+  verify = [
+    "uname -m | grep -q x86_64",
+  ]
+}
+
+vm "win11-arm64-packager" {
+  os = "windows"
+  arch = "arm64"
+  accel = "tcg"
+  vcpus = 4
+  ram_mb = 6144
+  disk_gb = 48
+  uefi = true
+  tpm = true
+  mode = "ephemeral"
+  idle_timeout_sec = 300
+  role = "win-arm64-inno-smoke"
+  labels = ["self-hosted", "windows", "arm64", "qemu", "tcg", "inno"]
+
+  base_image {
+    kind = "local-licensed-iso"
+    hint = "Windows 11 24H2 ARM64 ISO (user-supplied licensed media)"
+    sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+    unattend = ".kact/provision/win11-autounattend.xml.tmpl"
+  }
+
+  provision "virtio-ssh" {
+    layer = "os"
+    script = ".kact/provision/win-layer0-base.ps1"
+  }
+
+  provision "inno-setup" {
+    layer = "tools"
+    script = ".kact/provision/win-layer1-inno.ps1"
+    env = "INNO_VER=6.3.3"
+  }
+
+  verify = [
+    "ISCC.exe /? > $null",
+  ]
+}
+
+vm "win11-x64-packager" {
+  os = "windows"
+  arch = "x64"
+  accel = "tcg"
+  vcpus = 4
+  ram_mb = 6144
+  disk_gb = 48
+  uefi = true
+  tpm = true
+  mode = "ephemeral"
+  idle_timeout_sec = 300
+  role = "win-x64-inno-smoke"
+  labels = ["self-hosted", "windows", "x64", "qemu", "tcg", "inno"]
+
+  base_image {
+    kind = "local-licensed-iso"
+    hint = "Windows 11 24H2 x64 ISO (user-supplied licensed media)"
+    sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+    unattend = ".kact/provision/win11-autounattend.xml.tmpl"
+  }
+
+  provision "virtio-ssh" {
+    layer = "os"
+    script = ".kact/provision/win-layer0-base.ps1"
+  }
+
+  provision "inno-setup" {
+    layer = "tools"
+    script = ".kact/provision/win-layer1-inno.ps1"
+    env = "INNO_VER=6.3.3"
+  }
+
+  verify = [
+    "ISCC.exe /? > $null",
+  ]
+}

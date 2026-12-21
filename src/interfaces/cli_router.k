@@ -19,6 +19,7 @@ import src.infrastructure.kcl_loader;
 import src.infrastructure.state_store;
 import src.infrastructure.build_store;
 import src.infrastructure.qemu_manager;
+import src.infrastructure.vm_iac;
 import src.infrastructure.env_manager;
 import src.infrastructure.github_release;
 import src.infrastructure.executor;
@@ -307,12 +308,12 @@ struct BuildArgs {
     wait: bool = false,
 }
 
-@kcli::Command("vm", "Manage local QEMU build VMs (list | import-root | start | stop | stop-all | snapshot | restore | console).")
+@kcli::Command("vm", "Manage local QEMU build VMs & Git VM-as-Code (list | import-root | start | stop | stop-all | snapshot | restore | console | diff | lock | export-spec | up | provision | reset | box-export | box-import).")
 struct VmArgs {
     @kcli::Positional("ACTION", "VM action")
     action: u8[..31] = "list",
 
-    @kcli::Positional("NAME", "VM name or vm_root path")
+    @kcli::Positional("NAME", "VM name, vm_root, or box path")
     target: u8[..255] = "",
 
     @kcli::Flag("snap", "Snapshot name for snapshot/restore")
@@ -320,6 +321,21 @@ struct VmArgs {
 
     @kcli::Flag("force", "Force stop even with active leases")
     force: bool = false,
+
+    @kcli::Flag("dir", "Project workspace directory containing .kact/vms.kcl")
+    dir: u8[..255] = ".",
+
+    @kcli::Flag("vm-root", "Override local QEMU VM storage root directory")
+    vm_root: u8[..255] = "",
+
+    @kcli::Flag("out", "Output archive path for box-export")
+    out_file: u8[..255] = "",
+
+    @kcli::Flag("write", "Write generated .kact/vms.kcl to disk for export-spec")
+    write_disk: bool = false,
+
+    @kcli::Flag("dry-run", "Converge CoW layers and lock without booting live QEMU")
+    dry_run: bool = false,
 }
 
 @kcli::Command("env", "Probe local host build toolchains and detect version drift.")
@@ -768,6 +784,24 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
             sc = executor::exec_vm_readonly_smoke_json(db, a.target[..], out);
         } else if a.action[..] == "reap-idle" {
             sc = qemu_manager::reap_idle_vms_json(db, out);
+        } else if a.action[..] == "diff" {
+            sc = vm_iac::vm_diff_json(a.dir[..], db, out);
+        } else if a.action[..] == "lock" {
+            sc = vm_iac::vm_lock_json(a.dir[..], out);
+        } else if a.action[..] == "export-spec" {
+            sc = vm_iac::vm_export_spec_json(a.dir[..], db, a.write_disk, out);
+        } else if a.action[..] == "up" {
+            sc = vm_iac::vm_up_json(a.dir[..], db, a.target[..], a.vm_root[..], a.dry_run, out);
+        } else if a.action[..] == "provision" {
+            sc = vm_iac::vm_provision_json(a.dir[..], db, a.target[..], a.vm_root[..], out);
+        } else if a.action[..] == "reset" {
+            sc = vm_iac::vm_reset_json(a.dir[..], db, a.target[..], a.vm_root[..], out);
+        } else if a.action[..] == "box-export" {
+            sc = vm_iac::vm_box_export_json(a.dir[..], db, a.target[..], a.vm_root[..], a.out_file[..], out);
+        } else if a.action[..] == "box-import" {
+            var r_vr: u8[>..] = [];
+            vm_iac::resolve_vm_root(a.dir[..], a.vm_root[..], r_vr);
+            sc = vm_iac::vm_box_import_json(a.target[..], r_vr[..], db, out);
         } else {
             write_stderr(str("kact vm: unsupported action '", a.action[..], "'\n"));
             return kcli::EXIT_USAGE;

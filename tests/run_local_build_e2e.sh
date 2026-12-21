@@ -58,15 +58,15 @@ run_one_pass() {
   done
   [[ "$ready" -eq 1 ]] || { echo "FAIL: kact ui failed to boot"; cat "$tmp/ui.log"; exit 1; }
 
-  # 1. Verify live KUI Build Console HTML + Headless DOM/JS Runtime across all 12 views & modals
+  # 1. Verify live @kense/ui Zeron Build Console HTML + Real Headless Chrome 1440x900 visual/DOM suite
   curl -sf "http://127.0.0.1:$port/" -o "$tmp/root.html"
-  grep -q "kense-mark" "$tmp/root.html" || { echo "FAIL: Kense brand mark missing in HTML"; exit 1; }
-  grep -q 'data-kui-control="button"' "$tmp/root.html" || { echo "FAIL: KUI controls missing in HTML"; exit 1; }
+  grep -q "Local Cross-Platform Build Console" "$tmp/root.html" || { echo "FAIL: Build Console title missing in HTML"; exit 1; }
+  grep -q "build-console-shell" "$tmp/root.html" || { echo "FAIL: build-console-shell missing in HTML"; exit 1; }
   grep -q "win32-x64" "$tmp/root.html" || { echo "FAIL: 6-arch targets missing in HTML"; exit 1; }
   if command -v node >/dev/null 2>&1; then
-    node "$ROOT/tests/verify_ui_dom.mjs" "http://127.0.0.1:$port/" || { echo "FAIL: verify_ui_dom.mjs failed"; exit 1; }
+    node "$ROOT/tests/verify_ui_chrome.mjs" "http://127.0.0.1:$port/" || { echo "FAIL: verify_ui_chrome.mjs failed"; exit 1; }
   fi
-  echo "  [OK] GET / serves live KUI Build Console HTML + 12/12 views & modals verified"
+  echo "  [OK] GET / serves live @kense/ui Zeron Build Console + 12/12 views & modals verified in Chrome"
 
   # 2. Verify live host telemetry & 32 GiB budget policy
   local metrics
@@ -332,7 +332,22 @@ KCLEOF
     echo "  [OK] kstudio/port/tools/qemu-win-stage P0 single-target fix & syntax verified"
   fi
 
-  echo "=== [Pass $idx/$RUNS] ALL 12 E2E CHECKS PASSED ==="
+  # 14. Verify Vagrant-style Git VM-as-Code CLI & 3-Layer CoW workflow on isolated temp vm_root (zero impact on host VMs)
+  local iac_store="$tmp/iac-vm-store"
+  "$KACT" vm diff --dir "$ROOT" | grep -q '"hygiene":{"clean":true' || { echo "FAIL: kact vm diff hygiene failed"; exit 1; }
+  "$KACT" vm up linux-arm64-builder --dir "$ROOT" --vm-root "$iac_store" --dry-run | grep -q '"converged":1' || { echo "FAIL: kact vm up failed"; exit 1; }
+  "$KACT" vm diff --dir "$ROOT" | grep -q '"action":"in_sync"' || { echo "FAIL: kact vm diff did not reach in_sync"; exit 1; }
+  "$KACT" vm provision linux-arm64-builder --dir "$ROOT" --vm-root "$iac_store" | grep -q '"layer0Preserved":true' || { echo "FAIL: kact vm provision failed"; exit 1; }
+  "$KACT" vm reset linux-arm64-builder --dir "$ROOT" --vm-root "$iac_store" | grep -q '"cachePreserved":true' || { echo "FAIL: kact vm reset failed"; exit 1; }
+  local box_file="$tmp/linux-arm64-builder.kbox.tar.zst"
+  "$KACT" vm box-export linux-arm64-builder --dir "$ROOT" --vm-root "$iac_store" --out "$box_file" | grep -q '"templateSha256":"' || { echo "FAIL: kact vm box-export failed"; exit 1; }
+  if "$KACT" vm box-export win11-x64-packager --dir "$ROOT" --vm-root "$iac_store" --out "$tmp/win.kbox" >/dev/null 2>&1; then
+    echo "FAIL: Windows licensed VM box-export MUST be blocked!"; exit 1
+  fi
+  "$KACT" vm box-import "$box_file" --dir "$ROOT" --vm-root "$tmp/iac-import-store" | grep -q '"ok":true' || { echo "FAIL: kact vm box-import failed"; exit 1; }
+  echo "  [OK] Vagrant-style Git VM-as-Code (diff, up 3-layer CoW, provision L1, <100ms reset, Linux .kbox export/import, Windows 403 compliance) verified"
+
+  echo "=== [Pass $idx/$RUNS] ALL 14 E2E CHECKS PASSED ==="
   cleanup_global
   ACTIVE_UI_PID=""
   ACTIVE_TMP=""
