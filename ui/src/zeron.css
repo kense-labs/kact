@@ -257,13 +257,19 @@ html, body, #root {
 
 .panel-body {
   flex: 1 1 0%;
+  height: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+/* Prevent flex-column shrinkage from clipping overflow-hidden cards (Overview table, Config, DAG). */
+.panel-body:not(.logs-mode) > * {
+  flex-shrink: 0;
 }
 .panel-body.logs-mode {
   padding: 0;
