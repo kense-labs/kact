@@ -83,9 +83,11 @@ fn run_kubectl(kubectl_bin: const u8[:], kubeconfig: const u8[:], extra_args: co
         return -1;
     }
     let start = kboot_ddd::now_ms();
+    let max_out: i64 = 8388608;
+    let max_err: i64 = 1048576;
     while true {
-        let _ = proc_read_out(h, stdout_out, 32768);
-        let _ = proc_read_err(h, stderr_out, 16384);
+        if stdout_out.len < max_out { let _ = proc_read_out(h, stdout_out, 32768); }
+        if stderr_out.len < max_err { let _ = proc_read_err(h, stderr_out, 16384); }
         let st = proc_poll(h, 50);
         if st < 0 || (st & 4) != 0 { break; }
         if is_cancelled() { let _ = proc_kill(h, 15); break; }
@@ -95,8 +97,12 @@ fn run_kubectl(kubectl_bin: const u8[:], kubeconfig: const u8[:], extra_args: co
             break;
         }
     }
-    let _ = proc_read_out(h, stdout_out, 131072);
-    let _ = proc_read_err(h, stderr_out, 65536);
+    while stdout_out.len < max_out {
+        if proc_read_out(h, stdout_out, 65536) <= 0 { break; }
+    }
+    while stderr_out.len < max_err {
+        if proc_read_err(h, stderr_out, 32768) <= 0 { break; }
+    }
     let rc = proc_wait(h);
     proc_close(h);
     return rc;
@@ -148,13 +154,13 @@ fn render_k8s_sources(kubectl_bin: const u8[:], ws: const workspace_ctx::DevWork
             if h < 0 { return kboot_ddd::err_infra("helm", "failed spawning helm"); }
             var hout: u8[>..] = []; var herr: u8[>..] = [];
             while true {
-                let _ = proc_read_out(h, hout, 32768);
-                let _ = proc_read_err(h, herr, 16384);
+                if hout.len < 8388608 { let _ = proc_read_out(h, hout, 32768); }
+                if herr.len < 1048576 { let _ = proc_read_err(h, herr, 16384); }
                 let hst = proc_poll(h, 50);
                 if hst < 0 || (hst & 4) != 0 { break; }
             }
-            let _ = proc_read_out(h, hout, 131072);
-            let _ = proc_read_err(h, herr, 65536);
+            while hout.len < 8388608 { if proc_read_out(h, hout, 65536) <= 0 { break; } }
+            while herr.len < 1048576 { if proc_read_err(h, herr, 32768) <= 0 { break; } }
             let rc = proc_wait(h);
             proc_close(h);
             if rc != 0 { return kboot_ddd::err_infra("helm", str("helm template failed: ", herr[..])[..]); }

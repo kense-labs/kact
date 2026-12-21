@@ -1,13 +1,13 @@
 package {
     name = "kact"
-    version = "0.4.0"
+    version = "0.5.0"
     license = "MIT"
 }
 
 dependencies {
     kboot_ddd = { path = "vendor/kboot-ddd" }
     kboot_orm = { path = "vendor/kboot-orm" }
-    cordis_cli = { path = "vendor/cordis" }
+    kcli = { path = "vendor/kcli" }
 }
 
 test {

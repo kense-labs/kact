@@ -15,7 +15,7 @@ struct LogEntry {
     resource_name: u8[..63] = "",
     ts_ms: i64 = 0,
     level: u8[..15] = "info",
-    line: u8[..511] = "",
+    line: u8[..2047] = "",
 }
 
 struct ControlCommand {
@@ -30,7 +30,7 @@ struct CiRunRecord {
     workflow: u8[..127] = "",
     job: u8[..63] = "",
     event: u8[..31] = "push",
-    backend: u8[..15] = "host",     // host | kiri | k3s-pod
+    backend: u8[..63] = "host",     // host | kiri | k3s-pod | ssh:<name>
     tenant_ns: u8[..63] = "default",
     dryrun: bool = false,
     concurrency: i32 = 2,
@@ -218,7 +218,7 @@ fn append_log(db: const kboot_orm::Db&, resource: const u8[:], level: const u8[:
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, kboot_ddd::clip(resource, 63)[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, kboot_ddd::now_ms());
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, kboot_ddd::clip(level, 15)[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 4, kboot_ddd::clip(line, 511)[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, kboot_ddd::clip(line, 2047)[..]);
     let _ = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     // Keep ring buffer bounded to last 2000 rows (amortized every 100 inserts)
@@ -231,14 +231,28 @@ fn append_log(db: const kboot_orm::Db&, resource: const u8[:], level: const u8[:
 fn query_logs(db: const kboot_orm::Db&, resource_filter: const u8[:], after_seq: i64, limit: i32, out: LogEntry[>..]&) {
     out.clear();
     let has_f = resource_filter.len > 0;
-    let sql = if has_f {
+    let tail_mode = after_seq <= 0;
+    let sql = if tail_mode {
+        if has_f {
+            "SELECT seq, resource_name, ts_ms, level, line FROM dev_logs WHERE resource_name = ? ORDER BY seq DESC LIMIT ?"
+        } else {
+            "SELECT seq, resource_name, ts_ms, level, line FROM dev_logs ORDER BY seq DESC LIMIT ?"
+        }
+    } else if has_f {
         "SELECT seq, resource_name, ts_ms, level, line FROM dev_logs WHERE resource_name = ? AND seq > ? ORDER BY seq ASC LIMIT ?"
     } else {
         "SELECT seq, resource_name, ts_ms, level, line FROM dev_logs WHERE seq > ? ORDER BY seq ASC LIMIT ?"
     };
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return; }
-    if has_f {
+    if tail_mode {
+        if has_f {
+            let _ = kboot_orm::sqlite_bind_text(stmt, 1, resource_filter);
+            let _ = kboot_orm::sqlite_bind_int(stmt, 2, limit);
+        } else {
+            let _ = kboot_orm::sqlite_bind_int(stmt, 1, limit);
+        }
+    } else if has_f {
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, resource_filter);
         let _ = kboot_orm::sqlite_bind_int(stmt, 2, after_seq);
         let _ = kboot_orm::sqlite_bind_int(stmt, 3, limit);
@@ -253,10 +267,21 @@ fn query_logs(db: const kboot_orm::Db&, resource_filter: const u8[:], after_seq:
         b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 1, b); e.resource_name = kboot_ddd::clip(b[..], 63);
         e.ts_ms = kboot_orm::sqlite_col_int(stmt, 2);
         b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); e.level = kboot_ddd::clip(b[..], 15);
-        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); e.line = kboot_ddd::clip(b[..], 511);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); e.line = kboot_ddd::clip(b[..], 2047);
         out.push(e);
     }
     kboot_orm::sqlite_finalize(stmt);
+    if tail_mode && out.len > 1 {
+        var lo: i64 = 0;
+        var hi: i64 = out.len - 1;
+        while lo < hi {
+            let tmp = out[lo];
+            out[lo] = out[hi];
+            out[hi] = tmp;
+            lo += 1;
+            hi -= 1;
+        }
+    }
 }
 
 fn enqueue_command(db: const kboot_orm::Db&, kind: const u8[:], target: const u8[:], payload: const u8[:]) -> kboot_ddd::DomainError {
@@ -391,7 +416,7 @@ fn list_ci_runs(db: const kboot_orm::Db&, limit: i32, out: CiRunRecord[>..]&) {
         b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 1, b); r.workflow = kboot_ddd::clip(b[..], 127);
         b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 2, b); r.job = kboot_ddd::clip(b[..], 63);
         b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); r.event = kboot_ddd::clip(b[..], 31);
-        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); r.backend = kboot_ddd::clip(b[..], 15);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); r.backend = kboot_ddd::clip(b[..], 63);
         b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 5, b); r.tenant_ns = kboot_ddd::clip(b[..], 63);
         r.dryrun = kboot_orm::sqlite_col_int(stmt, 6) != 0;
         r.concurrency = kboot_orm::sqlite_col_int(stmt, 7) as! i32;
@@ -404,6 +429,33 @@ fn list_ci_runs(db: const kboot_orm::Db&, limit: i32, out: CiRunRecord[>..]&) {
         out.push(r);
     }
     kboot_orm::sqlite_finalize(stmt);
+}
+
+fn find_ci_run_by_id(db: const kboot_orm::Db&, run_id: i64, out: CiRunRecord&) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, workflow, job, event, backend, tenant_ns, dryrun, concurrency, status, exit_code, cancel_requested, pod_name, started_at_ms, finished_at_ms FROM ci_runs WHERE id = ? LIMIT 1");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, run_id);
+    var ok = false;
+    var b: u8[>..] = [];
+    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        out.id = kboot_orm::sqlite_col_int(stmt, 0);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 1, b); out.workflow = kboot_ddd::clip(b[..], 127);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 2, b); out.job = kboot_ddd::clip(b[..], 63);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 3, b); out.event = kboot_ddd::clip(b[..], 31);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 4, b); out.backend = kboot_ddd::clip(b[..], 63);
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 5, b); out.tenant_ns = kboot_ddd::clip(b[..], 63);
+        out.dryrun = kboot_orm::sqlite_col_int(stmt, 6) != 0;
+        out.concurrency = kboot_orm::sqlite_col_int(stmt, 7) as! i32;
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 8, b); out.status = kboot_ddd::clip(b[..], 15);
+        out.exit_code = kboot_orm::sqlite_col_int(stmt, 9) as! i32;
+        out.cancel_requested = kboot_orm::sqlite_col_int(stmt, 10) != 0;
+        b.clear(); let _ = kboot_orm::sqlite_col_text(stmt, 11, b); out.pod_name = kboot_ddd::clip(b[..], 127);
+        out.started_at_ms = kboot_orm::sqlite_col_int(stmt, 12);
+        out.finished_at_ms = kboot_orm::sqlite_col_int(stmt, 13);
+        ok = true;
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    return ok;
 }
 
 fn clear_finished_ci_runs(db: const kboot_orm::Db&) {

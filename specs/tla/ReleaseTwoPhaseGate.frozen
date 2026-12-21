@@ -1,0 +1,18 @@
+# model-check-design freeze: spec=ReleaseTwoPhaseGate.tla config=ReleaseTwoPhaseGate.cfg at 2026-12-20T08:26Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 3bc0cec6558c941a9d9d82a6894221f4ad734fd0c1817f998491d110c457282d NoFeedBeforeAllBinariesVerified
+inv ade2b6864febbf24261de534755e62923bd6971d375180b1af1fba039715edd5 StableRequiresMacosSigned
+inv 0153559636a82b7561897c78633662062a50dfdbb1b75a531db33da296556b93 NoCommitMismatchUploaded
+inv 12f9fa1330d8cd3ddeae3a94fc43e26be808129ab30cf99025cebe739a03ab9a VerifiedImpliesAllPublished
+const NumTargets 2
+action BuildTargetBad
+action BuildTargetOk
+action Done
+action MarkReleaseVerified
+action PublishFeed
+action RollbackRelease
+action SignMacos
+action UploadBinary
+action VerifyBinary
+action VerifyPublicReadback
+deadlock on

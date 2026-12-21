@@ -89,5 +89,5 @@ that the header is restored.
 
 This checks functional equality of the extracted C with the stated ABI
 assumptions. Timing, cryptographic strength, the compiler, longer inputs,
-Kiri and the rest of kact are outside the proof. Neither escape-hatch
+the local container runtime and the rest of kact are outside the proof. Neither escape-hatch
 scan reported a weakening. No production files changed.

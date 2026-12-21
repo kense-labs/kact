@@ -22,6 +22,7 @@ import .k8s_adapter;
 import .k3s_admin;
 import .kiri_builder;
 import .state_store;
+import .ssh_runners;
 
 fn jesc(out: u8[>..]&, s: const u8[:]) {
     json::format_string(out, s);
@@ -65,10 +66,10 @@ fn discover_kact_bin(out: u8[>..]&) -> bool {
         if file_exists(p0[..]) { out.append(p0[..]); return true; }
     }
     let cands: const u8[:][4] = [
-        "/Volumes/GXF-Q-8T/kense/kact/build/kact",
         "/opt/homebrew/bin/kact",
         "/usr/local/bin/kact",
         "/usr/bin/kact",
+        "./build/kact",
     ];
     for i in 4 {
         if file_exists(cands[i]) { out.append(cands[i]); return true; }
@@ -192,7 +193,9 @@ fn query_overview_json(db: const kboot_orm::Db&, k3s_cfg: const k3s_admin::K3sTa
         if ri > 0 { out.push(','); }
         format_run_json(runs[ri], out);
     }
-    out.append("]}");
+    out.append("],\"sshRunners\":");
+    ssh_runners::append_runners_json_array(out);
+    out.push('}');
 }
 
 fn query_workflow_yaml_json(k3s_cfg: const k3s_admin::K3sTarget&, file: const u8[:], out: u8[>..]&) -> i32 {
@@ -262,14 +265,10 @@ fn query_run_logs_json(db: const kboot_orm::Db&, run_id: i64, after_seq: i64, ou
     }
     var logs: state_store::CiRunLog[>..] = [];
     state_store::query_ci_run_logs(db, run_id, after_seq, 400, logs);
-    var runs: state_store::CiRunRecord[>..] = [];
-    state_store::list_ci_runs(db, 100, runs);
-    var found_idx: i64 = -1;
-    for i in runs.len {
-        if runs[i].id == run_id { found_idx = i; break; }
-    }
+    var rec = state_store::CiRunRecord { .. };
+    let found = state_store::find_ci_run_by_id(db, run_id, rec);
     out.append("{\"ok\":true,\"run\":");
-    if found_idx >= 0 { format_run_json(runs[found_idx], out); } else { out.append("null"); }
+    if found { format_run_json(rec, out); } else { out.append("null"); }
     out.append(",\"logs\":[");
     for i in logs.len {
         if i > 0 { out.push(','); }
@@ -289,7 +288,7 @@ struct CiWorkerCfg {
     workflow: u8[..127] = "",
     job: u8[..63] = "",
     event: u8[..31] = "push",
-    backend: u8[..15] = "host",
+    backend: u8[..63] = "host",
     tenant_ns: u8[..63] = "default",
     dryrun: bool = false,
     concurrency: i32 = 2,
@@ -330,7 +329,7 @@ fn run_k3s_pod_worker(db: const kboot_orm::Db&, cfg: const CiWorkerCfg&) {
         return;
     }
     var pod_name: u8[>..] = [];
-    format(pod_name, "kact-ci-run-", cfg.run_id);
+    format(pod_name, "kact-ci-run-", cfg.run_id, "-", kboot_ddd::now_ms() % 100000);
     state_store::set_ci_run_pod(db, cfg.run_id, pod_name[..]);
 
     var desc: u8[>..] = [];
@@ -385,10 +384,13 @@ fn run_k3s_pod_worker(db: const kboot_orm::Db&, cfg: const CiWorkerCfg&) {
     }
     if cancelled {
         state_store::finish_ci_run(db, cfg.run_id, "cancelled", 130);
+    } else if phase[..] == "Succeeded" {
+        state_store::finish_ci_run(db, cfg.run_id, "succeeded", 0);
     } else if phase[..] == "Failed" {
         state_store::finish_ci_run(db, cfg.run_id, "failed", 1);
     } else {
-        state_store::finish_ci_run(db, cfg.run_id, "succeeded", 0);
+        state_store::append_ci_run_log(db, cfg.run_id, "[kact-ci] error: runner pod timed out waiting for completion");
+        state_store::finish_ci_run(db, cfg.run_id, "failed", 124);
     }
 }
 
@@ -399,6 +401,12 @@ thread_fn ci_run_worker(cfg: CiWorkerCfg) {
 
     if cfg.backend[..] == "k3s-pod" {
         run_k3s_pod_worker(db, cfg);
+        return;
+    }
+    if starts_with(cfg.backend[..], "ssh:") {
+        ssh_runners::execute_remote_ssh_run(db, cfg.run_id, cfg.backend[4..], cfg.base_dir[..],
+                                            cfg.workflow[..], cfg.job[..], cfg.event[..],
+                                            cfg.dryrun, cfg.concurrency);
         return;
     }
 
@@ -473,11 +481,14 @@ thread_fn ci_run_worker(cfg: CiWorkerCfg) {
             break;
         }
     }
-    obuf.clear(); ebuf.clear();
-    let _ = proc_read_out(h, obuf, 65536);
-    let _ = proc_read_err(h, ebuf, 65536);
-    emit_chunk_lines(db, cfg.run_id, ocarry, obuf[..]);
-    emit_chunk_lines(db, cfg.run_id, ecarry, ebuf[..]);
+    for _ in 64 {
+        obuf.clear(); ebuf.clear();
+        let no = proc_read_out(h, obuf, 65536);
+        let ne = proc_read_err(h, ebuf, 65536);
+        if no > 0 { emit_chunk_lines(db, cfg.run_id, ocarry, obuf[..]); }
+        if ne > 0 { emit_chunk_lines(db, cfg.run_id, ecarry, ebuf[..]); }
+        if no <= 0 && ne <= 0 { break; }
+    }
     if ocarry.len > 0 { state_store::append_ci_run_log(db, cfg.run_id, ocarry[..]); }
     if ecarry.len > 0 { state_store::append_ci_run_log(db, cfg.run_id, ecarry[..]); }
 
@@ -510,15 +521,19 @@ fn start_ci_run_json(db: const kboot_orm::Db&, db_path: const u8[:], k3s_cfg: co
     if !is_safe_ident(eff_ev) {
         out.clear(); out.append("{\"ok\":false,\"error\":\"invalid event name\"}"); return 400;
     }
-    if eff_be != "host" && eff_be != "kiri" && eff_be != "k3s-pod" {
-        out.clear(); out.append("{\"ok\":false,\"error\":\"backend must be host, kiri, or k3s-pod\"}"); return 400;
+    let is_ssh = starts_with(eff_be, "ssh:");
+    if !is_ssh && eff_be != "host" && eff_be != "kiri" && eff_be != "k3s-pod" {
+        out.clear(); out.append("{\"ok\":false,\"error\":\"backend must be host, kiri, k3s-pod, or ssh:<runner>\"}"); return 400;
+    }
+    if is_ssh && !k3s_admin::is_safe_k8s_name(eff_be[4..]) {
+        out.clear(); out.append("{\"ok\":false,\"error\":\"invalid SSH runner name\"}"); return 400;
     }
     if !k3s_admin::is_safe_k8s_name(eff_ns) {
         out.clear(); out.append("{\"ok\":false,\"error\":\"invalid tenant namespace\"}"); return 400;
     }
 
     var kact_b: u8[>..] = [];
-    if eff_be != "k3s-pod" && !discover_kact_bin(kact_b) {
+    if !is_ssh && eff_be != "k3s-pod" && !discover_kact_bin(kact_b) {
         out.clear(); out.append("{\"ok\":false,\"error\":\"kact executable not found (set KACT_BIN)\"}"); return 500;
     }
 
@@ -526,7 +541,7 @@ fn start_ci_run_json(db: const kboot_orm::Db&, db_path: const u8[:], k3s_cfg: co
         workflow: kboot_ddd::clip(workflow, 127),
         job: kboot_ddd::clip(job, 63),
         event: kboot_ddd::clip(eff_ev, 31),
-        backend: kboot_ddd::clip(eff_be, 15),
+        backend: kboot_ddd::clip(eff_be, 63),
         tenant_ns: kboot_ddd::clip(eff_ns, 63),
         dryrun: dryrun,
         concurrency: eff_c,
@@ -576,13 +591,19 @@ fn query_runners_json(k3s_cfg: const k3s_admin::K3sTarget&, ns: const u8[:], out
     var sout: u8[>..] = []; var serr: u8[>..] = [];
     let k3s_ok = k3s_admin::kubectl_raw_get(t, path[..], sout, serr, 4000);
 
+    var kact_b: u8[>..] = [];
+    let has_kact_bin = discover_kact_bin(kact_b);
     out.clear();
-    out.append("{\"ok\":true,\"local\":{\"host\":true,\"kiri\":");
+    out.append("{\"ok\":true,\"local\":{\"host\":true,\"hasKactBin\":");
+    out.append(if has_kact_bin { "true" } else { "false" });
+    out.append(",\"kiri\":");
     out.append(if has_kiri { "true" } else { "false" });
     out.append("},\"k3sConnected\":");
     out.append(if k3s_ok { "true" } else { "false" });
     out.append(",\"pods\":");
     if k3s_ok && k3s_admin::looks_like_json_obj_or_arr(sout[..]) { out.append(trim(sout[..])); } else { out.append("null"); }
+    out.append(",\"sshRunners\":");
+    ssh_runners::append_runners_json_array(out);
     out.push('}');
     return 200;
 }
@@ -607,5 +628,5 @@ fn spawn_runner_pod_json(k3s_cfg: const k3s_admin::K3sTarget&, ns: const u8[:], 
     yml.append("\n      command: [\"sh\", \"-c\", ");
     jesc(yml, eff_cmd);
     yml.append("]\n");
-    return k3s_admin::apply_yaml_json(k3s_cfg, yml[..], out);
+    return k3s_admin::apply_yaml_json(k3s_cfg, yml[..], false, out);
 }

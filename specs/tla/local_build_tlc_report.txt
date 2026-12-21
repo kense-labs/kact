@@ -1,0 +1,121 @@
+=== kact Local Cross-Platform Build Formal Verification Suite (3 TLA+ Specs / 13 Invariants) ===
+
+--- [1/5] Code Anchor Verification (anchors.sh) ---
+[VmLeaseAndBudget]
+ANCHORS OK
+[ReleaseTwoPhaseGate]
+ANCHORS OK
+[WaveSchedulerDag]
+ANCHORS OK
+
+--- [2/5] Base Exhaustive TLC Verification ---
+[VmLeaseAndBudget — base]
+checks: GuestRamWithinBudget MaxParallelVmsRespected NoOrphanSwtpmOrPid ActiveLeaseImpliesBusyAndAlive EjectSafeMeansAllHalted
+deadlock check: on
+states: 1109 generated, 346 distinct, 0 left on queue, depth 6
+actions (times enabled): AcquireLease=39 ClearEject=14 CompleteStop=51 Done=172 ForceStopBegin=144 IdleShutdownBegin=39 ReleaseLease=12 RequestEject=25 StartVm=150 ToggleSwapPressure=174 VmCrash=195 VmReady=93
+VERDICT: PASS
+reason: 346 distinct states, every action enabled, checks hold: GuestRamWithinBudget MaxParallelVmsRespected NoOrphanSwtpmOrPid ActiveLeaseImpliesBusyAndAlive EjectSafeMeansAllHalted
+[ReleaseTwoPhaseGate — base]
+checks: NoFeedBeforeAllBinariesVerified StableRequiresMacosSigned NoCommitMismatchUploaded VerifiedImpliesAllPublished
+deadlock check: on
+states: 119 generated, 52 distinct, 0 left on queue, depth 13
+actions (times enabled): BuildTargetBad=8 BuildTargetOk=46 Done=9 MarkReleaseVerified=1 PublishFeed=6 RollbackRelease=8 SignMacos=10 UploadBinary=12 VerifyBinary=12 VerifyPublicReadback=6
+VERDICT: PASS
+reason: 52 distinct states, every action enabled, checks hold: NoFeedBeforeAllBinariesVerified StableRequiresMacosSigned NoCommitMismatchUploaded VerifiedImpliesAllPublished
+[WaveSchedulerDag — base]
+checks: DepOrderPreserved WaveConcurrencyBounded SkippedImpliesUpstreamFailed RunTerminalComplete
+deadlock check: on
+states: 3721 generated, 1514 distinct, 0 left on queue, depth 14
+actions (times enabled): CompleteJobFail=972 CompleteJobOk=972 DispatchWave=342 Done=186 FinishRun=210 JoinWave=320 RequestCancel=664 SkipBlockedDownstream=54
+VERDICT: PASS
+reason: 1514 distinct states, every action enabled, checks hold: DepOrderPreserved WaveConcurrencyBounded SkippedImpliesUpstreamFailed RunTerminalComplete
+
+--- [3/5] +1 Scaled Exhaustive TLC Verification ---
+[VmLeaseAndBudget — +1 (MaxSteps=6)]
+checks: GuestRamWithinBudget MaxParallelVmsRespected NoOrphanSwtpmOrPid ActiveLeaseImpliesBusyAndAlive EjectSafeMeansAllHalted
+deadlock check: on
+states: 2144 generated, 585 distinct, 0 left on queue, depth 7
+actions (times enabled): AcquireLease=93 ClearEject=25 CompleteStop=117 Done=239 ForceStopBegin=306 IdleShutdownBegin=93 ReleaseLease=39 RequestEject=39 StartVm=249 ToggleSwapPressure=346 VmCrash=423 VmReady=174
+VERDICT: PASS
+reason: 585 distinct states, every action enabled, checks hold: GuestRamWithinBudget MaxParallelVmsRespected NoOrphanSwtpmOrPid ActiveLeaseImpliesBusyAndAlive EjectSafeMeansAllHalted
+[ReleaseTwoPhaseGate — +1 (NumTargets=3)]
+checks: NoFeedBeforeAllBinariesVerified StableRequiresMacosSigned NoCommitMismatchUploaded VerifiedImpliesAllPublished
+deadlock check: on
+states: 723 generated, 228 distinct, 0 left on queue, depth 18
+actions (times enabled): BuildTargetBad=39 BuildTargetOk=335 Done=27 MarkReleaseVerified=1 PublishFeed=27 RollbackRelease=26 SignMacos=50 UploadBinary=95 VerifyBinary=95 VerifyPublicReadback=27
+VERDICT: PASS
+reason: 228 distinct states, every action enabled, checks hold: NoFeedBeforeAllBinariesVerified StableRequiresMacosSigned NoCommitMismatchUploaded VerifiedImpliesAllPublished
+[WaveSchedulerDag — +1 (HasSecondPair=TRUE, 5 jobs)]
+checks: DepOrderPreserved WaveConcurrencyBounded SkippedImpliesUpstreamFailed RunTerminalComplete
+deadlock check: on
+states: 7513 generated, 3016 distinct, 0 left on queue, depth 15
+actions (times enabled): CompleteJobFail=1944 CompleteJobOk=1944 DispatchWave=684 Done=360 FinishRun=396 JoinWave=640 RequestCancel=1328 SkipBlockedDownstream=216
+VERDICT: PASS
+reason: 3016 distinct states, every action enabled, checks hold: DepOrderPreserved WaveConcurrencyBounded SkippedImpliesUpstreamFailed RunTerminalComplete
+
+--- [4/5] Able-to-Fail Planted Mutant Proofs (13/13 Invariants) ---
+[VmLeaseAndBudget / GuestRamWithinBudget]
+reason: Invariant GuestRamWithinBudget is violated.
+[VmLeaseAndBudget / MaxParallelVmsRespected]
+reason: Invariant MaxParallelVmsRespected is violated.
+[VmLeaseAndBudget / NoOrphanSwtpmOrPid]
+reason: Invariant NoOrphanSwtpmOrPid is violated.
+[VmLeaseAndBudget / ActiveLeaseImpliesBusyAndAlive]
+reason: Invariant ActiveLeaseImpliesBusyAndAlive is violated.
+[VmLeaseAndBudget / EjectSafeMeansAllHalted]
+reason: Invariant EjectSafeMeansAllHalted is violated.
+[ReleaseTwoPhaseGate / NoFeedBeforeAllBinariesVerified]
+reason: Invariant NoFeedBeforeAllBinariesVerified is violated.
+[ReleaseTwoPhaseGate / StableRequiresMacosSigned]
+reason: Invariant StableRequiresMacosSigned is violated.
+[ReleaseTwoPhaseGate / NoCommitMismatchUploaded]
+reason: Invariant NoCommitMismatchUploaded is violated.
+[ReleaseTwoPhaseGate / VerifiedImpliesAllPublished]
+reason: Invariant VerifiedImpliesAllPublished is violated.
+[WaveSchedulerDag / DepOrderPreserved]
+reason: Invariant DepOrderPreserved is violated.
+[WaveSchedulerDag / WaveConcurrencyBounded]
+reason: Invariant WaveConcurrencyBounded is violated.
+[WaveSchedulerDag / SkippedImpliesUpstreamFailed]
+reason: Invariant SkippedImpliesUpstreamFailed is violated.
+[WaveSchedulerDag / RunTerminalComplete]
+reason: Invariant RunTerminalComplete is violated.
+
+--- [5/5] Frozen Invariants & Escape-Hatch Audit ---
+ok       invariant GuestRamWithinBudget
+ok       invariant MaxParallelVmsRespected
+ok       invariant NoOrphanSwtpmOrPid
+ok       invariant ActiveLeaseImpliesBusyAndAlive
+ok       invariant EjectSafeMeansAllHalted
+FROZEN OK
+ok       invariant NoFeedBeforeAllBinariesVerified
+ok       invariant StableRequiresMacosSigned
+ok       invariant NoCommitMismatchUploaded
+ok       invariant VerifiedImpliesAllPublished
+FROZEN OK
+frozen in specs/tla/WaveSchedulerDag.frozen:
+  inv d92bf9f110032252c99af02e045103eca6fd9ac0eba111fe9eb4d47d6cfcbf25 DepOrderPreserved
+  inv 153c140f58d878a861c32fa9c1e8d4b8d7e31c4b32f73710231b97cb3830ec67 WaveConcurrencyBounded
+  inv e714fd0b6f0f24d748a6e3e83140ee5f7e2ff1948b8741e87b10e894ff412e15 SkippedImpliesUpstreamFailed
+  inv 0d3c08bca70d025fdea20c452e2e9b0ecf6b9f976a3b15a133d0afcef3a80379 RunTerminalComplete
+  const MaxVmConc 2
+  const MaxNativeConc 1
+  const HasSecondPair FALSE
+  action CompleteJobFail
+  action CompleteJobOk
+  action DispatchWave
+  action Done
+  action FinishRun
+  action JoinWave
+  action RequestCancel
+  action SkipBlockedDownstream
+  deadlock on
+ok       invariant DepOrderPreserved
+ok       invariant WaveConcurrencyBounded
+ok       invariant SkippedImpliesUpstreamFailed
+ok       invariant RunTerminalComplete
+FROZEN OK
+escape hatches: 0
+
+=== ALL 3 KACT LOCAL BUILD TLA+ SPECS (13/13 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===

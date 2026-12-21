@@ -1,10 +1,15 @@
 # kact
 
-English | [简体中文](README.zh-CN.md) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
+English | [简体中文](README.zh-CN.md) · [Website & Docs](https://kense-labs.github.io/kact/en/) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-Run Kubernetes & local multi-service dev loops (**`kact.kcl`**, declarative KCL replacing Tilt with Kiri Live Update, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes & `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary (**1.4 MiB** native / **~780 KB** `.tar.gz`, 0 `.c`/`.h` files, 0 OpenSSL) built on **KBoot 4-Layer DDD**.
+**100% pure-K** local full-stack dev orchestrator, **6-architecture local cross-platform build system**, **Vagrant-style Git-managed VM-as-Code**, and **local GitHub Actions runner** in a single native binary (**0 `.c`/`.h` files, 0 OpenSSL**, built on **KBoot 4-Layer DDD**):
 
-## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Kiri Live Update)
+1. **Local & Kubernetes Dev Orchestrator (`kact up`)**: Declarative `kact.kcl` (replacing Tilt) with bundled [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7), Live Update hot-sync, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes, and `:10350` Web Dashboard.
+2. **6-Architecture Local Cross-Platform Build & Web Console (`kact ui` / `kact build`)**: Build and package **macOS / Windows / Linux (ARM64 & x64)** on a single Apple Silicon Mac under a TLA+/CBMC-verified 32 GiB RAM wave guard (`max_guest_ram = 13 GiB`, `reserve_host = 7 GiB`, `max_parallel_vms = 2`).
+3. **Vagrant-Style Git-Managed VM-as-Code (`kact vm`)**: Version build VMs in Git via `.kact/vms.kcl` + `.kact/vms.lock` with 3-layer CoW disk snapshots (`<100ms` reset), detached persistent compile caches, Linux `.kbox` export/import, and hard `HTTP 403` protection against exporting licensed Windows media.
+4. **100% Local GitHub Actions Runner & 3-Stage Release Gate (`kact push` / `kact release`)**: Execute standard `.github/workflows/*.yml` locally with zero cloud runner dependency, and enforce public SHA-256 readback before unlocking update feeds.
+
+## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Live Update)
 
 Define your Kubernetes microservices and/or local multi-process dev stack declaratively in `kact.kcl` (zero Starlark, zero C shims, zero external daemon required for local resources):
 
@@ -21,7 +26,7 @@ workspace {
     ignore = [".git", ".kact", "node_modules"]
 }
 
-# Option A: Kubernetes workload with millisecond Kiri Live Update & TCP Port-Forward
+# Option A: Kubernetes workload with millisecond Live Update & TCP Port-Forward
 image "web" {
     ref = "demo/web"
     context = "./app"
@@ -67,8 +72,8 @@ Set `sidebar = false` inside a resource block to exclude it from sidebar lists, 
 Run and control the live workspace (first-class support for pure-K `./k3s`, any `kubectl`-accessible cluster, or pure local stacks without K8s):
 
 ```sh
-build/kact doctor                      # Verify kact.kcl, Kiri socket, kubectl & ./k3s kubeconfig
-build/kact up                          # Watch files, Kiri build/Live Update, deploy, TCP port-forward, serve_cmd & :10350 Web UI
+build/kact doctor                      # Verify kact.kcl, container socket, kubectl & ./k3s kubeconfig
+build/kact up                          # Watch files, Live Update hot-sync, deploy, TCP port-forward, serve_cmd & :10350 Web UI
 build/kact up --arg port=8802          # Override `args { ... }` defaults from CLI
 build/kact wait                        # Block until all (or one named) resources pass readiness probes / reach Ready
 build/kact get                         # List UIResources (table or `-o json`)
@@ -77,8 +82,8 @@ build/kact logs web -F                 # Stream logs from Control API
 build/kact trigger web --force         # Manual trigger / full rebuild
 build/kact args port=8804              # Hot-reload kact.kcl with updated arg overrides
 build/kact disable web && build/kact enable web
-build/kact shell web -c "ls -la /app"  # Exec directly inside running Kiri container
-build/kact docker-prune                # Prune dangling images via Kiri
+build/kact shell web -c "ls -la /app"  # Exec directly inside running container
+build/kact docker-prune                # Prune dangling images via local container runtime
 build/kact dump                        # Dump full JSON snapshot of session, resources & logs
 build/kact ci --timeout 120            # One-shot CI convergence (exit 0 on Ready, 1 on error, 124 on timeout)
 build/kact down                        # Gracefully stop session, serve_cmd procs, port-forwards & delete K8s manifests
@@ -87,7 +92,7 @@ build/kact down                        # Gracefully stop session, serve_cmd proc
 ### Verification Gates & Quantitative Proof Matrix
 
 - `make lock audit test`: KBoot 4-layer DDD dependency audit (`src/domain/` zero I/O, **0 `.c`/`.h` files**, single `1.4 MiB` release binary linking only `libSystem.B.dylib` on macOS) + `test_kcl_domain` + `test_dev_engine` + original 147 GitHub Actions unit tests + 9/9 Python CLI regressions + `e2e_harness.py` (`dryrun` 9/9, `host` 6/6).
-- `make e2e-k3s` (`tests/run_k3s_dev_e2e.sh`, log in `tests/e2e_k3s_runs.txt`): **14-stage × 3 consecutive isolated live runs = 42/42 PASS (0% flake)** against real pure-K `../k3s/build/k3s` (TLS 1.3), `kubectl v1.37.0`, and Kiri/container runtime:
+- `make e2e-k3s` (`tests/run_k3s_dev_e2e.sh`, log in `tests/e2e_k3s_runs.txt`): **14-stage × 3 consecutive isolated live runs = 42/42 PASS (0% flake)** against real pure-K `../k3s/build/k3s` (TLS 1.3), `kubectl v1.37.0`, and the local container runtime:
   - Stages 1–7: Pure-K `./k3s` boot -> multi-file `kact.kcl` (`include` + `args` + `ignore` + multi-doc YAML + `serve_cmd` + DAG) -> `allow_k8s_contexts` security rejection -> `kact doctor` -> `kact up` + `kact wait` -> `:10350` Web Dashboard / `/healthz` / `v1alpha1` APIs / `get -o json` / `describe` / `dump` -> Pure-K TCP Port-Forward & live `serve_cmd` traffic.
   - Stages 8–14: Millisecond in-place Live Update (**210–407 ms**, same Pod, `kact shell` verified) -> ignored glob (`**/*_test.go`) 0 spurious builds -> `fall_back_on` (`Dockerfile`) full rebuild & rolling update -> remote `args` hot-reload, `trigger --force`, `logs`, `disable` (Port-Forward closed) -> `enable` (Port-Forward restored) -> `docker-prune` -> `kact ci` positive (`exit 0`) & negative (`exit 1`) -> `kact down` (**0 remaining pods, 0 orphan `k3s_*` containers, 0 lingering `serve_cmd` procs**).
 - `make verify-dev` (`tests/verify_dev_tla.sh`, report in `specs/tla/dev_tlc_report.txt`) & `make verify`: **4 code-anchored TLA+ specs (15/15 invariants, 15/15 planted mutants killed, 0 escape hatches)** + **CBMC 6.11.0** bounded model check:
@@ -102,6 +107,24 @@ build/kact down                        # Gracefully stop session, serve_cmd proc
 
 ---
 
+## 6-Arch Local Cross-Platform Build & Git VM-as-Code (`v0.5.0`)
+
+Build macOS (`arm64`/`x64`), Linux (`arm64`/`x64`), and Windows (`arm64`/`x64`) installers directly from one Apple Silicon Mac with zero GitHub-hosted runner cost:
+
+```sh
+build/kact ui --port 10360                                     # Launch Web Build Console (6-arch matrix, live logs, VM cockpit, releases)
+build/kact build --project kstudio --targets all --wait        # Wave-scheduled 6-arch build (32 GiB RAM guard)
+build/kact vm init && build/kact vm up --all && build/kact vm diff   # Git-managed build VMs (.kact/vms.kcl + .kact/vms.lock)
+build/kact vm reset win11-x64-packager                         # <100ms Layer-2 overlay reset (detached cache preserved)
+build/kact release verify --project kstudio --tag v0.3.32      # Stage 1–3 release gate before publishing update feeds
+```
+
+Documentation & architecture deep dives (also published on [GitHub Pages](https://kense-labs.github.io/kact/en/)):
+- [Target Build Architecture](docs/local-build-architecture.md) · [Web Build Console UI](docs/local-build-ui.md) · [Git VM-as-Code](docs/vm-as-code.md)
+- [VM Runner Lifecycle](docs/vm-runner.md) · [Declarative Config & GHA](docs/local-build-config.md) · [Performance & KStudio Migration](docs/kstudio-migration.md)
+
+---
+
 ## GitHub Actions Runner Mode
 
 All original `kact` GitHub Actions commands (`push`, `pull_request`, `-l`, `-j`, `-W`, `-P`, `--validate`, `--watch`) remain 100% supported.
@@ -113,7 +136,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.4.0-macos-arm64
+  bundle=kact-v0.5.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -123,32 +146,25 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 )
 ```
 
-On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a separate running Kiri service.
+On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a running local OCI container runtime.
 
-> **Bundled K3s Control Plane:** Every `kact v0.4.0` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | Cluster (K3s) | CI** ActivityBar Workbench on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
+> **Bundled K3s Control Plane:** Every `kact v0.5.0` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | Cluster (K3s) | CI** Workbench on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
 
 ## Build
 
-Use a K compiler (`>= 0.8.3`, tested with K v0.8.3), a C toolchain and Make. All K packages (`kboot_ddd`, `kboot_orm`, `cordis_cli`) are vendored in `vendor/`, so the repository builds completely standalone. Container jobs use [Kiri](https://github.com/kense-labs/kiri). Local shell jobs and `local_resource` dev stacks run without Kiri or Docker.
+Use a K compiler (`>= 0.8.3`, tested with K v0.8.3), a C toolchain and Make. Shared K dependencies are declared declaratively in `k.kcl` and locked in `k.lock` (`make lock audit`). Local shell jobs and `local_resource` dev stacks run without any external container daemon.
 
 ```sh
 make
+make site              # Build & link-check the static product & docs website -> build/site/
 build/kact --help
 ```
 
-## Connect to Kiri
+## Container Runtime
 
-Start Kiri and run `build/kact --bug-report` to see the selected endpoint and Kiri version. The client checks `KiriVersion` on `/version` before running a container job. Integration tests use Kiri 0.3.2.
+Start your local container runtime and run `build/kact --bug-report` to see the detected endpoint and runtime version. Pass `--container-daemon-socket PATH` to point `kact` at a custom Unix socket, or `-` to disable mounting the socket into jobs.
 
-| Platform | Default endpoint |
-| --- | --- |
-| macOS | `~/.kiri/run/docker.sock` |
-| Linux | `/run/kiri/docker.sock`, then the user socket at `~/.kiri/run/docker.sock` |
-| Windows | `\\.\pipe\kiri` (override with `KIRI_PIPE`) |
-
-Use `KIRI_SOCKET` for a custom socket path, including WSL forwarding paths. An explicit `--container-daemon-socket PATH` overrides the environment. The value `-` disables mounting the socket into jobs while keeping Kiri endpoint discovery active. kact ignores `DOCKER_HOST` and Docker contexts.
-
-Existing workflows can keep `docker://`, `runs.using: docker`, Dockerfiles and registry credentials in `~/.docker/config.json`. With `--pull=false`, local Unix builds try Kiri Forge using the job's build context. For forced parent refresh, unsupported contexts or disabled Forge, kact uses Kiri's tar-based build API. Kiri may download its managed builder on first use.
+Existing workflows can keep `docker://`, `runs.using: docker`, Dockerfiles and registry credentials in `~/.docker/config.json`. With `--pull=false`, local Unix builds use the local build context directly and fall back to the tar-based build API when forced refresh is requested.
 
 ## Try a workflow
 
@@ -177,7 +193,7 @@ Use `-W` to select a workflow file or directory, `-e` for a JSON event object, a
 
 ## Execution and credentials
 
-Only execute workflows and actions you trust. Host jobs execute directly on your machine. Container jobs can access Kiri through the compatibility socket at `/var/run/docker.sock` by default. To disable that mount and restrict workflow container options, pass `--container-daemon-socket=- --container-options-policy=restrict`.
+Only execute workflows and actions you trust. Host jobs execute directly on your machine. Container jobs can access the container runtime through the compatibility socket at `/var/run/docker.sock` by default. To disable that mount and restrict workflow container options, pass `--container-daemon-socket=- --container-options-policy=restrict`.
 
 kact loads `.env`, `.secrets`, `.vars` and `.input` from the project. CLI values override file entries. Use `-s NAME` to read a secret from your environment. For real runs kact can use the signed-in GitHub CLI token when no `GITHUB_TOKEN` secret was supplied. Pass `-s GITHUB_TOKEN=` to disable that fallback. Log masking cannot prevent a workflow from reading credentials.
 
@@ -187,19 +203,18 @@ User options come from `$XDG_CONFIG_HOME/act/actrc` (default `~/.config/act/actr
 
 ## Tests
 
-`make test` runs local K tests, loopback artifact and cache server tests, and Python CLI regressions. It needs Git, Python 3 and a POSIX shell. For the integration suite, use the bundled workflow fixtures and pull the Kiri images once.
+`make test` runs local K tests, loopback artifact and cache server tests, and Python CLI regressions. It needs Git, Python 3 and a POSIX shell. For the container integration suite, pull the base images once and run:
 
 ```sh
-kiri pull ubuntu:24.04
-kiri pull node:24-bookworm-slim
 make integration
 ```
 
-The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel workflow and matrix cases. Additional cases under `tests/e2e_harness.py` can require other images, network access and external actions. Compatibility with every hosted runner feature is unverified.
+The integration target covers CLI, planning, dry runs, host jobs, container jobs, parallel workflow and matrix cases. Additional cases under `tests/e2e_harness.py` can require other images, network access and external actions. Compatibility with every hosted runner feature is unverified.
 
 ## Formal verification
 
-- Run `make verify-dev` to run the 5-stage fail-closed TLA+ verification pipeline (`DevReconcileLoop.tla`, `ResourceDagAndDisable.tla`, `ControlPlaneCasAndCleanup.tla` — 11/11 invariants, 11/11 planted mutants killed, 0 escape hatches; full report in [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)).
+- Run `make verify-local-build` to run the 19/19 TLA+ local-build & VM-as-Code invariants (`VmLeaseAndBudget.tla`, `VmAsCodeCoW.tla`, `ReleaseTwoPhaseGate.tla`, `WaveSchedulerDag.tla`) and CBMC 6.11 bounded model checks (12/12 covers, 2/2 planted mutants killed).
+- Run `make verify-dev` to run the 5-stage fail-closed TLA+ verification pipeline (`DevReconcileLoop.tla`, `ResourceDagAndDisable.tla`, `ControlPlaneCasAndCleanup.tla` — 18/18 invariants, 0 escape hatches; full report in [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)).
 - Run `make verify` to check GitHub Actions matrix scheduling (`Stage.tla`) with TLC and the compiler-generated signature comparison (`src/crypto.k`) with CBMC. See the [verification report](verification/README.md) for details.
 
 ## Publishing

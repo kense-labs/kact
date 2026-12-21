@@ -1,0 +1,27 @@
+# model-check-design freeze: spec=DashboardUiStateMachine.tla config=DashboardUiStateMachine.cfg at 2026-12-14T02:31Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 7d2bb8224e41727ccd04957964f54ca36f016cffd2a64f8109c832ee3d9ec504 NoStaleResponseCommit
+inv 16e631735a5f67fad02a8a1f9bdf259f80152b4d5e0d8637e341945af58a4f67 CrossModeIsolation
+inv 881f2785436b630d23c2c916317ec9ca4b176e89e0d61913b2312d050b17223c DestructiveRequiresConfirm
+inv efa56273d6db7475c27c0c01c4fc6bb51ffd8c1ee0880419fa0c5922d0246247 FollowLockRespected
+inv 278327b5faf1ff839958d5876b7c6afda4ba95a19a9e32521dac047942c9f77b KeybindModeGuarded
+inv 94dbe594c26c06df2240b8972f76fb4d1aa51a1f0480b83197d1c7fdf94b6a3a LiveTailCleanedOnClose
+inv f94887076c9638b6efd6b3498702579f5861f8c0e2af2d80eaf17a26147ecfd0 PollNeverClobbersFocusedInput
+const MaxGen 2
+const MaxOps 2
+size AsyncModes 2
+size Modes 3
+action AppendLog
+action CloseModal
+action DeliverResponse
+action ExecDestructive
+action JumpBottom
+action OpenConfirmModal
+action OpenPodLogsModal
+action PressDevShortcut
+action StartFetch
+action SwitchMode
+action ToggleInputFocus
+action TogglePodLogsTail
+action UserScrollUp
+deadlock on

@@ -17,6 +17,7 @@ import kact.src.infrastructure.file_watcher;
 import kact.src.infrastructure.k8s_adapter;
 import kact.src.infrastructure.k3s_admin;
 import kact.src.infrastructure.ci_scheduler;
+import kact.src.infrastructure.ssh_runners;
 import kact.src.infrastructure.kiri_builder;
 import kact.src.interfaces.control_api;
 import kact.src.interfaces.remote_client;
@@ -138,10 +139,20 @@ fn main() {
 
     // 4. Security & Robustness Regression Tests
     // 4a. Live CSRF / Origin / Content-Type / DNS-rebinding rejections on :19355 Control API
-    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: https://evil.example\r\nContent-Type: application/json", "127.0.0.1", 19355), "cross-origin POST rejected");
-    assert_true(!control_api::is_control_post_authorized("Host: evil.example:19355\r\nContent-Type: application/json", "127.0.0.1", 19355), "DNS-rebinding Host rejected");
-    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nContent-Type: text/plain", "127.0.0.1", 19355), "text/plain CSRF POST rejected");
-    assert_true(control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: http://127.0.0.1:19355\r\nContent-Type: application/json; charset=utf-8", "127.0.0.1", 19355), "same-origin JSON POST allowed");
+    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nX-Kact-Control: 1", "127.0.0.1", 19355), "cross-origin POST rejected");
+    assert_true(!control_api::is_control_post_authorized("Host: evil.example:19355\r\nContent-Type: application/json\r\nX-Kact-Control: 1", "127.0.0.1", 19355), "DNS-rebinding Host rejected");
+    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nContent-Type: text/plain\r\nX-Kact-Control: 1", "127.0.0.1", 19355), "text/plain CSRF POST rejected");
+    assert_true(!control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: http://127.0.0.1:19355\r\nContent-Type: application/json", "127.0.0.1", 19355), "POST missing X-Kact-Control rejected");
+    assert_true(control_api::is_control_post_authorized("Host: 127.0.0.1:19355\r\nOrigin: http://127.0.0.1:19355\r\nContent-Type: application/json; charset=utf-8\r\nX-Kact-Control: 1", "127.0.0.1", 19355), "same-origin JSON POST with X-Kact-Control allowed");
+    // Verify over live TCP socket that DNS-rebinding GET on /api/k3s/ops?op=kubeconfig is blocked with 403
+    let rfd = net::connect_tcp("127.0.0.1", 19355, 2000);
+    assert_true(rfd > 0, "connect for dns-rebinding live test");
+    let rebind_req = "GET /api/k3s/ops?op=kubeconfig HTTP/1.1\r\nHost: evil.example:19355\r\nConnection: close\r\n\r\n";
+    assert_true(net::write_all(rfd, rebind_req), "send rebind req");
+    var rebind_resp: u8[>..] = [];
+    let _ = net::read(rfd, rebind_resp, 4096);
+    net::close(rfd);
+    assert_true(find(rebind_resp[..], "403 Forbidden") >= 0, "live API rejected DNS-rebinding GET with 403");
     // Verify over live TCP socket that a no-cors text/plain POST returns 403 and does NOT enqueue a command
     let cfd = net::connect_tcp("127.0.0.1", 19355, 2000);
     assert_true(cfd > 0, "connect for csrf live test");
@@ -209,6 +220,9 @@ fn main() {
     var kpath: u8[>..] = [];
     assert_true(k3s_admin::build_resource_api_path("pods", "kspace", kpath) && kpath[..] == "/api/v1/namespaces/kspace/pods", "pods path");
     assert_true(k3s_admin::build_resource_api_path("deployments", "", kpath) && kpath[..] == "/apis/apps/v1/deployments", "deployments cluster path");
+    assert_true(k3s_admin::build_resource_api_path("replicasets", "", kpath) && kpath[..] == "/apis/apps/v1/replicasets", "replicasets cluster path");
+    assert_true(k3s_admin::build_resource_api_path("jobs", "", kpath) && kpath[..] == "/apis/batch/v1/jobs", "jobs cluster path");
+    assert_true(k3s_admin::build_resource_api_path("cronjobs", "", kpath) && kpath[..] == "/apis/batch/v1/cronjobs", "cronjobs cluster path");
     assert_true(!k3s_admin::build_resource_api_path("unknown", "", kpath), "unknown kind rejected");
     let sc_k3s_ov = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/k3s/overview", "", body);
     assert_true(sc_k3s_ov == 200 && find(body[..], "\"connected\":") >= 0, "GET /api/k3s/overview returns JSON");
@@ -216,6 +230,15 @@ fn main() {
     assert_true(sc_k3s_bad == 400, "invalid K3s resource kind returns 400");
     let sc_k3s_del_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/k3s/delete", "{\"kind\":\"pod\",\"ns\":\"default\",\"name\":\"--all\"}", body);
     assert_true(sc_k3s_del_bad == 400, "flag-like resource name rejected on POST /api/k3s/delete");
+    let sc_k3s_rst_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/k3s/restart", "{\"ns\":\"default\",\"name\":\"--all\"}", body);
+    assert_true(sc_k3s_rst_bad == 400, "flag-like deployment name rejected on POST /api/k3s/restart");
+    assert_true(k3s_admin::is_deletable_kind("replicaset") && k3s_admin::is_deletable_kind("pv") && k3s_admin::is_deletable_kind("storageclass") && k3s_admin::is_deletable_kind("crd"), "expanded deletable kinds");
+    assert_true(k3s_admin::is_cluster_scoped_kind("pv") && k3s_admin::is_cluster_scoped_kind("storageclass") && k3s_admin::is_cluster_scoped_kind("crd") && !k3s_admin::is_cluster_scoped_kind("pod"), "cluster-scoped kind classification");
+    let sc_k3s_ev_bad = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/k3s/events?ns=default&name=--all", "", body);
+    assert_true(sc_k3s_ev_bad == 400, "flag-like object name rejected on GET /api/k3s/events");
+    let sc_k3s_ap_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/k3s/apply", "{\"yaml\":\"\",\"dryRun\":true}", body);
+    assert_true(sc_k3s_ap_bad == 400, "empty YAML rejected on POST /api/k3s/apply dryRun");
+    assert_true(k3s_admin::is_safe_rbac_resource("*") && k3s_admin::is_safe_rbac_resource("pods/log") && !k3s_admin::is_safe_rbac_resource("../pods"), "RBAC wildcard and subresource validation");
 
     // 4j. CI Scheduler endpoints & input validation
     assert_true(ci_scheduler::is_safe_wf_rel("release.yml"), "valid workflow filename");
@@ -224,6 +247,24 @@ fn main() {
     assert_true(sc_ci_ov == 200 && find(body[..], "\"workflows\":[") >= 0 && find(body[..], "\"runs\":[") >= 0, "GET /api/ci/overview returns workflows & runs JSON");
     let sc_ci_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/ci/run", "{\"workflow\":\"../evil.yml\",\"event\":\"push\"}", body);
     assert_true(sc_ci_bad == 400, "POST /api/ci/run rejects path traversal workflow");
+
+    // 4k. Multi-OS / Multi-Arch SSH Runner registry validation (including ~/.ssh/config alias + nested jump host)
+    assert_true(ssh_runners::is_safe_host("4090") && ssh_runners::is_safe_host("toyou") && ssh_runners::is_safe_host("192.168.1.50"), "valid SSH hosts & aliases");
+    assert_true(ssh_runners::is_safe_jump_host("4090") && ssh_runners::is_safe_jump_host("user@4090:2222"), "valid jump hosts");
+    assert_true(!ssh_runners::is_safe_host("-oProxyCommand=id"), "leading-dash SSH host rejected");
+    assert_true(!ssh_runners::is_safe_jump_host("-oProxyCommand=id"), "leading-dash jump host rejected");
+    assert_true(!ssh_runners::is_safe_remote_path("/tmp/ok;rm -rf /", 255), "shell metacharacter in remote path rejected");
+    var b64_ok: u8[>..] = [];
+    ssh_runners::encode_ps_b64("ok", b64_ok);
+    assert_true(b64_ok[..] == "bwBrAA==", "UTF-16LE base64 for PowerShell -EncodedCommand");
+    var win_r = ssh_runners::SshRunner { host: "4090", os_kind: "windows", kact_bin: "kact.exe", .. };
+    var win_probe: u8[>..] = [];
+    ssh_runners::format_probe_inner(win_r, win_probe);
+    assert_true(find(win_probe[..], "powershell -NoProfile -EncodedCommand ") == 0 && find(win_probe[..], "|") < 0 && find(win_probe[..], "&") < 0, "Windows probe uses metachar-free -EncodedCommand");
+    let sc_ssh_cfg = remote_client::http_call("127.0.0.1", 19355, "GET", "/api/ci/ssh-config-hosts", "", body);
+    assert_true(sc_ssh_cfg == 200 && find(body[..], "\"hosts\":[") >= 0, "GET /api/ci/ssh-config-hosts returns JSON");
+    let sc_ssh_bad = remote_client::http_call("127.0.0.1", 19355, "POST", "/api/ci/ssh-runner/add", "{\"name\":\"bad\",\"host\":\"10.0.0.1\",\"username\":\"root\",\"os\":\"solaris\",\"arch\":\"amd64\"}", body);
+    assert_true(sc_ssh_bad == 400, "unsupported SSH runner OS rejected");
 
     control_api::stop(api_srv);
     kboot_orm::db_close(db);

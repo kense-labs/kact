@@ -1,0 +1,25 @@
+# model-check-design freeze: spec=VmLeaseAndBudget.tla config=VmLeaseAndBudget.cfg at 2026-12-20T08:26Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv a5494a85aec1828745a5d2d859ed0c3aaa8150b1cc465ae7c51255279d1950f1 GuestRamWithinBudget
+inv a751acec450c655d9b8eeb81e2b336ca37f5c2370b72816d910562e463bbd3a8 MaxParallelVmsRespected
+inv 76719e22e6f363e3f65941088996196463c72c3092ff6cecf2946bdff6f20d19 NoOrphanSwtpmOrPid
+inv 40e05d8ffad32f888bc39c00dd24cdea33975a12ccdded8498138f5a4396381b ActiveLeaseImpliesBusyAndAlive
+inv 773b28d00683272ddb4df530a9934107c6612979dbe0c6eaec258a0b97f7badf EjectSafeMeansAllHalted
+const NumVms 3
+const MaxParallelVms 2
+const MaxGuestRamUnits 3
+const MaxLeases 1
+const MaxSteps 5
+action AcquireLease
+action ClearEject
+action CompleteStop
+action Done
+action ForceStopBegin
+action IdleShutdownBegin
+action ReleaseLease
+action RequestEject
+action StartVm
+action ToggleSwapPressure
+action VmCrash
+action VmReady
+deadlock on

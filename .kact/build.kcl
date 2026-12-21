@@ -1,0 +1,20 @@
+// kact Local Cross-Platform Build Infrastructure Config (.kact/build.kcl)
+// Declares local Apple Silicon + QEMU runner infrastructure without leaking into standard GHA workflows.
+
+host {
+  ram_limit_gb = 32
+  reserve_host_gb = 7
+  max_guest_ram_gb = 13
+  max_parallel_vms = 2
+  max_parallel_native = 1
+  swap_pause_gb = 4
+  min_free_disk_gb = 30
+  vm_root = "${env.KACT_VM_ROOT}"
+}
+
+project "kact" {
+  repo = "kense-labs/kact"
+  workflow = ".github/workflows/ci.yml"
+  version_source = "k.kcl"
+  targets = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]
+}
