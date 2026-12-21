@@ -19,7 +19,7 @@
 | `port/tools/windows/vm-media` (56 行) & `vm-install.ps1` (76 行) | 手工制作 1 GiB FAT32 虚拟 USB 盘，经 `monitor.sock` 挂载进 Windows VM，手工在 GUI 会话执行 `pkg.ps1` 跑 `ISCC.exe` + 冒烟 + 卸载 | 高度依赖人工插拔盘与交互登录；20 分钟 GUI 超时风险 | **演进为自动 SSH + PowerShell**（参考 `kcode/scripts/vm-windows-guest.ps1`）由 `kact VmExecutor` 自动触发；保留 `vm-media` 为离线回退通道 |
 | `port/tools/vm-windows` (37 行) | 旧版在 Windows VM 内原生用 Git Bash 全量编译路径 | TCG 下全量编 Rust 极慢，实际已被 `vm-win-stage` 替代 | 标记为 `@legacy`，保留供未来原生 Windows 物理/ARM64-HVF 机器使用 |
 | `port/tools/macos-release` (186 行) | 同步 KCode 版本、编译 `arm64`/`x64`、Developer ID 签名公证、验包、Git Tag 推送、两阶段 GitHub Release 上传与回读校验 | 优秀的发布安全逻辑被锁死在 KStudio 单个 bash 文件里，KCode 无法直接复用 | **发布编排（Tag/上传/重试/两阶段 Feed/回读/备份回滚）沉入 `kact Release Manager`**；KStudio 仅保留 `package-app`、`package-installer`、`app-smoke` 与 `sync-kcode-version.ts` |
-| `<vm-root>/{vm,winvm,monitor,fat,verify}` | 手工启停 4 台 VM、HMP 发键、建 FAT 盘、校验连通 | 完全脱离 `kact` 调度，无法感知 32 GiB 内存压力 | **由 `kact vm` 全面接管**（通过 `kact vm import` 零破坏导入） |
+| `<vm-root>/{vm,winvm,monitor,fat,verify}` | 手工启停 4 台 VM、HMP 发键、建 FAT 盘、校验连通 | 完全脱离 `kact` 调度，无法感知 32 GiB 内存压力 | **由 `kact vm` 全面接管**（通过 `kact vm import-root` 零破坏导入） |
 
 ---
 
@@ -46,12 +46,10 @@
 
 ### Step 1：无损纳管现有 VM（不改 KStudio 任何代码）
 ```sh
-# 在本机导入现有 <vm-root> 四台虚拟机，生成 ~/.kact/infra.kcl
-kact vm import "$KACT_VM_ROOT/krun-arm64" --name krun-arm64 --os linux --arch arm64 --accel hvf --port 22464
-kact vm import "$KACT_VM_ROOT/krun-amd64" --name krun-amd64 --os linux --arch x64   --accel tcg --port 22864
-kact vm import "$KACT_VM_ROOT/win-ARM64"  --name win-arm64  --os windows --arch arm64 --accel tcg --port 22564 --tpm
-kact vm import "$KACT_VM_ROOT/win-x64"    --name win-x64    --os windows --arch x64   --accel tcg --port 22964 --tpm
-kact env probe --all
+# 在本机一键无损扫描并导入现有 <vm-root> 下的全部虚拟机（写入 ~/.kact/build.db）
+kact vm import-root "$KACT_VM_ROOT"
+kact vm list
+kact env probe --profile tauri-cross
 ```
 - **验证**：`kact vm status` 绿色在线，原有 `./vm` 与 `./winvm` 仍可随时使用（只要不同时双启同一台 VM）。
 

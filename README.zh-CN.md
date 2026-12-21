@@ -8,6 +8,16 @@ kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.
 3. **Vagrant 风格 Git 代码化虚拟机（`kact vm`）**：通过 `.kact/vms.kcl` + `.kact/vms.lock` 将编译虚拟机纳入 Git 版本管理；三层写时复制快照盘实现 `<0.1 秒` 干净重置并完整保留 40+ GiB 独立编译缓存盘，Linux 支持 `.kbox` 团队分发，Windows 授权介质硬阻断导出（`HTTP 403`）。
 4. **100% 本地兼容 GitHub Actions 与防 404 安全发版（`kact push` / `kact release`）**：零修改运行仓库现有的 `.github/workflows/*.yml`，零云端 Runner 成本，发版前自动执行 6 平台公网下载与 SHA-256 校验门禁。
 
+## 快速安装
+
+```sh
+# 一键 SHA-256 校验安装（支持 macOS arm64、Linux x64/arm64，自动解出 kact 与同捆 k3s）
+curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/install.sh | sh
+
+# Homebrew Tap
+brew install kense-labs/tap/kact
+```
+
 ## 本地与 Kubernetes 开发编排模式（`kact.kcl` + `./k3s` / 本地多服务栈 + 热更新）
 
 在项目根目录创建 `kact.kcl`（可同时编排 K8s 微服务与纯本地常驻进程，纯本地项目无需 K8s 或 Docker 即可直接 `kact up` / `kact down`）：
@@ -101,21 +111,32 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 | `specs/tla/DevReconcileLoop.tla` | 脏代数追踪、`fall_back_on`、Live Update vs 全量重建、禁用保护 | 4 | 73 / 141 去重状态（队列清零、死锁检测开启） | 4/4 | `ANCHORS OK` / `FROZEN OK` |
 | `specs/tla/ResourceDagAndDisable.tla` | 上下游 DAG 就绪门控、禁用上游阻断下游、`kact ci` 终态裁决 | 3 | 20 / 20 去重状态（队列清零、死锁检测开启） | 3/3 | `ANCHORS OK` / `FROZEN OK` |
 | `specs/tla/ControlPlaneCasAndCleanup.tla` | SQLite WAL 命令至多执行一次、端口转发目标合法性、退出零孤儿 | 4 | 77 / 175 去重状态（队列清零、死锁检测开启） | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/VmLeaseAndBudget.tla` | 32 GiB 宿主机 Guest 内存上限（`<=13 GiB`）、最多 2 台并行 VM、零孤儿 `swtpm`/PID、`ejectSafe` | 5 | 346+ 去重状态（队列清零、死锁检测开启） | 5/5 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/ReleaseTwoPhaseGate.tla` | 三段式发版门禁：6 架构产物与 macOS 公证未验证通过前绝不发布更新清单 | 4 | 全状态穷举基线/+1（队列清零、死锁开启） | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/WaveSchedulerDag.tla` | 交叉编译 DAG 依赖拓扑、波次并发上限、上游失败自动跳过下游 | 4 | 全状态穷举基线/+1（队列清零、死锁开启） | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/VmAsCodeCoW.tla` | 租约期间禁止 L2 重置、L0/L1 只读保护、独立缓存盘保留、Windows 导出 403 硬阻断 | 6 | 全状态穷举基线/+1（队列清零、死锁开启） | 6/6 | `ANCHORS OK` / `FROZEN OK` |
 | `verification/tla/Stage.tla` | GitHub Actions 矩阵调度与 fail-fast 取消 | 4 | 9,712 / 175,155 去重状态 | 4/4 | `ANCHORS OK` / `FROZEN OK` |
-| CBMC 6.11.0 (`src/crypto.k`) | 常量时间 HMAC/签名比较 | 5 covers | 全边界验证通过 | 1/1 (XOR 变异) | `VERIFIED` |
+| CBMC 6.11.0 (`crypto.k`, `resource_budget_ctx.k`, `vm_spec_ctx.k`) | 常量时间签名比较 + 32 GiB 内存预算红线 + Windows 403 导出合规证明 | 17 covers / 11 规则 | 全边界验证通过 | 3/3 变异体击杀 | `VERIFIED` |
 
 ---
 
-## 六平台本地跨平台构建与 Git 代码化虚拟机（`v0.5.0`）
+## 六平台本地跨平台构建与 Git 代码化虚拟机（`v0.6.0`）
 
 无需云端托管 Runner，一台 Apple Silicon Mac 即可完成 macOS / Linux / Windows（ARM64 & x64）全部 6 种安装包的编译、测试、打包与发布校验：
 
 ```sh
-build/kact ui --port 10360                                     # 启动本地 Web 构建控制台（6 平台矩阵、实时日志、VM 管理、发布检查）
-build/kact build --project kstudio --targets all --wait        # 按内存预算波次编排 6 平台构建（32 GiB 防卡死守卫）
-build/kact vm init && build/kact vm up --all && build/kact vm diff   # Git 代码化管理本地虚拟机（.kact/vms.kcl + .kact/vms.lock）
-build/kact vm reset win11-x64-packager                         # <0.1 秒重置干净临时盘（完整保留独立编译缓存盘）
-build/kact release verify --project kstudio --tag v0.3.32      # 三段式发布校验：全部安装包验证通过后再解锁更新清单
+build/kact ui --port 10360                                       # 启动 @kense/ui Web 构建控制台（6 平台矩阵、实时 DAG/日志、VM 管理、发布检查）
+build/kact env probe --profile tauri-cross                       # 探测 rustup vs Homebrew PATH 冲突、cargo-xwin、LLVM、makensis 与 xwin 缓存
+build/kact build --project kstudio --targets all --wait          # 压力感知 32 GiB 内存预算波次编排 6 平台构建
+build/kact vm init && build/kact vm up && build/kact vm diff     # 自动下载校验 cloudimg（支持镜像加速）、生成 SSH 密钥与 seed.iso 并收敛三层 CoW
+build/kact vm start dev-lin --ram 2048 --wait                    # 压力感知启动：支持临时 --ram 降配与等待 QMP+SSH+cloud-init 真正就绪
+build/kact vm ssh dev-lin "uname -a" && build/kact vm cp a dev-lin:/tmp/  # 免查端口直连 SSH 与双向 SCP 传文件
+build/kact vm logs dev-lin --tail 120                            # 查看串口 console.log 尾部输出
+build/kact vm reset win11-x64-packager                           # <0.1 秒重置干净临时盘（完整保留独立编译缓存盘）
+build/kact vm rm dev-lin --purge && build/kact vm gc --dry-run   # 删除 VM 与回收孤儿模板（修改 ram_mb/vcpus 不再触发模板重建）
+build/kact vm init-windows win11-x64 --iso ~/Win11_24H2.iso      # 合规 Windows 11 引导向导（探测 swtpm/EDK2、拉取 virtio-win.iso、OpenSSH+WebView2）
+build/kact vm verify-win-pe ./dist/app-setup-x64.exe             # Tier-1 轻量 PE 预检（7z 解包 + llvm-readobj 零 vcruntime140.dll + 可选 Wine 冒烟）
+build/kact release verify --project kstudio --tag v0.3.32        # 三段式发布校验：全部安装包验证通过后再解锁更新清单
 ```
 
 完整架构与设计文档（已同步发布至 [KAct 产品官网与文档站](https://kense-labs.github.io/kact/)）：
@@ -135,7 +156,7 @@ build/kact release verify --project kstudio --tag v0.3.32      # 三段式发布
 ```sh
 (
   set -e
-  bundle=kact-v0.5.0-macos-arm64
+  bundle=kact-v0.6.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -147,7 +168,7 @@ build/kact release verify --project kstudio --tag v0.3.32      # 三段式发布
 
 Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$HOME/.local/bin/kact`。容器作业需要运行本地兼容的 OCI 容器运行时。
 
-> **底层同捆 K3s 控制面**：每个 `kact v0.5.0` 发行包均默认同捆独立发布的 [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) 二进制 —— 解压安装后即可在 `http://127.0.0.1:10350/` 开箱使用「**开发 / 集群 / CI**」一体化 Web 控制台（本地源码构建可执行 `make bundle` 自动拉取并校验 `k3s`）。
+> **底层同捆 K3s 控制面**：每个 `kact v0.6.0` 发行包均默认同捆独立发布的 [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) 二进制 —— 解压安装后即可在 `http://127.0.0.1:10350/` 开箱使用「**开发 / 集群 / CI**」一体化 Web 控制台（本地源码构建可执行 `make bundle` 自动拉取并校验 `k3s`）。
 
 ## 构建
 

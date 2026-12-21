@@ -41,14 +41,22 @@ Detached Persistent Cache Volume         $VM_ROOT/caches/<volume>.qcow2      (�
 
 | CLI 命令 | REST API | 作用 |
 |---|---|---|
+| `kact vm init [--dir .] [--force]` | `POST /api/vms/iac/init` | 一键初始化 Git 卫生合规的标准 `.kact/vms.kcl`、`.kact/provision/tools.sh` 与 `.kact/vms.lock` |
 | `kact vm diff [--dir .]` | `GET /api/vms/iac/diff` | 对比 `.kact/vms.kcl`、`.kact/vms.lock` 与本地模板哈希及 Git 卫生检查 |
-| `kact vm lock [--dir .]` | `POST /api/vms/iac/lock` | 计算 L0/L1 SHA-256 指纹并生成确定性 `.kact/vms.lock` |
+| `kact vm lock [--dir .]` | `POST /api/vms/iac/lock` | 计算 L0/L1 SHA-256 指纹并生成确定性 `.kact/vms.lock`（与 `ram_mb`/`vcpus` 解耦） |
 | `kact vm export-spec [--write]` | `POST /api/vms/iac/export-spec` | 从本机已注册 VM 无损反向生成干净的 `.kact/vms.kcl` |
-| `kact vm up [name] [--vm-root ...]` | `POST /api/vms/iac/up` | 收敛三层 CoW 链 + 独立缓存盘 + 动态 `seed.iso` + 更新锁文件 |
+| `kact vm up [name] [--vm-root ...]` | `POST /api/vms/iac/up` | 自动下载校验 cloudimg（支持 `KACT_IMAGE_MIRROR` / `mirrors`）、生成独立 SSH 密钥与 `seed.iso`、收敛三层 CoW |
+| `kact vm start <name> [--ram MB] [--wait]` | `POST /api/vms/start` | 压力感知内存守卫启动（429 返回完整预算明细；支持临时降配与等待 QMP+SSH+cloud-init 就绪） |
+| `kact vm ssh <name> [cmd...]` / `kact vm cp` | — | 免手拼端口直接 SSH 登录/执行命令与双向 SCP 文件传输 |
+| `kact vm logs <name> [--tail N]` | `GET /api/vms/logs` | 查看串口 `console.log` 尾部输出 |
+| `kact vm rm <name> [--purge]` / `kact vm gc` | `POST /api/vms/rm`, `POST /api/vms/gc` | 删除 VM 记录与增量盘，或沿 backing-chain 回收无主孤儿模板 |
 | `kact vm provision <name>` | `POST /api/vms/iac/provision` | 仅重烘焙 Layer 1 工具层（保留 Layer 0 与独立缓存盘） |
 | `kact vm reset <name>` | `POST /api/vms/iac/reset` | `<100ms` 丢弃 Layer 2 回到锁定模板（运行/租约中返回 409 拒绝） |
 | `kact vm box-export <name> --out <file>` | `POST /api/vms/iac/box-export` | 导出 **Linux 专用** `.kbox.tar.zst`（Windows / `local-licensed-iso` 硬阻断 403） |
 | `kact vm box-import <file>` | `POST /api/vms/iac/box-import` | 校验 `SHA256SUMS` 并导入 `.kbox.tar.zst` 至本地只读模板池 |
+| `kact vm init-windows <name> --iso <iso>` | `POST /api/vms/init-windows` | 合规 Windows 11 引导向导（探测 `swtpm`/EDK2、拉取 `virtio-win.iso`、生成含 OpenSSH+WebView2 的 `autounattend.xml`） |
+| `kact vm verify-win-pe <artifact>` | `POST /api/vms/verify-win-pe` | Tier-1 轻量 PE 预检（`7z` 解包 + `llvm-readobj` 零 `vcruntime140.dll` 审计 + 可选 Wine 冒烟） |
+| `kact env probe --profile rust-cross\|tauri-cross` | `GET /api/envs?profile=...` | 检测 `rustup` vs Homebrew `rustc` PATH 冲突、`cargo-xwin`、LLVM、`makensis`、xwin 缓存与 Locale |
 
 ---
 

@@ -233,7 +233,7 @@ export function BuildDetailView({ runId, ramHistory, onBack, onSelectRun, toast,
 
   const runDur = run && run.finishedAtMs > run.startedAtMs ? run.finishedAtMs - run.startedAtMs : 0;
   const cliCmd = run
-    ? `kact build start --project ${run.project} --version ${run.version} --ref ${run.gitRef} --mode ${run.mode} --targets ${run.targets} --concurrency ${run.concurrency}${run.runTests ? "" : " --no-test"}${run.codeSign ? " --sign" : ""}${run.autoRelease ? " --release" : ""}`
+    ? `kact build --project ${run.project} --release-version ${run.version} --ref ${run.gitRef} --mode ${run.mode} --targets ${run.targets} --concurrency ${run.concurrency} --wait`
     : "";
 
   const maxJobEnd = Math.max(1, ...jobs.map((j) => (j.finishedAtMs > j.startedAtMs ? j.finishedAtMs - j.startedAtMs : 100)));

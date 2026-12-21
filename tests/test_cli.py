@@ -200,6 +200,49 @@ class CliTests(unittest.TestCase):
         self.assertIn("doctor\n", dyn.stdout)
         self.assertIn("up\n", dyn.stdout)
 
+    def test_vm_init_help_env_profile_and_install_script(self):
+        # Subcommand-level VM help (not truncated)
+        vm_help = subprocess.run([str(BIN), "vm", "--help"], cwd=self.root, env=self.env,
+                                 text=True, capture_output=True, timeout=10)
+        self.assertEqual(vm_help.returncode, 0, vm_help.stderr)
+        for token in ("init-windows", "verify-win-pe", "ssh <name>", "gc", "init"):
+            self.assertIn(token, vm_help.stdout)
+
+        init_help = subprocess.run([str(BIN), "vm", "init", "--help"], cwd=self.root, env=self.env,
+                                   text=True, capture_output=True, timeout=10)
+        self.assertEqual(init_help.returncode, 0, init_help.stderr)
+        self.assertIn(".kact/vms.kcl", init_help.stdout)
+
+        # `kact vm init` bootstraps clean Git-safe .kact/vms.kcl + .kact/vms.lock and refuses duplicate without --force
+        ws = self.root / "vm-init-ws"
+        ws.mkdir()
+        r1 = subprocess.run([str(BIN), "vm", "init", "--dir", str(ws)], cwd=self.root, env=self.env,
+                            text=True, capture_output=True, timeout=10)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertTrue((ws / ".kact/vms.kcl").is_file())
+        self.assertTrue((ws / ".kact/vms.lock").is_file())
+        r2 = subprocess.run([str(BIN), "vm", "init", "--dir", str(ws)], cwd=self.root, env=self.env,
+                            text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(r2.returncode, 0)
+        r3 = subprocess.run([str(BIN), "vm", "diff", "--dir", str(ws)], cwd=self.root, env=self.env,
+                            text=True, capture_output=True, timeout=10)
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+        diff_data = json.loads(r3.stdout)
+        self.assertTrue(diff_data["hygiene"]["clean"])
+
+        # `kact env probe --profile tauri-cross` returns structured JSON with warnings array
+        env_p = subprocess.run([str(BIN), "env", "probe", "--profile", "tauri-cross"], cwd=self.root, env=self.env,
+                               text=True, capture_output=True, timeout=15)
+        self.assertEqual(env_p.returncode, 0, env_p.stderr)
+        env_data = json.loads(env_p.stdout)
+        self.assertEqual(env_data["profile"], "tauri-cross")
+        self.assertIsInstance(env_data["warnings"], list)
+
+        # Installer script passes POSIX sh syntax check
+        inst = Path(__file__).resolve().parents[1] / "scripts" / "install.sh"
+        sh_chk = subprocess.run(["sh", "-n", str(inst)], text=True, capture_output=True, timeout=5)
+        self.assertEqual(sh_chk.returncode, 0, sh_chk.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

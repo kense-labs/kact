@@ -29,6 +29,7 @@ import {
   type ArtifactInfo,
   type CacheResponse,
   type EnvProbeResponse,
+  type EnvProfile,
   type HostTelemetry,
   type OverviewData,
   type ProjectInfo,
@@ -62,7 +63,10 @@ function BuildConsoleApp() {
   const [vms, setVms] = useState<QemuVm[]>([]);
   const [ejectSafe, setEjectSafe] = useState(true);
   const [iacDiff, setIacDiff] = useState<VmIacDiffResponse | null>(null);
+  const [envProfile, setEnvProfile] = useState<EnvProfile>("default");
   const [envs, setEnvs] = useState<EnvProbeResponse | null>(null);
+  const [envLoading, setEnvLoading] = useState(false);
+  const envReqSeq = useRef(0);
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
   const [cache, setCache] = useState<CacheResponse | null>(null);
   const [cacheLoading, setCacheLoading] = useState(false);
@@ -133,12 +137,19 @@ function BuildConsoleApp() {
     } catch {}
   }, []);
 
-  const refreshEnvs = useCallback(async () => {
+  const refreshEnvs = useCallback(async (prof?: EnvProfile) => {
+    const p = prof || envProfile;
+    const seq = ++envReqSeq.current;
+    setEnvLoading(true);
     try {
-      const res = await apiGet<EnvProbeResponse>("/api/envs");
-      setEnvs(res);
-    } catch {}
-  }, []);
+      const qs = p && p !== "default" ? `?profile=${encodeURIComponent(p)}` : "";
+      const res = await apiGet<EnvProbeResponse>(`/api/envs${qs}`);
+      if (seq === envReqSeq.current) setEnvs(res);
+    } catch {
+    } finally {
+      if (seq === envReqSeq.current) setEnvLoading(false);
+    }
+  }, [envProfile]);
 
   const refreshArtifacts = useCallback(async () => {
     try {
@@ -175,7 +186,7 @@ function BuildConsoleApp() {
     else if (view === "envs") void refreshEnvs();
     else if (view === "artifacts") void refreshArtifacts();
     else if (view === "cache" && !cache) void refreshCache(false);
-  }, [view, cache, refreshProjects, refreshWorkflows, refreshRunners, refreshEnvs, refreshArtifacts, refreshCache]);
+  }, [view, cache, refreshProjects, refreshWorkflows, refreshRunners, refreshIac, refreshEnvs, refreshArtifacts, refreshCache]);
 
   // Global keyboard shortcuts (Cmd+K, ?, Escape)
   useEffect(() => {
@@ -263,6 +274,10 @@ function BuildConsoleApp() {
       { id: "v-settings", label: t("跳转到：设置 Settings", "Go to: Settings"), hint: "view", action: () => setView("settings") },
       { id: "a-create-vm", label: t("操作：启动 9 步虚拟机创建向导", "Action: Launch 9-Step VM Wizard"), hint: "vm", action: () => { setView("vms"); setVmDialog({ type: "create" }); } },
       { id: "a-import-vm", label: t("操作：导入已有 QEMU 虚拟机目录", "Action: Import Existing QEMU VMs"), hint: "vm", action: () => { setView("vms"); setVmDialog({ type: "import" }); } },
+      { id: "a-init-win", label: t("操作：Windows 11 合规向导 (local-licensed-iso)", "Action: Windows 11 Compliance Wizard"), hint: "vm", action: () => { setView("vms"); setVmDialog({ type: "initWindows" }); } },
+      { id: "a-verify-pe", label: t("操作：Windows PE 轻量交叉预检 (Tier-1)", "Action: Tier-1 Windows PE Pre-Check"), hint: "pe", action: () => { setView("vms"); setVmDialog({ type: "verifyWinPe" }); } },
+      { id: "a-vm-gc", label: t("操作：清理孤儿 VM 模板盘 (vm gc)", "Action: Reclaim Orphan VM Templates (GC)"), hint: "vm", action: () => { setView("vms"); setVmDialog({ type: "gc" }); } },
+      { id: "a-env-rust", label: t("操作：探测 Rust / Tauri 交叉编译工具链", "Action: Probe Rust / Tauri Cross Toolchain"), hint: "env", action: () => { setEnvProfile("tauri-cross"); setView("envs"); } },
       { id: "a-theme", label: t("操作：切换浅色 / 深色主题", "Action: Toggle Light / Dark Theme"), hint: "ui", action: toggleTheme },
       { id: "a-lang", label: t("操作：切换中文 / English", "Action: Toggle Chinese / English"), hint: "ui", action: toggleLocale },
     ];
@@ -271,6 +286,8 @@ function BuildConsoleApp() {
   }, [t, cmdkQ, toggleTheme, toggleLocale]);
 
   const ramPct = host && host.totalRamMb > 0 ? Math.min(100, Math.round((host.usedRamMb * 100) / host.totalRamMb)) : 0;
+  const pressureLvl = host?.vmPressureLevel || 1;
+  const pressureTag = pressureLvl >= 4 ? "CRIT" : pressureLvl === 2 ? "WARN" : "OK";
   const onBuildSubpath = location.pathname === "/build" || location.pathname === "/ui";
 
   return (
@@ -290,10 +307,20 @@ function BuildConsoleApp() {
             <Badge variant="solid" size="sm" color="gray">
               {t("跨平台构建平台", "Build Console")}
             </Badge>
-            <div className="ready-pill" title={t("宿主机内存与 QEMU 进程状态", "Host RAM & QEMU VM telemetry")}>
-              <span className={`conn-dot${!online ? " offline" : ramPct > 85 ? " warn" : ""}`} />
+            <div
+              className="ready-pill"
+              title={
+                host
+                  ? t(
+                      `硬占用 ${(host.usedRamMb / 1024).toFixed(1)}G · 可回收缓存 ${((host.reclaimableRamMb || 0) / 1024).toFixed(1)}G · 可用 ${((host.availableRamMb || 0) / 1024).toFixed(1)}G · 压力等级 ${pressureTag}`,
+                      `Used ${(host.usedRamMb / 1024).toFixed(1)}G · Reclaimable ${((host.reclaimableRamMb || 0) / 1024).toFixed(1)}G · Available ${((host.availableRamMb || 0) / 1024).toFixed(1)}G · Pressure ${pressureTag}`,
+                    )
+                  : t("宿主机内存与 QEMU 进程状态", "Host RAM & QEMU VM telemetry")
+              }
+            >
+              <span className={`conn-dot${!online ? " offline" : pressureLvl >= 2 || ramPct > 85 ? " warn" : ""}`} />
               <span className="meter-track">
-                <span className={`meter-fill${ramPct > 85 ? " danger" : ramPct > 70 ? " warn" : ""}`} style={{ width: `${ramPct}%` }} />
+                <span className={`meter-fill${pressureLvl >= 4 || ramPct > 85 ? " danger" : pressureLvl === 2 || ramPct > 70 ? " warn" : ""}`} style={{ width: `${ramPct}%` }} />
               </span>
               <span>
                 {host ? `${(host.usedRamMb / 1024).toFixed(1)}/${Math.round(host.totalRamMb / 1024)}G` : "—"} · VM {activeVmCount}/{vms.length}
@@ -442,10 +469,25 @@ function BuildConsoleApp() {
           />
         )}
 
-        {view === "envs" && <EnvsView envs={envs} onRefresh={() => void refreshEnvs()} t={t} />}
+        {view === "envs" && (
+          <EnvsView
+            envs={envs}
+            profile={envProfile}
+            loading={envLoading}
+            onChangeProfile={(p) => setEnvProfile(p)}
+            onRefresh={() => void refreshEnvs(envProfile)}
+            t={t}
+          />
+        )}
 
         {view === "artifacts" && (
-          <ArtifactsView artifacts={artifacts} onRefresh={() => void refreshArtifacts()} toast={toast} t={t} />
+          <ArtifactsView
+            artifacts={artifacts}
+            onRefresh={() => void refreshArtifacts()}
+            onVerifyPe={(artifactPath) => setVmDialog({ type: "verifyWinPe", artifactPath })}
+            toast={toast}
+            t={t}
+          />
         )}
 
         {view === "releases" && (
@@ -478,7 +520,17 @@ function BuildConsoleApp() {
         )}
       </KenseAppShell>
 
-      <VmDialogs dialog={vmDialog} onClose={() => setVmDialog({ type: "" })} onRefresh={() => void refreshCore()} toast={toast} t={t} />
+      <VmDialogs
+        dialog={vmDialog}
+        vms={vms}
+        onClose={() => setVmDialog({ type: "" })}
+        onRefresh={() => {
+          void refreshCore();
+          void refreshIac();
+        }}
+        toast={toast}
+        t={t}
+      />
 
       {/* Command Palette (⌘K) */}
       <Dialog open={modal === "cmdk"} onOpenChange={(o) => !o && setModal("")}>

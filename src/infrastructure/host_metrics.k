@@ -14,6 +14,9 @@ struct HostTelemetry {
     cpu_cores: i32 = 1,
     total_ram_mb: i64 = 32768,
     used_ram_mb: i64 = 7168,
+    reclaimable_ram_mb: i64 = 0,
+    available_ram_mb: i64 = 0,
+    vm_pressure_level: i32 = 1, // macOS kern.memorystatus_vm_pressure_level: 1=normal, 2=warn, 4=critical
     swap_used_mb: i64 = 0,
     sys_disk_free_gb: i64 = 0,
     data_disk_free_gb: i64 = 0,
@@ -90,12 +93,13 @@ fn sample_df_free_gb(path: const u8[:]) -> i64 {
 fn sample_host(data_dir: const u8[:], out: HostTelemetry&) {
     out = HostTelemetry { sampled_at_ms: kboot_ddd::now_ms(), .. };
 
-    // 1. CPU & RAM via sysctl (macOS)
+    // 1. CPU, RAM, swap & memory pressure via sysctl (macOS)
     var s_args: u8[>..] = [];
     k3s_admin::push_arg(s_args, "-n");
     k3s_admin::push_arg(s_args, "hw.ncpu");
     k3s_admin::push_arg(s_args, "hw.memsize");
     k3s_admin::push_arg(s_args, "vm.swapusage");
+    k3s_admin::push_arg(s_args, "kern.memorystatus_vm_pressure_level");
     var sout: u8[>..] = []; var serr: u8[>..] = [];
     if k3s_admin::run_bin("/usr/sbin/sysctl", s_args[..], "", sout, serr, 3000) == 0 {
         var pos: i64 = 0;
@@ -113,6 +117,9 @@ fn sample_host(data_dir: const u8[:], out: HostTelemetry&) {
                     if ok && mem_b > 0 { out.total_ram_mb = mem_b / (1024 * 1024); }
                 } else if line_i == 2 {
                     out.swap_used_mb = parse_swap_used_mb(ln);
+                } else if line_i == 3 {
+                    let pl, ok = parse_int(ln);
+                    if ok && pl >= 1 { out.vm_pressure_level = pl as! i32; }
                 }
                 line_i += 1;
             }
@@ -120,20 +127,55 @@ fn sample_host(data_dir: const u8[:], out: HostTelemetry&) {
         }
     }
 
-    // 2. Active + Wired + Compressed pages via vm_stat
+    // 2. Pressure-aware macOS memory accounting via vm_stat (excludes reclaimable file/inactive/purgeable cache)
     var v_args: u8[>..] = [];
     sout.clear(); serr.clear();
     if k3s_admin::run_bin("/usr/bin/vm_stat", v_args[..], "", sout, serr, 3000) == 0 {
         let page_sz = parse_first_i64(sout[..]);
         let eff_ps = if page_sz >= 4096 && page_sz <= 65536 { page_sz } else { 16384 };
+        let free_p = parse_vm_stat_pages(sout[..], "Pages free:");
+        let spec_p = parse_vm_stat_pages(sout[..], "Pages speculative:");
         let active = parse_vm_stat_pages(sout[..], "Pages active:");
+        let inactive = parse_vm_stat_pages(sout[..], "Pages inactive:");
         let wired = parse_vm_stat_pages(sout[..], "Pages wired down:");
+        let purgeable = parse_vm_stat_pages(sout[..], "Pages purgeable:");
+        let file_backed = parse_vm_stat_pages(sout[..], "File-backed pages:");
         let comp = parse_vm_stat_pages(sout[..], "Pages occupied by compressor:");
-        let used_bytes = (active + wired + comp) * eff_ps;
-        if used_bytes > 0 {
-            out.used_ram_mb = used_bytes / (1024 * 1024);
+
+        let cache_p = if file_backed > inactive { file_backed } else { inactive };
+        let reclaim_mb = ((free_p + spec_p + purgeable + cache_p) * eff_ps) / (1024 * 1024);
+        out.reclaimable_ram_mb = if reclaim_mb > out.total_ram_mb { out.total_ram_mb } else if reclaim_mb < 0 { 0 } else { reclaim_mb };
+
+        // Under NORMAL pressure (level 1), macOS reclaims purgeable/inactive/compressed cache on demand;
+        // under WARN (2) or CRITICAL (4), tighten effective hard usage toward active+wired+compressor.
+        let active_hard = if active > purgeable { active - purgeable } else { 0 };
+        let comp_eff = if out.vm_pressure_level <= 1 {
+            comp / 4
+        } else if out.vm_pressure_level == 2 {
+            (comp * 3) / 4
+        } else {
+            comp
+        };
+        let used_pages = if out.vm_pressure_level >= 4 { active + wired + comp } else { active_hard + wired + comp_eff };
+        let used_mb = (used_pages * eff_ps) / (1024 * 1024);
+        if used_mb > 0 {
+            out.used_ram_mb = if used_mb > out.total_ram_mb { out.total_ram_mb } else { used_mb };
+        }
+    } else if file_exists("/proc/meminfo") {
+        var mi: u8[>..] = [];
+        if read_file("/proc/meminfo", mi) {
+            let mt_kb = parse_vm_stat_pages(mi[..], "MemTotal:");
+            let ma_kb = parse_vm_stat_pages(mi[..], "MemAvailable:");
+            if mt_kb > 0 {
+                out.total_ram_mb = mt_kb / 1024;
+                if ma_kb > 0 && ma_kb <= mt_kb {
+                    out.reclaimable_ram_mb = ma_kb / 1024;
+                    out.used_ram_mb = (mt_kb - ma_kb) / 1024;
+                }
+            }
         }
     }
+    out.available_ram_mb = if out.total_ram_mb > out.used_ram_mb { out.total_ram_mb - out.used_ram_mb } else { 0 };
 
     // 3. Disk free GB
     out.sys_disk_free_gb = sample_df_free_gb("/");
@@ -165,10 +207,13 @@ fn sample_host(data_dir: const u8[:], out: HostTelemetry&) {
 
 fn to_budget_snapshot(t: const HostTelemetry&, active_vms: i32, active_guest_ram_mb: i64,
                       active_native: i32) -> resource_budget_ctx::HostSnapshot {
+    // On macOS under NORMAL pressure (level 1), historical cold swap files stay allocated lazily
+    // even with abundant free RAM; discount cold swap by 50% until kernel reports WARN/CRITICAL pressure.
+    let eff_swap_mb = if t.vm_pressure_level <= 1 { t.swap_used_mb / 2 } else { t.swap_used_mb };
     return resource_budget_ctx::HostSnapshot {
         total_ram_mb: t.total_ram_mb,
         used_ram_mb: t.used_ram_mb,
-        swap_used_mb: t.swap_used_mb,
+        swap_used_mb: eff_swap_mb,
         free_disk_gb: t.data_disk_free_gb,
         active_vms: active_vms,
         active_guest_ram_mb: active_guest_ram_mb,
@@ -181,6 +226,9 @@ fn format_telemetry_json(t: const HostTelemetry&, pol: const resource_budget_ctx
     format(out, "{\"ok\":true,\"cpuCores\":", t.cpu_cores,
            ",\"totalRamMb\":", t.total_ram_mb,
            ",\"usedRamMb\":", t.used_ram_mb,
+           ",\"reclaimableRamMb\":", t.reclaimable_ram_mb,
+           ",\"availableRamMb\":", t.available_ram_mb,
+           ",\"vmPressureLevel\":", t.vm_pressure_level,
            ",\"swapUsedMb\":", t.swap_used_mb,
            ",\"sysDiskFreeGb\":", t.sys_disk_free_gb,
            ",\"dataDiskFreeGb\":", t.data_disk_free_gb,
@@ -192,4 +240,31 @@ fn format_telemetry_json(t: const HostTelemetry&, pol: const resource_budget_ctx
            ",\"maxParallelVms\":", pol.max_parallel_vms,
            ",\"swapPauseMb\":", pol.swap_pause_mb,
            ",\"minFreeDiskGb\":", pol.min_free_disk_gb, "}}");
+}
+
+fn format_budget_rejection_json(pol: const resource_budget_ctx::HostBudgetPolicy&, t: const HostTelemetry&,
+                                active_guest_ram_mb: i64, requested_ram_mb: i64,
+                                verdict: const resource_budget_ctx::AdmissionVerdict&, out: u8[>..]&) {
+    let eff_total = if t.total_ram_mb > 0 && t.total_ram_mb < pol.total_ram_mb { t.total_ram_mb } else { pol.total_ram_mb };
+    let headroom = eff_total - t.used_ram_mb - pol.reserve_host_ram_mb;
+    let max_allow = if headroom > 0 { headroom } else { 0 };
+    out.append("{\"ok\":false,\"error\":\"resource budget rejected VM start\",\"reason\":");
+    json::format_string(out, verdict.reason_code[..]);
+    format(out, ",\"budget\":{\"totalRamMb\":", eff_total,
+           ",\"usedRamMb\":", t.used_ram_mb,
+           ",\"reclaimableRamMb\":", t.reclaimable_ram_mb,
+           ",\"availableRamMb\":", t.available_ram_mb,
+           ",\"reserveRamMb\":", pol.reserve_host_ram_mb,
+           ",\"requestedRamMb\":", requested_ram_mb,
+           ",\"maxAdmissibleRamMb\":", max_allow,
+           ",\"projectedRamMb\":", verdict.projected_ram_mb,
+           ",\"activeGuestRamMb\":", active_guest_ram_mb,
+           ",\"maxGuestRamMb\":", pol.max_guest_ram_mb,
+           ",\"swapUsedMb\":", t.swap_used_mb,
+           ",\"swapPauseMb\":", pol.swap_pause_mb,
+           ",\"vmPressureLevel\":", t.vm_pressure_level,
+           ",\"freeDiskGb\":", t.data_disk_free_gb,
+           "},\"hint\":\"retry with `kact vm start <name> --ram ",
+           if max_allow >= 1024 { max_allow } else { 1024 },
+           "` or stop idle VMs\"}");
 }

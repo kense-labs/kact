@@ -19,6 +19,9 @@ export interface HostTelemetry {
   cpuCores: number;
   totalRamMb: number;
   usedRamMb: number;
+  reclaimableRamMb?: number;
+  availableRamMb?: number;
+  vmPressureLevel?: number;
   swapUsedMb: number;
   sysDiskFreeGb: number;
   dataDiskFreeGb: number;
@@ -32,6 +35,94 @@ export interface HostTelemetry {
     swapPauseMb: number;
     minFreeDiskGb: number;
   };
+}
+
+export interface BudgetRejectionPayload {
+  ok?: boolean;
+  error?: string;
+  reason?: string;
+  hint?: string;
+  budget?: {
+    totalRamMb: number;
+    usedRamMb: number;
+    reclaimableRamMb: number;
+    availableRamMb: number;
+    reserveRamMb: number;
+    requestedRamMb: number;
+    maxAdmissibleRamMb: number;
+    projectedRamMb: number;
+    activeGuestRamMb: number;
+    maxGuestRamMb: number;
+    swapUsedMb: number;
+    swapPauseMb: number;
+    vmPressureLevel: number;
+    freeDiskGb: number;
+  };
+}
+
+export interface VmGcResponse {
+  ok?: boolean;
+  vmRoot: string;
+  dryRun: boolean;
+  removed: Array<{ file: string; bytes: number }>;
+  removedCount?: number;
+  kept: number;
+  reclaimedBytes: number;
+}
+
+export interface WinInitResponse {
+  ok?: boolean;
+  name: string;
+  compliance: string;
+  dryRun: boolean;
+  isoPath: string;
+  isoFound: boolean;
+  prereqs: {
+    swtpm: boolean;
+    qemuX86_64: boolean;
+    qemuImg: boolean;
+    edk2Firmware: boolean;
+    virtioWinIso: boolean;
+  };
+  virtioWinPath?: string;
+  virtioWarning?: string;
+  autounattend?: string;
+  seedIso?: string;
+  sshKey?: string;
+  registered?: boolean;
+  installHints?: string[];
+  nextStep?: string;
+}
+
+export interface WinPeVerifyResponse {
+  ok?: boolean;
+  tier: string;
+  disclaimer: string;
+  executorVm?: string;
+  artifact: string;
+  sha256: string;
+  sizeBytes: number;
+  tools?: {
+    sevenZip: boolean;
+    llvmReadobj: boolean;
+    wine: boolean;
+  };
+  nsisExtracted?: boolean;
+  zeroVcruntime140: boolean;
+  peFiles?: Array<{
+    path: string;
+    bytes: number;
+    sha256: string;
+    coffInspected: boolean;
+    importsVcruntime140: boolean;
+  }>;
+  wineCheck?: {
+    ran: boolean;
+    exitCode: number;
+    output: string;
+  };
+  exitCode?: number;
+  output?: string;
 }
 
 export interface BuildRun {
@@ -198,10 +289,14 @@ export interface ToolProbe {
   status: "ok" | "drift" | "missing" | string;
 }
 
+export type EnvProfile = "default" | "rust-cross" | "tauri-cross";
+
 export interface EnvProbeResponse {
   ok?: boolean;
+  profile?: EnvProfile | string;
   summary: { ok: number; drift: number; missing: number };
   tools: ToolProbe[];
+  warnings?: string[];
 }
 
 export interface ArtifactInfo {
@@ -493,13 +588,23 @@ export function hlYaml(raw: string): string {
     .join("\n");
 }
 
+export class ApiError extends Error {
+  status: number;
+  payload: Record<string, unknown>;
+  constructor(message: string, status: number, payload: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
 export async function apiGet<T>(path: string): Promise<T> {
   const res = await fetch(path, { cache: "no-store" });
   const data = await res.json();
   if (!res.ok && data && typeof data === "object" && "error" in data) {
-    throw new Error(String((data as { error: unknown }).error));
+    throw new ApiError(String((data as { error: unknown }).error), res.status, data as Record<string, unknown>);
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status, {});
   return data as T;
 }
 
@@ -515,7 +620,7 @@ export async function apiPost<T>(path: string, body: Record<string, unknown> = {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = data && typeof data === "object" && "error" in data ? String((data as { error: unknown }).error) : `HTTP ${res.status}`;
-    throw new Error(err);
+    throw new ApiError(err, res.status, (data && typeof data === "object" ? data : {}) as Record<string, unknown>);
   }
   return data as T;
 }

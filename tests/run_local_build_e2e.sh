@@ -347,7 +347,16 @@ KCLEOF
   "$KACT" vm box-import "$box_file" --dir "$ROOT" --vm-root "$tmp/iac-import-store" | grep -q '"ok":true' || { echo "FAIL: kact vm box-import failed"; exit 1; }
   echo "  [OK] Vagrant-style Git VM-as-Code (diff, up 3-layer CoW, provision L1, <100ms reset, Linux .kbox export/import, Windows 403 compliance) verified"
 
-  echo "=== [Pass $idx/$RUNS] ALL 14 E2E CHECKS PASSED ==="
+  # 15. Verify v0.6 enhancements: rust-cross/tauri-cross env probe, init-windows, verify-win-pe, vm gc & vm rm --purge
+  "$KACT" env probe --profile tauri-cross | grep -q '"profile":"tauri-cross"' || { echo "FAIL: kact env probe --profile tauri-cross failed"; exit 1; }
+  "$KACT" vm init-windows win11-e2e --iso /tmp/nonexistent-win11.iso --vm-root "$iac_store" --dry-run | grep -q '"compliance":"local-licensed-iso"' || { echo "FAIL: kact vm init-windows --dry-run failed"; exit 1; }
+  "$KACT" vm verify-win-pe /bin/ls | grep -q '"tier":"tier1-cross-precheck"' || { echo "FAIL: kact vm verify-win-pe failed"; exit 1; }
+  touch "$iac_store/templates/tpl-orphan-e2e-deadbeef.qcow2"
+  "$KACT" vm gc --vm-root "$iac_store" | grep -q '"removedCount":1' || { echo "FAIL: kact vm gc failed reclaiming orphan"; exit 1; }
+  "$KACT" vm rm linux-arm64-builder --purge | grep -q '"purgedDir":true' || { echo "FAIL: kact vm rm --purge failed"; exit 1; }
+  echo "  [OK] v0.6 CLI & APIs (tauri-cross probe, init-windows, verify-win-pe, vm gc, vm rm --purge) verified"
+
+  echo "=== [Pass $idx/$RUNS] ALL 15 E2E CHECKS PASSED ==="
   cleanup_global
   ACTIVE_UI_PID=""
   ACTIVE_TMP=""

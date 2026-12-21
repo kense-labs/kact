@@ -351,31 +351,31 @@ project "kstudio" {
         chips: isZh ? ["6 种架构全覆盖", "32G 内存防卡死", "自带网页控制台", "产物自动算校验值"] : ["6 Target Arches", "32G RAM Guard", "Web Console", "Auto SHA-256"],
       },
       vm: {
-        file: ".kact/vms.kcl", lang: "kcl", langLabel: "KCL · 代码化虚拟机", cmd: "$ kact vm up linux-arm64-builder && kact vm diff",
-        verdict: isZh ? "环境一致 · 可秒级重置" : "IN SYNC · INSTANT RESET",
+        file: ".kact/vms.kcl", lang: "kcl", langLabel: "KCL · 代码化虚拟机", cmd: "$ kact vm up && kact vm start linux-arm64-builder --wait && kact vm ssh linux-arm64-builder",
+        verdict: isZh ? "免配 SSH · 可秒级重置" : "ZERO-CONFIG SSH · INSTANT RESET",
         code: `// 像 Vagrant 一样把构建虚拟机配置放进 Git 管理
 vm "linux-arm64-builder" {
   os = "linux"  arch = "arm64"  accel = "hvf"
-  vcpus = 4     ram_mb = 6144   mode = "persistent"
+  vcpus = 4     ram_mb = 4096   mode = "persistent"   // 调配 ram_mb/vcpus 不重建模板
 
   base_image {
-    kind   = "cloudimg"       // 开源云镜像，支持导出给队友复用
-    sha256 = "e3b0c442...855"
+    kind    = "cloudimg"       // 自动下载 + SHA-256 校验 + 镜像加速
+    mirrors = ["https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/..."]
+    sha256  = "e3b0c442...855"
   }
   mount "cargo-xwin-cache" { target = "/mnt/kact-cache" }
-  provision "base"  { layer = "os"    script = "provision/base.sh" }
   provision "tools" { layer = "tools" script = "provision/xwin.sh" }
 }`,
         term: [
-          { cls: "k-term-ok", txt: "[安全检查] ✓ 未包含本机绝对路径、私钥或明文密码" },
-          { cls: "k-term-dim", txt: "[底层系统] Layer 0 系统盘只读锁定，改脚本无需重装系统" },
-          { cls: "k-term-dim", txt: "[工具环境] Layer 1 工具链快照与 .kact/vms.lock 哈希一致" },
-          { cls: "k-term-ok", txt: "[临时磁盘] Layer 2 可在 0.1 秒内清空还原，42G 缓存盘不受影响 ✓" },
+          { cls: "k-term-ok", txt: "[安全检查] ✓ Git 卫生通过；自动生成独立 Ed25519 密钥并注入 seed.iso" },
+          { cls: "k-term-dim", txt: "[三层 CoW] L0 只读云镜像 → L1 工具链快照（与 ram_mb 解耦）→ L2 增量盘" },
+          { cls: "k-term-ok", txt: "[压力守卫] 32G 宿主机计入可回收缓存，支持 --ram 降配与 QMP+SSH+cloud-init 等待 ✓" },
+          { cls: "k-term-ok", txt: "[运维完备] kact vm ssh / cp / logs / gc / init-windows / verify-win-pe 开箱即用 ✓" },
         ],
         desc: isZh
-          ? "团队里再也不用口口相传“这台虚拟机怎么装的”。把 `.kact/vms.kcl` 提交进 Git，新人拉完代码一条命令还原一模一样的编译机。"
-          : "Stop hand-configuring build VMs. Commit `.kact/vms.kcl` to Git so any teammate reproduces the exact compiler VM with one command.",
-        chips: isZh ? ["配置进 Git", "三层快照盘", "<0.1 秒还原干净环境", "42G 缓存不丢失"] : ["Git Versioned", "3-Layer CoW", "<0.1s Reset", "Persistent Cache"],
+          ? "团队里再也不用手工下载云镜像、拼 SSH 端口或维护脆弱脚本。把 `.kact/vms.kcl` 提交进 Git，一条命令完成镜像加速下载、密钥注入、三层快照与直连 SSH。"
+          : "Stop hand-downloading cloud images or copying SSH ports. Commit `.kact/vms.kcl` to Git for mirror-accelerated cloudimg convergence, auto SSH keys, 3-layer CoW, and `kact vm ssh`.",
+        chips: isZh ? ["镜像加速 + 自动 SSH", "指纹与内存解耦", "<0.1 秒还原", "模板 GC & Win 预检"] : ["Mirror + Auto SSH", "Decoupled L1 Hash", "<0.1s Reset", "Template GC & Win PE"],
       },
       gha: {
         file: ".github/workflows/ci.yml", lang: "yaml", langLabel: "YAML · 本地跑 GHA", cmd: "$ kact push --dry-run -W .github/workflows/ci.yml",
