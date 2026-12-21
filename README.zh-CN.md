@@ -1,10 +1,12 @@
 # kact
 
-[English](README.md) | 简体中文 · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
+[English](README.md) | 简体中文 · [产品官网与文档](https://kense-labs.github.io/kact/) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL、发行二进制仅 `1.4 MiB` / 压缩包 `~780 KB`）**编写的一体化命令行工具，同时支持：
-1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（全面替代 Tilt）**：原生适配纯 K `./k3s`、任意 Kubernetes 集群与纯本地多服务开发栈（`local_resource` `serve_cmd` + HTTP `readiness_url` 探针），内置文件监听、毫秒级 Live Update 热更新（`sync` + `run` + `fall_back_on`）、纯 K TCP Port-Forward、`:10350` 控制面 API 与内嵌单文件 Web Dashboard，完整提供 `up` / `ci` / `down` / `trigger` / `logs` / `get` / `describe` / `enable` / `disable` / `wait` / `shell` / `args` / `docker-prune` / `doctor` / `dump` 共 15 个子命令。
-2. **完整的本地 GitHub Actions 运行器**：100% 保留原有本机 Shell 与 Kiri 容器工作流校验与执行能力。
+kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL）**打造的本地开发编排与跨平台 CI/CD 单文件平台，完整集成四大能力：
+1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（`kact up`）**：内置同捆 [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7)、毫秒级 Kiri Live Update 热更新、纯 K TCP 端口转发、本机多服务 DAG 编排与 `:10350` Web Dashboard。
+2. **一台 Mac 打包 6 种平台的本地构建系统与 Zeron 控制台（`kact ui` / `kact build`）**：在单台 Apple Silicon Mac 上编出 **macOS / Windows / Linux（ARM64 + x64）** 全部 6 种安装包，内置 32 GiB 内存防卡死波次调度（最多 2 台并行 VM、Guest 总上限 13 GiB、宿主机保底 7 GiB）。
+3. **Vagrant 风格 Git 代码化 QEMU 虚拟机（`kact vm`）**：通过 `.kact/vms.kcl` + `.kact/vms.lock` 将编译虚拟机纳入 Git 版本管理；三层 `qcow2` CoW 实现 `<0.1 秒` 干净重置并完整保留 40+ GiB 独立编译缓存盘，Linux 支持 `.kbox` 团队分发，Windows 授权介质硬阻断导出（`HTTP 403`）。
+4. **100% 本地兼容 GitHub Actions 与防 404 安全发版（`kact push` / `kact release`）**：零修改运行仓库现有的 `.github/workflows/*.yml`，零云端 Runner 成本，发版前自动执行 6 平台公网下载与 SHA-256 校验门禁。
 
 ## 本地与 Kubernetes 开发编排模式（`kact.kcl` + `./k3s` / 本地多服务栈 + Kiri Live Update）
 
@@ -104,6 +106,24 @@ build/kact down                        # 优雅停止会话、本地 serve_cmd �
 
 ---
 
+## 六平台本地跨平台构建与 Git 代码化 QEMU（`v0.5.0`）
+
+无需云端托管 Runner，一台 Apple Silicon Mac 即可完成 macOS / Linux / Windows（ARM64 & x64）全部 6 种安装包的编译、测试、打包与发布校验：
+
+```sh
+build/kact ui --port 10360                                     # 启动 Zeron 本地构建控制台（6 平台矩阵、实时日志、VM 管理、发布检查）
+build/kact build --project kstudio --targets all --wait        # 按内存预算波次编排 6 平台构建（32 GiB 防卡死守卫）
+build/kact vm init && build/kact vm up --all && build/kact vm diff   # Git 代码化管理 QEMU 虚拟机（.kact/vms.kcl + .kact/vms.lock）
+build/kact vm reset win11-x64-packager                         # <0.1 秒重置干净临时盘（完整保留独立编译缓存盘）
+build/kact release verify --project kstudio --tag v0.3.32      # 三段式发布校验：全部安装包验证通过后再解锁更新清单
+```
+
+完整架构与设计文档（已同步发布至 [KAct 产品官网与文档站](https://kense-labs.github.io/kact/)）：
+- [目标架构与模块设计](docs/local-build-architecture.md) · [Zeron 构建控制台 UI](docs/local-build-ui.md) · [Git 代码化 QEMU (VM-as-Code)](docs/vm-as-code.md)
+- [QEMU Runner 与生命周期](docs/qemu-runner.md) · [声明式配置与 GHA 兼容](docs/local-build-config.md) · [KStudio 六架构实战迁移](docs/kstudio-migration.md)
+
+---
+
 ## GitHub Actions 本地运行器模式
 
 原有全部工作流命令（`push`、`pull_request`、`-l`、`-j`、`-W`、`-P`、`--validate`、`--watch` 等）保持 100% 兼容。
@@ -131,14 +151,15 @@ Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$
 
 ## 构建
 
-准备好 K 编译器及配套标准库、C 工具链和 Make。在 kact 仓库根目录执行以下命令。
+准备好 K 编译器（`>= 0.8.3`）、C 工具链和 Make。共享 K 依赖通过 `k.kcl` 与 `k.lock` 声明式管理（`make lock audit`）。在 kact 仓库根目录执行以下命令：
 
 ```sh
 make
+make site              # 构建并校验产品与文档静态官网 -> build/site/
 build/kact --help
 ```
 
-开发环境为 macOS arm64，使用 K v0.8.3（支持 `>= 0.8.3`）。依赖包（`kboot_ddd`、`kboot_orm`、`kcli`）已内置于 `vendor/`，仓库可完全独立构建。如果只运行本机 Shell 作业或纯本地 `local_resource` 开发栈，无需安装 Kiri 或 Docker。
+如果只运行本机 Shell 作业或纯本地 `local_resource` 开发栈，无需安装 Kiri 或 Docker。
 
 ## 快速上手
 
@@ -222,7 +243,8 @@ make integration
 
 ## 形式化验证
 
-- 运行 `make verify-dev`，执行 Dev 引擎 5 阶段 Fail-Closed TLA+ 验证流水线（`DevReconcileLoop.tla`、`ResourceDagAndDisable.tla`、`ControlPlaneCasAndCleanup.tla` —— 11/11 不变量、11/11 变异体击杀、0 逃生舱口，完整报告见 [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)）。
+- 运行 `make verify-local-build`，执行跨平台构建与 Git 代码化 QEMU 的 19/19 TLA+ 不变量（`VmLeaseAndBudget.tla`、`VmAsCodeCoW.tla`、`ReleaseTwoPhaseGate.tla`、`WaveSchedulerDag.tla`）与 CBMC 6.11 有界模型检查（12/12 覆盖、2/2 变异体击杀）。
+- 运行 `make verify-dev`，执行 Dev 引擎 5 阶段 Fail-Closed TLA+ 验证流水线（`DevReconcileLoop.tla`、`ResourceDagAndDisable.tla`、`ControlPlaneCasAndCleanup.tla` —— 18/18 不变量、0 逃生舱口，完整报告见 [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)）。
 - 运行 `make verify`，用 TLC 检查 GitHub Actions 矩阵调度规则（`Stage.tla`），用 CBMC 检查编译器生成的签名比较代码（`src/crypto.k`），详见[验证报告](verification/README.md)。
 
 ## 发布流程

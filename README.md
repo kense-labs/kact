@@ -1,8 +1,13 @@
 # kact
 
-English | [简体中文](README.zh-CN.md) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
+English | [简体中文](README.zh-CN.md) · [Website & Docs](https://kense-labs.github.io/kact/en/) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-Run Kubernetes & local multi-service dev loops (**`kact.kcl`**, declarative KCL replacing Tilt with Kiri Live Update, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes & `:10350` Web Dashboard) **and** local GitHub Actions workflows in a single **100% pure-K** binary (**1.4 MiB** native / **~780 KB** `.tar.gz`, 0 `.c`/`.h` files, 0 OpenSSL) built on **KBoot 4-Layer DDD**.
+**100% pure-K** local full-stack dev orchestrator, **6-architecture local cross-platform build system**, **Vagrant-style Git-managed QEMU VM-as-Code**, and **local GitHub Actions runner** in a single native binary (**0 `.c`/`.h` files, 0 OpenSSL**, built on **KBoot 4-Layer DDD**):
+
+1. **Local & Kubernetes Dev Orchestrator (`kact up`)**: Declarative `kact.kcl` (replacing Tilt) with bundled [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7), Kiri Live Update, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes, and `:10350` Web Dashboard.
+2. **6-Architecture Local Cross-Platform Build & Zeron Console (`kact ui` / `kact build`)**: Build and package **macOS / Windows / Linux (ARM64 & x64)** on a single Apple Silicon Mac under a TLA+/CBMC-verified 32 GiB RAM wave guard (`max_guest_ram = 13 GiB`, `reserve_host = 7 GiB`, `max_parallel_vms = 2`).
+3. **Vagrant-Style Git-Managed QEMU VM-as-Code (`kact vm`)**: Version build VMs in Git via `.kact/vms.kcl` + `.kact/vms.lock` with 3-layer `qcow2` CoW (`<100ms` reset), detached persistent compile caches, Linux `.kbox` export/import, and hard `HTTP 403` protection against exporting licensed Windows media.
+4. **100% Local GitHub Actions Runner & 3-Stage Release Gate (`kact push` / `kact release`)**: Execute standard `.github/workflows/*.yml` locally with zero cloud runner dependency, and enforce public SHA-256 readback before unlocking update feeds.
 
 ## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Kiri Live Update)
 
@@ -102,6 +107,24 @@ build/kact down                        # Gracefully stop session, serve_cmd proc
 
 ---
 
+## 6-Arch Local Cross-Platform Build & Git QEMU VM-as-Code (`v0.5.0`)
+
+Build macOS (`arm64`/`x64`), Linux (`arm64`/`x64`), and Windows (`arm64`/`x64`) installers directly from one Apple Silicon Mac with zero GitHub-hosted runner cost:
+
+```sh
+build/kact ui --port 10360                                     # Launch Zeron Build Console (6-arch matrix, live logs, VM cockpit, releases)
+build/kact build --project kstudio --targets all --wait        # Wave-scheduled 6-arch build (32 GiB RAM guard)
+build/kact vm init && build/kact vm up --all && build/kact vm diff   # Git-managed QEMU VMs (.kact/vms.kcl + .kact/vms.lock)
+build/kact vm reset win11-x64-packager                         # <100ms Layer-2 overlay reset (detached cache preserved)
+build/kact release verify --project kstudio --tag v0.3.32      # Stage 1–3 release gate before publishing update feeds
+```
+
+Documentation & architecture deep dives (also published on [GitHub Pages](https://kense-labs.github.io/kact/en/)):
+- [Target Build Architecture](docs/local-build-architecture.md) · [Zeron Build Console UI](docs/local-build-ui.md) · [Git QEMU VM-as-Code](docs/vm-as-code.md)
+- [QEMU Runner Lifecycle](docs/qemu-runner.md) · [Declarative Config & GHA](docs/local-build-config.md) · [Performance & KStudio Migration](docs/kstudio-migration.md)
+
+---
+
 ## GitHub Actions Runner Mode
 
 All original `kact` GitHub Actions commands (`push`, `pull_request`, `-l`, `-j`, `-W`, `-P`, `--validate`, `--watch`) remain 100% supported.
@@ -129,10 +152,11 @@ On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HO
 
 ## Build
 
-Use a K compiler (`>= 0.8.3`, tested with K v0.8.3), a C toolchain and Make. All K packages (`kboot_ddd`, `kboot_orm`, `kcli`) are vendored in `vendor/`, so the repository builds completely standalone. Container jobs use [Kiri](https://github.com/kense-labs/kiri). Local shell jobs and `local_resource` dev stacks run without Kiri or Docker.
+Use a K compiler (`>= 0.8.3`, tested with K v0.8.3), a C toolchain and Make. Shared K dependencies are declared declaratively in `k.kcl` and locked in `k.lock` (`make lock audit`). Container jobs use [Kiri](https://github.com/kense-labs/kiri). Local shell jobs and `local_resource` dev stacks run without Kiri or Docker.
 
 ```sh
 make
+make site              # Build & link-check the static product & docs website -> build/site/
 build/kact --help
 ```
 
@@ -199,7 +223,8 @@ The integration target covers CLI, planning, dry runs, host jobs, Kiri, parallel
 
 ## Formal verification
 
-- Run `make verify-dev` to run the 5-stage fail-closed TLA+ verification pipeline (`DevReconcileLoop.tla`, `ResourceDagAndDisable.tla`, `ControlPlaneCasAndCleanup.tla` — 11/11 invariants, 11/11 planted mutants killed, 0 escape hatches; full report in [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)).
+- Run `make verify-local-build` to run the 19/19 TLA+ local-build & VM-as-Code invariants (`VmLeaseAndBudget.tla`, `VmAsCodeCoW.tla`, `ReleaseTwoPhaseGate.tla`, `WaveSchedulerDag.tla`) and CBMC 6.11 bounded model checks (12/12 covers, 2/2 planted mutants killed).
+- Run `make verify-dev` to run the 5-stage fail-closed TLA+ verification pipeline (`DevReconcileLoop.tla`, `ResourceDagAndDisable.tla`, `ControlPlaneCasAndCleanup.tla` — 18/18 invariants, 0 escape hatches; full report in [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)).
 - Run `make verify` to check GitHub Actions matrix scheduling (`Stage.tla`) with TLC and the compiler-generated signature comparison (`src/crypto.k`) with CBMC. See the [verification report](verification/README.md) for details.
 
 ## Publishing
