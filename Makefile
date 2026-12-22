@@ -2,7 +2,7 @@ K ?= k
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit ui-console site bundle-k3s bundle test test-dev test-local-build e2e-k3s e2e-local-build integration verify verify-dev verify-local-build
+.PHONY: all lock audit ui-console site bundle-k3s bundle test test-dev test-local-build e2e-k3s e2e-local-build integration verify verify-dev verify-local-build verify-admission
 all: lock audit build/kact
 
 ui-console:
@@ -28,7 +28,11 @@ verify:
 verify-dev:
 	bash tests/verify_dev_tla.sh
 
-verify-local-build:
+verify-admission:
+	$(PYTHON) verification/check_build_sql.py
+	$(PYTHON) verification/check_admission.py
+
+verify-local-build: verify-admission
 	bash tests/verify_local_build_tla.sh
 	bash tests/verify_local_build_bmc.sh
 
