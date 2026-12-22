@@ -36,8 +36,10 @@ import {
   Tabs,
   TabsList,
   Textarea,
+  Switch,
 } from "@kense/ui";
 import {
+  ApiError,
   apiGet,
   apiPost,
   fmtBytes,
@@ -46,8 +48,10 @@ import {
   statusLabel,
   statusToBadge,
   type ArtifactInfo,
+  type BudgetRejectionPayload,
   type CacheResponse,
   type EnvProbeResponse,
+  type EnvProfile,
   type HostTelemetry,
   type QemuVm,
   type ReleaseVerifyResponse,
@@ -148,6 +152,7 @@ export function VmsView({
   const [viewMode, setViewMode] = useState<"cards" | "list">("cards");
   const [startingVm, setStartingVm] = useState("");
   const [iacBusy, setIacBusy] = useState("");
+  const [iacDryRun, setIacDryRun] = useState(false);
   const [specModal, setSpecModal] = useState<{ title: string; content: string } | null>(null);
 
   const handleStartVm = async (vm: QemuVm) => {
@@ -157,7 +162,11 @@ export function VmsView({
       toast(t(`已启动虚拟机 ${vm.name}`, `Started VM ${vm.name}`));
       onRefresh();
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), "warn");
+      if (e instanceof ApiError && e.status === 429 && e.payload && "budget" in e.payload) {
+        onOpenDialog({ type: "start", vm, rejection: e.payload as BudgetRejectionPayload });
+      } else {
+        toast(e instanceof Error ? e.message : String(e), "warn");
+      }
     } finally {
       setStartingVm("");
     }
@@ -187,7 +196,11 @@ export function VmsView({
     setIacBusy(key);
     try {
       const res = await apiPost<Record<string, unknown>>(path, body);
-      toast(okMsg, "ok");
+      if (path === "/api/vms/iac/box-export" && res.boxFile) {
+        toast(`${okMsg}: ${String(res.boxFile)}`, "ok");
+      } else {
+        toast(okMsg, "ok");
+      }
       if (path === "/api/vms/iac/export-spec" && res.kcl) {
         setSpecModal({ title: t("反向生成的 .kact/vms.kcl（无宿主机路径/机密）", "Generated .kact/vms.kcl (Zero host paths/secrets)"), content: String(res.kcl) });
       }
@@ -228,8 +241,17 @@ export function VmsView({
             <Button variant="primary" size="sm" leadingIcon={KenseIcons.add} onClick={() => onOpenDialog({ type: "create" })}>
               {t("创建虚拟机", "Create VM")}
             </Button>
+            <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.shield} onClick={() => onOpenDialog({ type: "initWindows" })}>
+              {t("Windows 向导", "Init Windows")}
+            </Button>
+            <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.checkCircle} onClick={() => onOpenDialog({ type: "verifyWinPe" })}>
+              {t("Win PE 预检", "Verify Win PE")}
+            </Button>
+            <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.layers} onClick={() => onOpenDialog({ type: "gc" })}>
+              {t("模板 GC", "Template GC")}
+            </Button>
             <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.folder} onClick={() => onOpenDialog({ type: "import" })}>
-              {t("导入已有目录", "Import Root")}
+              {t("导入目录", "Import Root")}
             </Button>
             <Button variant="tertiary" size="sm" onClick={() => void handleReapIdle()}>
               {t("回收空闲", "Reap Idle")}
@@ -295,11 +317,21 @@ export function VmsView({
               <div>
                 <CardTitle className="text-body font-semibold">{t("三层 qcow2 CoW 模板与漂移状态", "3-Layer qcow2 CoW Chain & Drift Matrix")}</CardTitle>
                 <CardDescription className="text-label">
-                  {t("Layer 0 (OS 只读) → Layer 1 (工具链只读) → Layer 2 (<100ms 增量盘) + 独立持久化缓存盘", "Layer 0 (OS RO) → Layer 1 (Tools RO) → Layer 2 (<100ms Overlay) + Detached Cache Volume")}
+                  {t(
+                    "Layer 0 (cloudimg 自动下载校验只读) → Layer 1 (工具链只读) → Layer 2 (<100ms 增量盘) + 独立缓存盘；修改 ram_mb/vcpus/idle_timeout 不再触发模板重建。",
+                    "Layer 0 (auto-downloaded cloudimg RO) → Layer 1 (Tools RO) → Layer 2 (<100ms Overlay) + Detached Cache; runtime ram_mb/vcpus edits never orphan templates.",
+                  )}
                 </CardDescription>
               </div>
               <CardAction>
-                <Button variant="ghost" size="sm" leadingIcon={KenseIcons.refresh} onClick={onRefreshIac}>{t("刷新 Diff", "Refresh Diff")}</Button>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <Switch
+                    checked={!iacDryRun}
+                    onCheckedChange={(v) => setIacDryRun(!v)}
+                    label={t("Up 自动下载 cloudimg 与生成 SSH 密钥", "Real cloudimg download + SSH keygen")}
+                  />
+                  <Button variant="ghost" size="sm" leadingIcon={KenseIcons.refresh} onClick={onRefreshIac}>{t("刷新 Diff", "Refresh Diff")}</Button>
+                </div>
               </CardAction>
             </CardHeader>
             <Table>
@@ -317,7 +349,19 @@ export function VmsView({
                 {(iacDiff?.vms || []).length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="text-center py-8 text-fg-subtle">
-                      {t("当前目录未发现 .kact/vms.kcl，可点击上方“反向导出蓝图”从已有虚拟机生成", "No .kact/vms.kcl found — click Export Spec above to generate from registered VMs")}
+                      <div className="flex flex-col items-center gap-3">
+                        <span>
+                          {t("当前目录未发现 .kact/vms.kcl，可一键初始化标准蓝图或从已有虚拟机反向导出", "No .kact/vms.kcl found — bootstrap a clean starter spec or export from registered VMs")}
+                        </span>
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          disabled={iacBusy === "init"}
+                          onClick={() => void runIacAction("init", "/api/vms/iac/init", {}, t("已初始化 .kact/vms.kcl 与 .kact/vms.lock", "Bootstrapped .kact/vms.kcl & .kact/vms.lock"))}
+                        >
+                          {iacBusy === "init" ? t("初始化中…", "Initializing…") : t("初始化蓝图 (vm init)", "Bootstrap Spec (vm init)")}
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -356,9 +400,18 @@ export function VmsView({
                               variant="primary"
                               size="xs"
                               disabled={iacBusy === `up-${entry.name}`}
-                              onClick={() => void runIacAction(`up-${entry.name}`, "/api/vms/iac/up", { name: entry.name, dryRun: true }, t(`已收敛 ${entry.name} 三层 CoW 模板`, `Converged 3-layer CoW for ${entry.name}`))}
+                              onClick={() =>
+                                void runIacAction(
+                                  `up-${entry.name}`,
+                                  "/api/vms/iac/up",
+                                  { name: entry.name, dryRun: iacDryRun },
+                                  iacDryRun
+                                    ? t(`已 Dry-Run 收敛 ${entry.name} 三层 CoW 与 SSH 密钥`, `Dry-run converged 3-layer CoW + SSH keys for ${entry.name}`)
+                                    : t(`已完成 ${entry.name} cloudimg 收敛、SSH 密钥与 seed.iso 注入`, `Converged cloudimg, SSH keypair & seed.iso for ${entry.name}`),
+                                )
+                              }
                             >
-                              Up
+                              {iacBusy === `up-${entry.name}` ? t("收敛中…", "Running…") : iacDryRun ? "Up (Dry)" : "Up"}
                             </Button>
                             <Button
                               variant="tertiary"
@@ -375,6 +428,21 @@ export function VmsView({
                               onClick={() => void runIacAction(`rst-${entry.name}`, "/api/vms/iac/reset", { name: entry.name }, t(`已重置 ${entry.name} Layer 2 增量盘（保留缓存盘）`, `Reset Layer 2 overlay for ${entry.name} (<100ms)`))}
                             >
                               {t("重置", "Reset")}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!entry.exportable || !entry.localExists || iacBusy === `box-${entry.name}`}
+                              title={
+                                !entry.exportable
+                                  ? t("合规红线：Windows / macOS 授权介质禁止导出 .kbox", "Compliance: Windows / macOS licensed media cannot export .kbox")
+                                  : !entry.localExists
+                                    ? t("请先执行 Up 收敛本地模板", "Run Up first to materialize local template")
+                                    : t("导出可离线分发的 Linux .kbox.tar.zst 压缩包", "Export portable Linux .kbox.tar.zst bundle")
+                              }
+                              onClick={() => void runIacAction(`box-${entry.name}`, "/api/vms/iac/box-export", { name: entry.name }, t(`已导出 ${entry.name} .kbox 归档`, `Exported ${entry.name} .kbox bundle`))}
+                            >
+                              {iacBusy === `box-${entry.name}` ? t("导出中…", "Exporting…") : t("导出 .kbox", "Export .kbox")}
                             </Button>
                           </div>
                         </TableCell>
@@ -454,23 +522,39 @@ export function VmsView({
                     <div>SSH: 127.0.0.1:{vm.sshPort}</div>
                     <div>PID: {vm.pid > 0 ? vm.pid : "—"} {vm.tpm ? "· TPM2" : ""}</div>
                     <div>Leases: {vm.activeLeases}</div>
-                    <div>Role: {vm.role || "builder"}</div>
+                    <div>Role: {vm.role || "builder"}{vm.toolsLayerHash ? ` · L1:${vm.toolsLayerHash.slice(0, 8)}` : ""}</div>
                   </div>
-                  <div className="text-label font-mono text-fg-subtle truncate" title={vm.diskPath}>
-                    {vm.diskPath || vm.vmDir}
+                  <div className="flex items-center justify-between gap-2 text-label font-mono text-fg-subtle">
+                    <span className="truncate" title={vm.diskPath}>{vm.diskPath || vm.vmDir}</span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      leadingIcon={KenseIcons.copy}
+                      onClick={() => {
+                        navigator.clipboard?.writeText(`kact vm ssh ${vm.name}`);
+                        toast(t(`已复制: kact vm ssh ${vm.name}`, `Copied: kact vm ssh ${vm.name}`));
+                      }}
+                    >
+                      kact vm ssh
+                    </Button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-border-subtle">
                     {!running ? (
-                      <Button variant="primary" size="xs" leadingIcon={KenseIcons.play} disabled={startingVm === vm.name} onClick={() => void handleStartVm(vm)}>
-                        {startingVm === vm.name ? t("启动中…", "Starting…") : t("启动", "Start")}
-                      </Button>
+                      <>
+                        <Button variant="primary" size="xs" leadingIcon={KenseIcons.play} disabled={startingVm === vm.name} onClick={() => void handleStartVm(vm)}>
+                          {startingVm === vm.name ? t("启动中…", "Starting…") : t("启动", "Start")}
+                        </Button>
+                        <Button variant="tertiary" size="xs" onClick={() => onOpenDialog({ type: "start", vm })}>
+                          {t("调配启动", "Start Opts")}
+                        </Button>
+                      </>
                     ) : (
                       <Button variant="destructive" size="xs" leadingIcon={KenseIcons.stop} onClick={() => onOpenDialog({ type: "stop", vm })}>
                         {t("停止", "Stop")}
                       </Button>
                     )}
                     <Button variant="tertiary" size="xs" leadingIcon={KenseIcons.terminal} onClick={() => onOpenDialog({ type: "console", vm })}>
-                      {t("探针 / 控制台", "Probe / Console")}
+                      {t("SSH / 日志", "SSH / Logs")}
                     </Button>
                     <Button variant="tertiary" size="xs" onClick={() => onOpenDialog({ type: "smoke", vm })}>
                       {t("SSH 冒烟", "SSH Smoke")}
@@ -480,6 +564,9 @@ export function VmsView({
                     </Button>
                     <Button variant="ghost" size="xs" onClick={() => onOpenDialog({ type: "clone", vm })}>
                       {t("克隆", "Clone")}
+                    </Button>
+                    <Button variant="ghost" size="xs" onClick={() => onOpenDialog({ type: "rm", vm })}>
+                      {t("删除", "Remove")}
                     </Button>
                   </div>
                 </CardContent>
@@ -511,14 +598,18 @@ export function VmsView({
                     <TableCell className="font-mono text-label text-fg-subtle">:{vm.sshPort} · {vm.pid || "—"}</TableCell>
                     <TableCell><Badge variant="dot" size="sm" status={statusToBadge(vm.state)}>{vm.state}</Badge></TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 flex-wrap">
                         {!running ? (
-                          <Button variant="primary" size="xs" onClick={() => void handleStartVm(vm)}>{t("启动", "Start")}</Button>
+                          <>
+                            <Button variant="primary" size="xs" onClick={() => void handleStartVm(vm)}>{t("启动", "Start")}</Button>
+                            <Button variant="tertiary" size="xs" onClick={() => onOpenDialog({ type: "start", vm })}>{t("调配", "Opts")}</Button>
+                          </>
                         ) : (
                           <Button variant="destructive" size="xs" onClick={() => onOpenDialog({ type: "stop", vm })}>{t("停止", "Stop")}</Button>
                         )}
-                        <Button variant="tertiary" size="xs" onClick={() => onOpenDialog({ type: "console", vm })}>{t("控制台", "Console")}</Button>
+                        <Button variant="tertiary" size="xs" onClick={() => onOpenDialog({ type: "console", vm })}>{t("日志/SSH", "Logs/SSH")}</Button>
                         <Button variant="ghost" size="xs" onClick={() => onOpenDialog({ type: "snapshot", vm })}>{t("快照", "Snap")}</Button>
+                        <Button variant="ghost" size="xs" onClick={() => onOpenDialog({ type: "rm", vm })}>{t("删除", "Rm")}</Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -537,33 +628,63 @@ export function VmsView({
 /* ---- Page 8: Build Environments ---- */
 export function EnvsView({
   envs,
+  profile,
+  loading,
+  onChangeProfile,
   onRefresh,
   t,
 }: {
   envs: EnvProbeResponse | null;
+  profile: EnvProfile;
+  loading?: boolean;
+  onChangeProfile: (p: EnvProfile) => void;
   onRefresh: () => void;
   t: (zh: string, en: string) => string;
 }) {
   const sum = envs?.summary || { ok: 0, drift: 0, missing: 0 };
   const tools = envs?.tools || [];
+  const warnings = envs?.warnings || [];
 
   return (
     <div className="flex flex-col gap-4">
       <KensePageHeader
         title={t("构建环境与工具链探针", "Build Environments & Toolchains")}
-        description={t("实时检测本机 Klang、QEMU、swtpm、Zig、Bun、Node.js、GitHub CLI 与代码签名工具版本锁定及漂移。", "Live probe for Klang, QEMU, swtpm, Zig, Bun, Node.js, GitHub CLI, and signing tools with drift detection.")}
+        description={t(
+          "实时探测宿主机基础工具链、rustup vs Homebrew PATH 冲突、cargo-xwin / LLVM / NSIS 交叉打包护栏与 UTF-8 Locale 状态。",
+          "Live probe for host toolchains, rustup vs Homebrew PATH conflicts, cargo-xwin / LLVM / NSIS cross-build guardrails, and UTF-8 locale safety.",
+        )}
         extra={
-          <Button variant="primary" size="sm" leadingIcon={KenseIcons.refresh} onClick={onRefresh}>
-            {t("重新探测", "Re-Probe Host")}
+          <Button variant="primary" size="sm" leadingIcon={KenseIcons.refresh} disabled={loading} onClick={onRefresh}>
+            {loading ? t("探测中…", "Probing…") : t("重新探测", "Re-Probe Host")}
           </Button>
+        }
+        toolbar={
+          <Tabs variant="segment" color="default" value={profile} onValueChange={(v) => onChangeProfile(v as EnvProfile)}>
+            <TabsList>
+              <TabItem value="default" label={t("默认宿主机 (default)", "Default Host")} />
+              <TabItem value="rust-cross" label={t("Rust 交叉编译 (rust-cross)", "Rust Cross")} />
+              <TabItem value="tauri-cross" label={t("Tauri 交叉打包 (tauri-cross)", "Tauri Cross")} />
+            </TabsList>
+          </Tabs>
         }
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <MetricCard label={t("已就绪 (Locked Match)", "Healthy")} value={sum.ok} tone="positive" leading={<KenseIcons.checkCircle size={16} />} />
-        <MetricCard label={t("版本漂移 (Drift)", "Version Drift")} value={sum.drift} tone={sum.drift > 0 ? "warning" : "default"} leading={<KenseIcons.alert size={16} />} />
+        <MetricCard label={t("已就绪 (OK)", "Healthy")} value={sum.ok} tone="positive" leading={<KenseIcons.checkCircle size={16} />} />
+        <MetricCard label={t("漂移 / PATH 冲突", "Drift / Conflict")} value={sum.drift} tone={sum.drift > 0 ? "warning" : "default"} leading={<KenseIcons.alert size={16} />} />
         <MetricCard label={t("缺失工具", "Missing")} value={sum.missing} tone={sum.missing > 0 ? "critical" : "default"} leading={<KenseIcons.alertCircle size={16} />} />
       </div>
+
+      {warnings.length > 0 && (
+        <div className="flex flex-col gap-2" data-testid="env-warnings">
+          {warnings.map((w, idx) => (
+            <Alert key={idx} status="warning">
+              <AlertIcon><KenseIcons.alert /></AlertIcon>
+              <AlertTitle>{w}</AlertTitle>
+            </Alert>
+          ))}
+        </div>
+      )}
 
       <Card className="border border-border rounded-xl overflow-hidden bg-surface-floating">
         <Table>
@@ -580,7 +701,7 @@ export function EnvsView({
               <TableRow key={tool.name} index={idx}>
                 <TableCell className="font-semibold">{tool.name}</TableCell>
                 <TableCell className="font-mono text-label text-fg-subtle">{tool.locked}</TableCell>
-                <TableCell className="font-mono text-label max-w-[360px] truncate" title={tool.detected}>{tool.detected}</TableCell>
+                <TableCell className="font-mono text-label max-w-[380px] truncate" title={tool.detected}>{tool.detected}</TableCell>
                 <TableCell><Badge variant="dot" size="sm" status={statusToBadge(tool.status)}>{tool.status}</Badge></TableCell>
               </TableRow>
             ))}
@@ -595,11 +716,13 @@ export function EnvsView({
 export function ArtifactsView({
   artifacts,
   onRefresh,
+  onVerifyPe,
   toast,
   t,
 }: {
   artifacts: ArtifactInfo[];
   onRefresh: () => void;
+  onVerifyPe: (artifactPath: string) => void;
   toast: (msg: string) => void;
   t: (zh: string, en: string) => string;
 }) {
@@ -613,11 +736,16 @@ export function ArtifactsView({
     <div className="flex flex-col gap-4">
       <KensePageHeader
         title={t("构建产物与 SHA-256 校验", "Build Artifacts & Checksums")}
-        description={t("统一登记六架构安装包、归档、校验和、签名状态与构建来源。", "Track multi-arch installers, archives, SHA-256 digests, code signing status, and build provenance.")}
+        description={t("统一登记六架构安装包、归档、校验和、签名状态，并支持对 Windows 产物一键运行 Tier-1 PE 预检。", "Track multi-arch installers, SHA-256 digests, signing status, and launch Tier-1 PE pre-checks on Windows artifacts.")}
         extra={
-          <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.refresh} onClick={onRefresh}>
-            {t("刷新", "Refresh")}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.shield} onClick={() => onVerifyPe("")}>
+              {t("自定义 Win PE 预检", "Verify Win PE")}
+            </Button>
+            <Button variant="tertiary" size="sm" leadingIcon={KenseIcons.refresh} onClick={onRefresh}>
+              {t("刷新", "Refresh")}
+            </Button>
+          </div>
         }
         toolbar={
           <Tabs variant="segment" color="default" value={targetFilter} onValueChange={setTargetFilter}>
@@ -644,12 +772,13 @@ export function ArtifactsView({
               <TableHead>{t("大小", "Size")}</TableHead>
               <TableHead>SHA-256</TableHead>
               <TableHead>{t("签名状态", "Signing")}</TableHead>
+              <TableHead>{t("验证", "Verify")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {filtered.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center py-8 text-fg-subtle">
+                <TableCell colSpan={7} className="text-center py-8 text-fg-subtle">
                   {t("暂无已登记产物", "No registered artifacts in this filter")}
                 </TableCell>
               </TableRow>
@@ -674,6 +803,15 @@ export function ArtifactsView({
                     </Button>
                   </TableCell>
                   <TableCell><Badge variant="dot" size="sm" status={statusToBadge(a.signStatus)}>{a.signStatus}</Badge></TableCell>
+                  <TableCell>
+                    {(a.targetId.startsWith("win") || a.name.toLowerCase().endsWith(".exe")) ? (
+                      <Button variant="tertiary" size="xs" onClick={() => onVerifyPe(a.path)}>
+                        {t("PE 预检", "Verify PE")}
+                      </Button>
+                    ) : (
+                      <span className="text-label text-fg-subtle">—</span>
+                    )}
+                  </TableCell>
                 </TableRow>
               ))
             )}
@@ -742,7 +880,7 @@ export function ReleasesView({
       toast(t("已生成本地 SHA-256 校验和与更新清单暂存目录", "Staged checksums & update feeds locally"));
       await runVerify();
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "warn");
     } finally {
       setBusy(false);
     }
@@ -758,7 +896,7 @@ export function ReleasesView({
       toast(t(`已只读探测 GitHub Release ${repo}@${tag}`, `Probed GitHub Release ${repo}@${tag}`));
     } catch (e) {
       setGhProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
-      toast(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "warn");
     } finally {
       setBusy(false);
     }
@@ -1048,31 +1186,35 @@ export function SettingsView({
   t: (zh: string, en: string) => string;
 }) {
   const pol = host?.policy || {
-    reserveHostRamMb: 12288,
+    reserveHostRamMb: 7168,
     maxGuestRamMb: 13312,
     maxParallelVms: 2,
     swapPauseMb: 4096,
-    minFreeDiskGb: 20,
+    minFreeDiskGb: 30,
   };
+  const pLvl = host?.vmPressureLevel || 1;
+  const pLabel = pLvl >= 4 ? "CRITICAL (4)" : pLvl === 2 ? "WARN (2)" : "NORMAL (1)";
 
   return (
     <div className="flex flex-col gap-5">
       <KensePageHeader
         title={t("系统设置与安全策略", "Settings & Verified Budget Policy")}
-        description={t("宿主机 32 GiB 资源准入预算、安全边界与界面偏好设置。", "Host 32 GiB admission policy, security boundaries, and interface preferences.")}
+        description={t("宿主机 32 GiB 压力感知内存预算、可回收缓存估算与界面偏好设置。", "Host 32 GiB pressure-aware memory admission policy, reclaimable cache telemetry, and interface preferences.")}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card className="border border-border rounded-xl bg-surface-floating">
           <CardHeader className="border-b border-border-subtle px-4 py-3">
             <div>
-              <CardTitle className="text-body font-semibold">{t("32 GiB 宿主机内存与磁盘安全策略", "32 GiB Host Admission Policy")}</CardTitle>
+              <CardTitle className="text-body font-semibold">{t("32 GiB 宿主机内存与压力感知策略", "32 GiB Host Pressure-Aware Admission Policy")}</CardTitle>
               <CardDescription className="text-label">
-                {t("通过 TLA+ (13/13) 与 CBMC (6/6) 形式化证明防 OOM / 防并发竞态", "Formally verified with TLA+ (13/13) & CBMC (6/6) against OOM & races")}
+                {t("结合 macOS vm_stat 可回收缓存与 kern.memorystatus_vm_pressure_level 实时准入（TLA+ / CBMC 证明）", "Uses macOS vm_stat reclaimable cache + vm_pressure_level under TLA+/CBMC bounds")}
               </CardDescription>
             </div>
             <CardAction>
-              <Badge variant="solid" size="sm" status="success">Verified</Badge>
+              <Badge variant="solid" size="sm" status={pLvl >= 4 ? "danger" : pLvl === 2 ? "warning" : "success"}>
+                {pLabel}
+              </Badge>
             </CardAction>
           </CardHeader>
           <CardContent className="p-4 grid grid-cols-2 gap-3 text-label">
@@ -1085,12 +1227,14 @@ export function SettingsView({
               <div className="font-mono text-title font-semibold mt-0.5">{(pol.maxGuestRamMb / 1024).toFixed(0)} GiB</div>
             </div>
             <div className="p-3 rounded-lg bg-surface-base border border-border-subtle">
-              <div className="text-fg-subtle">{t("最大并行 QEMU VM", "Max Parallel VMs")}</div>
-              <div className="font-mono text-title font-semibold mt-0.5">{pol.maxParallelVms}</div>
+              <div className="text-fg-subtle">{t("可回收缓存 / 可用内存", "Reclaimable / Available")}</div>
+              <div className="font-mono text-title font-semibold mt-0.5">
+                {host ? `${((host.reclaimableRamMb || 0) / 1024).toFixed(1)}G / ${((host.availableRamMb || 0) / 1024).toFixed(1)}G` : "—"}
+              </div>
             </div>
             <div className="p-3 rounded-lg bg-surface-base border border-border-subtle">
-              <div className="text-fg-subtle">{t("Swap 暂停阈值 / 最小盘余量", "Swap Pause / Min Disk")}</div>
-              <div className="font-mono text-title font-semibold mt-0.5">{pol.swapPauseMb} MB · {pol.minFreeDiskGb} GB</div>
+              <div className="text-fg-subtle">{t("最大并行 VM / Swap 阈值", "Max VMs / Swap Pause")}</div>
+              <div className="font-mono text-title font-semibold mt-0.5">{pol.maxParallelVms} VM · {pol.swapPauseMb} MB</div>
             </div>
           </CardContent>
         </Card>

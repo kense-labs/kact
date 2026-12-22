@@ -7,7 +7,7 @@
 ## 1. 设计目标与零破坏导入原则
 
 现有 `<vm-root>` 目录已经运行着四台经过真实发布验证的虚拟机（`krun-arm64`、`krun-amd64`、`win-ARM64`、`win-x64`）。`kact` 的 VM Manager 必须遵循：
-1. **零破坏接管**：支持通过 `kact vm import <dir>` 直接纳管现有 `disk.qcow2`、`vars.fd`、`tpm/`、`id_ed25519`，不重装、不删除任何现有虚拟机。
+1. **零破坏接管**：支持通过 `kact vm import-root <dir>` 直接纳管现有 `disk.qcow2`、`vars.fd`、`tpm/`、`id_ed25519`，不重装、不删除任何现有虚拟机。
 2. **协议化控制**：淘汰现有脆弱的 HMP 字符串脚本（`<vm-root>/monitor`），所有由 `kact` 启动的 VM 统一暴露 **QMP（本地虚拟化 Machine Protocol, JSON over Unix Socket）** 通道，实现精确状态查询、优雅关机、快照与热插拔。
 3. **诚实的虚拟化加速矩阵**：严禁假设所有目标都能开硬件加速，必须基于 Apple Silicon 平台真实限制制定最优构建路径。
 
@@ -50,15 +50,17 @@ stateDiagram-v2
     Stopped --> Snapshotting: vm-disk-tool snapshot / 创建 CoW Overlay
     Snapshotting --> Stopped: 快照落盘
 
-    Error --> Stopped: 自动清理孤儿 swtpm/PID + 恢复基线快照
-    Stopped --> [*]: kact vm delete (确认后删除)
+    Error --> Stopped: 自动清理孤儿 swtpm/PID/Socket + 恢复基线快照
+    Stopped --> [*]: kact vm rm <name> [--purge] (删除记录与增量盘)
 ```
 
-### 关键生命周期不变量
+### 关键生命周期不变量与压力感知内存守卫
 
-1. **进程与 TPM 绑定清理**：Windows VM 启动前拉起 `swtpm socket --tpm2`，无论正常关机还是异常崩溃，`vm_service` 必须在 `Stopped`/`Error` 转换中确保 `swtpm` 进程和 `tpm.sock`/`qmp.sock` 同步回收，零孤儿进程。
-2. **外置盘安全卸载守卫（`kact vm eject-ready`）**：因 VM 镜像存放于外置 NVMe（`<external-nvme>`），提供一键优雅停止所有 VM、等待全部 `vm.pid` 消失并校验零打开文件句柄，防止直接弹出外置盘损坏 `qcow2`。
-3. **空闲自动关机（Idle Auto-Shutdown）**：当 `active_leases == 0` 持续超过 `idle_timeout_sec`（默认 Linux HVF 15 分钟，TCG VM 5 分钟）或调度器需要为另一台 VM 腾出 6 GiB 内存时，自动发送 QMP `system_powerdown` 关机释放 RAM。
+1. **进程、TPM 与 Socket 绑定清理**：Windows VM 启动前拉起 `swtpm socket --tpm2`，无论正常关机还是异常崩溃，`stop_vm` 在 `Stopped`/`Error` 转换中确保 `swtpm` 进程和 `qemu.pid` / `qmp.sock` / `tpm.pid` / `tpm.sock` 同步回收，零孤儿进程与残留套接字。
+2. **外置盘安全卸载守卫（`kact vm stop-all`）**：因 VM 镜像存放于外置 NVMe（`<external-nvme>`），一键优雅停止所有 VM、等待全部 `qemu.pid` 消失并返回 `ejectSafe: true`，防止直接弹出外置盘损坏 `qcow2`。
+3. **macOS 压力感知 32 GiB 内存守卫（`host_metrics.k` + `resource_budget_ctx.k`）**：结合 `vm_stat`（区分 `free` / `speculative` / `purgeable` / `inactive` 文件缓存）与 `kern.memorystatus_vm_pressure_level` 计算真实可用内存，并在 `NORMAL` 压力下对冷历史 Swap 折半计入；若仍触发硬预算拒绝（HTTP 429），返回完整明细（`usedRamMb` / `reclaimableRamMb` / `reserveRamMb` / `requestedRamMb` / `maxAdmissibleRamMb`）并支持 `kact vm start <name> --ram 2048 --wait` 临时降配启动与就绪等待。
+4. **空闲自动关机（`kact vm reap-idle`）与孤儿模板回收（`kact vm gc`）**：当 `active_leases == 0` 持续超过 `idle_timeout_sec` 自动 QMP 关机释放 RAM；调整 `ram_mb` / `vcpus` / `idle_timeout_sec` 与 L0/L1 模板哈希解耦，且 `kact vm gc [--dry-run]` 沿 `qemu-img info --backing-chain` 安全清理无主旧模板。
+5. **免手配 SSH 与 Windows 双轨验收**：`kact vm up` 自动下载校验 cloudimg（支持 `mirrors` / `KACT_IMAGE_MIRROR`）、生成独立 Ed25519 密钥对与 `seed.iso`；日常直接用 `kact vm ssh <name> [cmd]`、`kact vm cp`、`kact vm logs <name>` 交互；Windows 场景提供 `kact vm init-windows --iso <win11.iso>` 合规引导与 `kact vm verify-win-pe <artifact>` Tier-1 轻量 PE 预检。
 
 ---
 

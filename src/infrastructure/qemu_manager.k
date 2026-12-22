@@ -193,7 +193,103 @@ fn import_vm_root_dir(db: const kboot_orm::Db&, vm_root: const u8[:], out: u8[>.
     return 200;
 }
 
-fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
+fn default_vm_ssh_user(v: const build_store::QemuVmRecord&, user_override: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if user_override.len > 0 { out.append(user_override); return; }
+    if v.os[..] != "windows" && v.vm_dir.len > 0 {
+        let uf = str(v.vm_dir[..], "/ssh_user");
+        var raw: u8[>..] = [];
+        if file_exists(uf[..]) && read_file(uf[..], raw) {
+            let trimmed = trim(raw[..]);
+            if trimmed.len > 0 && trimmed.len <= 31 {
+                out.append(trimmed);
+                return;
+            }
+        }
+        if file_exists(str(v.vm_dir[..], "/seed.iso")[..]) {
+            out.append("kact");
+        }
+    }
+}
+
+fn wait_vm_ssh_and_cloud_init(v: const build_store::QemuVmRecord&, timeout_sec: i32,
+                              qmp_ok_out: bool&, tcp_ok_out: bool&, ssh_ok_out: bool&,
+                              waited_ms_out: i64&, diag_out: u8[>..]&) -> bool {
+    qmp_ok_out = false;
+    tcp_ok_out = false;
+    ssh_ok_out = false;
+    waited_ms_out = 0;
+    diag_out.clear();
+
+    let eff_timeout_s: i32 = if timeout_sec >= 5 && timeout_sec <= 900 { timeout_sec } else { 180 };
+    let eff_timeout_ms: i64 = (eff_timeout_s as! i64) * 1000;
+    let t0 = kboot_ddd::now_ms();
+    var ssh_bin: u8[>..] = [];
+    let has_ssh = env_manager::find_bin("ssh", ssh_bin);
+    var ssh_user: u8[>..] = [];
+    default_vm_ssh_user(v, "", ssh_user);
+    var target: u8[>..] = [];
+    if ssh_user.len > 0 { format(target, ssh_user[..], "@127.0.0.1"); } else { target.append("127.0.0.1"); }
+    var port_s: u8[>..] = []; format(port_s, v.ssh_port);
+
+    while true {
+        waited_ms_out = kboot_ddd::now_ms() - t0;
+        if v.pid > 1 && !is_pid_alive(v.pid) {
+            diag_out.append("QEMU process exited before becoming ready");
+            return false;
+        }
+        var qst: u8[>..] = [];
+        if v.qmp_sock.len > 0 && qemu_qmp::query_status(v.qmp_sock[..], qst) {
+            qmp_ok_out = true;
+        }
+        if v.ssh_port > 0 {
+            let fd = net::connect_tcp("127.0.0.1", v.ssh_port, 500);
+            if fd > 0 {
+                tcp_ok_out = true;
+                net::close(fd);
+            }
+        }
+        if qmp_ok_out && tcp_ok_out && has_ssh {
+            var sargs: u8[>..] = [];
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "BatchMode=yes");
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "ConnectTimeout=5");
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "StrictHostKeyChecking=no");
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "UserKnownHostsFile=/dev/null");
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "LogLevel=ERROR");
+            k3s_admin::push_arg(sargs, "-p"); k3s_admin::push_arg(sargs, port_s[..]);
+            if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
+                k3s_admin::push_arg(sargs, "-i"); k3s_admin::push_arg(sargs, v.ssh_key[..]);
+            }
+            k3s_admin::push_arg(sargs, target[..]);
+            if v.os[..] == "windows" {
+                k3s_admin::push_arg(sargs, "cmd /c echo KACT_VM_READY");
+            } else {
+                k3s_admin::push_arg(sargs, "if command -v cloud-init >/dev/null 2>&1; then cloud-init status --wait >/dev/null 2>&1 || true; fi; echo KACT_VM_READY");
+            }
+            var so: u8[>..] = []; var se: u8[>..] = [];
+            let rem_ms = eff_timeout_ms - (kboot_ddd::now_ms() - t0);
+            let call_ms: i32 = if rem_ms > 45000 { 45000 } else if rem_ms > 5000 { rem_ms as! i32 } else { 5000 };
+            let rc = k3s_admin::run_bin(ssh_bin[..], sargs[..], "", so, se, call_ms);
+            if rc == 0 && find(so[..], "KACT_VM_READY") >= 0 {
+                ssh_ok_out = true;
+                waited_ms_out = kboot_ddd::now_ms() - t0;
+                return true;
+            }
+            diag_out.clear();
+            diag_out.append(trim(if se.len > 0 { se[..] } else { so[..] }));
+        }
+        if (kboot_ddd::now_ms() - t0) >= eff_timeout_ms {
+            waited_ms_out = kboot_ddd::now_ms() - t0;
+            if diag_out.len == 0 { diag_out.append("timed out waiting for QMP + SSH + cloud-init readiness"); }
+            return false;
+        }
+        sleep_ms(1000);
+    }
+    return false;
+}
+
+fn start_vm_opts(db: const kboot_orm::Db&, name: const u8[:], ram_override_mb: i32,
+                 wait_ready: bool, wait_timeout_sec: i32, out: u8[>..]&) -> i32 {
     var v = build_store::QemuVmRecord { .. };
     if !build_store::find_vm(db, name, v) {
         out.append("{\"ok\":false,\"error\":\"VM not found\"}");
@@ -202,6 +298,21 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
     refresh_vm_liveness(db, v);
     var fsm = to_fsm(v);
     if fsm.state == vm_fsm_ctx::VM_READY || fsm.state == vm_fsm_ctx::VM_BUSY {
+        if wait_ready {
+            var qok = false; var tok = false; var sok = false; var wms: i64 = 0; var diag: u8[>..] = [];
+            if !wait_vm_ssh_and_cloud_init(v, wait_timeout_sec, qok, tok, sok, wms, diag) {
+                format(out, "{\"ok\":false,\"error\":\"VM running but readiness wait failed\",\"qmpReachable\":",
+                       if qok { "true" } else { "false" }, ",\"sshTcpReachable\":", if tok { "true" } else { "false" },
+                       ",\"sshReady\":false,\"waitedMs\":", wms, ",\"detail\":");
+                jesc(out, diag[..]);
+                out.push('}');
+                return 504;
+            }
+            format(out, "{\"ok\":true,\"alreadyRunning\":true,\"ready\":true,\"waitedMs\":", wms, ",\"vm\":");
+            build_store::format_vm_json(v, out);
+            out.push('}');
+            return 200;
+        }
         out.append("{\"ok\":true,\"alreadyRunning\":true,\"vm\":");
         build_store::format_vm_json(v, out);
         out.push('}');
@@ -211,6 +322,8 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
         out.append("{\"ok\":false,\"error\":\"VM cannot start from current state\"}");
         return 409;
     }
+
+    let eff_ram_mb: i32 = if ram_override_mb >= 512 && ram_override_mb <= 65536 { ram_override_mb } else { v.ram_mb };
 
     // 32 GiB host memory & disk budget admission check
     var all_vms: build_store::QemuVmRecord[>..] = [];
@@ -227,13 +340,11 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
     host_metrics::sample_host(v.vm_dir[..], tel);
     let pol = resource_budget_ctx::HostBudgetPolicy { .. };
     let snap = host_metrics::to_budget_snapshot(tel, active_vms, active_guest_ram, 0);
-    let claim = resource_budget_ctx::JobClaim { is_vm: true, vm_already_running: false, ram_mb: v.ram_mb, cpu_cores: v.vcpus, .. };
+    let claim = resource_budget_ctx::JobClaim { is_vm: true, vm_already_running: false, ram_mb: eff_ram_mb, cpu_cores: v.vcpus, .. };
     var verdict = resource_budget_ctx::AdmissionVerdict { .. };
     resource_budget_ctx::evaluate_admission(pol, snap, claim, verdict);
     if !verdict.admitted {
-        out.append("{\"ok\":false,\"error\":\"resource budget rejected VM start\",\"reason\":");
-        jesc(out, verdict.reason_code[..]);
-        out.push('}');
+        host_metrics::format_budget_rejection_json(pol, tel, active_guest_ram, eff_ram_mb, verdict, out);
         return 429;
     }
 
@@ -284,7 +395,7 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
     }
     k3s_admin::push_arg(qargs, "-cpu"); k3s_admin::push_arg(qargs, v.cpu[..]);
     var smp_s: u8[>..] = []; format(smp_s, v.vcpus);
-    var ram_s: u8[>..] = []; format(ram_s, v.ram_mb);
+    var ram_s: u8[>..] = []; format(ram_s, eff_ram_mb);
     k3s_admin::push_arg(qargs, "-smp"); k3s_admin::push_arg(qargs, smp_s[..]);
     k3s_admin::push_arg(qargs, "-m"); k3s_admin::push_arg(qargs, ram_s[..]);
     k3s_admin::push_arg(qargs, "-display"); k3s_admin::push_arg(qargs, "none");
@@ -305,6 +416,21 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
         k3s_admin::push_arg(qargs, "-drive");
         k3s_admin::push_arg(qargs, str("if=none,format=qcow2,id=os,file=", v.disk_path[..], ",discard=unmap")[..]);
         k3s_admin::push_arg(qargs, "-device"); k3s_admin::push_arg(qargs, "nvme,drive=os,serial=winbuild,bootindex=1");
+        let win_iso = str(v.vm_dir[..], "/install.iso");
+        if file_exists(win_iso[..]) {
+            k3s_admin::push_arg(qargs, "-drive");
+            k3s_admin::push_arg(qargs, str("media=cdrom,readonly=on,file=", win_iso[..])[..]);
+        }
+        let virtio_iso = str(v.vm_dir[..], "/virtio-win.iso");
+        if file_exists(virtio_iso[..]) {
+            k3s_admin::push_arg(qargs, "-drive");
+            k3s_admin::push_arg(qargs, str("media=cdrom,readonly=on,file=", virtio_iso[..])[..]);
+        }
+        let seed_iso = str(v.vm_dir[..], "/seed.iso");
+        if file_exists(seed_iso[..]) {
+            k3s_admin::push_arg(qargs, "-drive");
+            k3s_admin::push_arg(qargs, str("media=cdrom,readonly=on,file=", seed_iso[..])[..]);
+        }
         k3s_admin::push_arg(qargs, "-device"); k3s_admin::push_arg(qargs, "qemu-xhci");
         k3s_admin::push_arg(qargs, "-device"); k3s_admin::push_arg(qargs, "usb-kbd");
         k3s_admin::push_arg(qargs, "-device"); k3s_admin::push_arg(qargs, "usb-tablet");
@@ -324,6 +450,10 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
     } else {
         k3s_admin::push_arg(qargs, "-drive");
         k3s_admin::push_arg(qargs, str("if=virtio,file=", v.disk_path[..], ",format=qcow2,discard=unmap")[..]);
+        if v.cache_disk_path.len > 0 && file_exists(v.cache_disk_path[..]) {
+            k3s_admin::push_arg(qargs, "-drive");
+            k3s_admin::push_arg(qargs, str("if=virtio,file=", v.cache_disk_path[..], ",format=qcow2,discard=unmap")[..]);
+        }
         let seed_iso = str(v.vm_dir[..], "/seed.iso");
         if file_exists(seed_iso[..]) {
             k3s_admin::push_arg(qargs, "-drive");
@@ -347,14 +477,37 @@ fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
     let _ = vm_fsm_ctx::transition_start(fsm);
     v.pid = read_pid_file(pid_file[..]);
     v.qmp_sock = kboot_ddd::clip(qmp_path[..], 255);
-    v.state = "ready";
+    v.state = if wait_ready { "starting" } else { "ready" };
     v.last_active_ms = kboot_ddd::now_ms();
     let _ = build_store::upsert_vm(db, v);
 
-    out.append("{\"ok\":true,\"vm\":");
+    if wait_ready {
+        var qok = false; var tok = false; var sok = false; var wms: i64 = 0; var diag: u8[>..] = [];
+        if !wait_vm_ssh_and_cloud_init(v, wait_timeout_sec, qok, tok, sok, wms, diag) {
+            format(out, "{\"ok\":false,\"error\":\"VM started but did not reach SSH + cloud-init ready\",\"qmpReachable\":",
+                   if qok { "true" } else { "false" }, ",\"sshTcpReachable\":", if tok { "true" } else { "false" },
+                   ",\"sshReady\":false,\"waitedMs\":", wms, ",\"ramMb\":", eff_ram_mb, ",\"detail\":");
+            jesc(out, diag[..]);
+            out.push('}');
+            return 504;
+        }
+        v.state = "ready";
+        v.last_active_ms = kboot_ddd::now_ms();
+        let _ = build_store::upsert_vm(db, v);
+        format(out, "{\"ok\":true,\"ready\":true,\"waitedMs\":", wms, ",\"effectiveRamMb\":", eff_ram_mb, ",\"vm\":");
+        build_store::format_vm_json(v, out);
+        out.push('}');
+        return 200;
+    }
+
+    format(out, "{\"ok\":true,\"effectiveRamMb\":", eff_ram_mb, ",\"vm\":");
     build_store::format_vm_json(v, out);
     out.push('}');
     return 200;
+}
+
+fn start_vm(db: const kboot_orm::Db&, name: const u8[:], out: u8[>..]&) -> i32 {
+    return start_vm_opts(db, name, 0, false, 0, out);
 }
 
 fn stop_vm(db: const kboot_orm::Db&, name: const u8[:], force: bool, out: u8[>..]&) -> i32 {
@@ -393,12 +546,37 @@ fn stop_vm(db: const kboot_orm::Db&, name: const u8[:], force: bool, out: u8[>..
         k3s_admin::push_arg(ka, "-15"); k3s_admin::push_arg(ka, ps[..]);
         var so: u8[>..] = []; var se: u8[>..] = [];
         let _ = k3s_admin::run_bin("/bin/kill", ka[..], "", so, se, 2000);
+        for _ in 10 {
+            if !is_pid_alive(v.pid) { break; }
+            sleep_ms(50);
+        }
     }
     if is_pid_alive(v.swtpm_pid) {
         var ka: u8[>..] = []; var ps: u8[>..] = []; format(ps, v.swtpm_pid);
         k3s_admin::push_arg(ka, "-15"); k3s_admin::push_arg(ka, ps[..]);
         var so: u8[>..] = []; var se: u8[>..] = [];
         let _ = k3s_admin::run_bin("/bin/kill", ka[..], "", so, se, 2000);
+        for _ in 10 {
+            if !is_pid_alive(v.swtpm_pid) { break; }
+            sleep_ms(50);
+        }
+    }
+    if v.vm_dir.len > 0 {
+        if !is_pid_alive(v.pid) {
+            let pid_f = str(v.vm_dir[..], "/qemu.pid");
+            if file_exists(pid_f[..]) { let _ = delete_file(pid_f[..]); }
+            let qmp_f = str(v.vm_dir[..], "/qmp.sock");
+            if file_exists(qmp_f[..]) { let _ = delete_file(qmp_f[..]); }
+            if v.qmp_sock.len > 0 && v.qmp_sock[..] != qmp_f[..] && file_exists(v.qmp_sock[..]) {
+                let _ = delete_file(v.qmp_sock[..]);
+            }
+        }
+        if !is_pid_alive(v.swtpm_pid) {
+            let tpm_pf = str(v.vm_dir[..], "/tpm.pid");
+            if file_exists(tpm_pf[..]) { let _ = delete_file(tpm_pf[..]); }
+            let tpm_sf = str(v.vm_dir[..], "/tpm.sock");
+            if file_exists(tpm_sf[..]) { let _ = delete_file(tpm_sf[..]); }
+        }
     }
 
     vm_fsm_ctx::transition_stopped(fsm);
@@ -522,12 +700,22 @@ fn query_vm_console_json(db: const kboot_orm::Db&, name: const u8[:], out: u8[>.
             log_tail.append(raw[start..]);
         }
     }
+    var ssh_user: u8[>..] = [];
+    default_vm_ssh_user(v, "", ssh_user);
+    var ssh_tgt: u8[>..] = [];
+    if ssh_user.len > 0 { format(ssh_tgt, ssh_user[..], "@127.0.0.1"); } else { ssh_tgt.append("127.0.0.1"); }
     var ssh_cmd: u8[>..] = [];
-    format(ssh_cmd, "ssh -p ", v.ssh_port, " -o BatchMode=yes 127.0.0.1");
+    if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
+        format(ssh_cmd, "ssh -p ", v.ssh_port, " -i ", v.ssh_key[..], " -o StrictHostKeyChecking=no ", ssh_tgt[..]);
+    } else {
+        format(ssh_cmd, "ssh -p ", v.ssh_port, " -o BatchMode=yes ", ssh_tgt[..]);
+    }
     out.append("{\"ok\":true,\"name\":"); jesc(out, v.name[..]);
     out.append(",\"state\":"); jesc(out, v.state[..]);
     out.append(",\"qmpStatus\":"); jesc(out, if qmp_ok { qst[..] } else { "offline" });
     out.append(",\"sshHint\":"); jesc(out, ssh_cmd[..]);
+    out.append(",\"kactSshHint\":"); jesc(out, str("kact vm ssh ", v.name[..])[..]);
+    out.append(",\"kactCpHint\":"); jesc(out, str("kact vm cp ./file ", v.name[..], ":/tmp/")[..]);
     out.append(",\"consoleTail\":"); jesc(out, log_tail[..]);
     out.push('}');
     return 200;
@@ -754,4 +942,211 @@ fn clone_vm_json(db: const kboot_orm::Db&, src_name: const u8[:], new_name: cons
     return create_vm_json(db, new_name, src.os[..], src.arch[..], src.accel[..],
                           src.vcpus, src.ram_mb, 40, ssh_port, src.tpm_enabled,
                           new_dir, src.disk_path[..], str("CoW clone of ", src.name[..])[..], out);
+}
+
+// `kact vm logs <name> [--tail N]` — read raw serial console.log tail.
+fn vm_logs_text(db: const kboot_orm::Db&, name: const u8[:], tail_lines: i32, out: u8[>..]&) -> i32 {
+    out.clear();
+    var v = build_store::QemuVmRecord { .. };
+    if !build_store::find_vm(db, name, v) {
+        out.append("kact vm logs: VM not found\n");
+        return 404;
+    }
+    if v.vm_dir.len == 0 {
+        out.append("kact vm logs: VM directory not configured\n");
+        return 404;
+    }
+    let lf = str(v.vm_dir[..], "/console.log");
+    var raw: u8[>..] = [];
+    if !file_exists(lf[..]) || !read_file(lf[..], raw) {
+        out.append("kact vm logs: console.log not found (VM may not have booted yet)\n");
+        return 404;
+    }
+    let want: i32 = if tail_lines > 0 && tail_lines <= 10000 { tail_lines } else { 120 };
+    var lines_found: i32 = 0;
+    var start: i64 = raw.len;
+    while start > 0 {
+        start -= 1;
+        if raw[start] == '\n' {
+            if start < raw.len - 1 {
+                lines_found += 1;
+                if lines_found >= want {
+                    start += 1;
+                    break;
+                }
+            }
+        }
+    }
+    out.append(raw[start..]);
+    return 200;
+}
+
+fn is_safe_purge_dir(p: const u8[:]) -> bool {
+    if p.len < 5 || p == "/" || p == "/tmp" || p == "/Users" || p == "/Volumes" || find(p, "..") >= 0 { return false; }
+    var home: u8[>..] = [];
+    if env("HOME", home) && home.len > 0 && p == home[..] { return false; }
+    return true;
+}
+
+// `kact vm rm <name> [--purge] [--force]` — remove VM DB record + overlay (and vm_dir on --purge).
+// Never deletes shared Layer 0/1 templates or detached cache volumes (use `kact vm gc` for unreferenced templates).
+fn rm_vm_json(db: const kboot_orm::Db&, name: const u8[:], purge: bool, force: bool, out: u8[>..]&) -> i32 {
+    out.clear();
+    var v = build_store::QemuVmRecord { .. };
+    if !build_store::find_vm(db, name, v) {
+        out.append("{\"ok\":false,\"error\":\"VM not found\"}");
+        return 404;
+    }
+    refresh_vm_liveness(db, v);
+    let running = v.state[..] == "ready" || v.state[..] == "busy" || v.state[..] == "starting";
+    if running || v.active_leases > 0 {
+        if !force {
+            out.append("{\"ok\":false,\"error\":\"VM is running or has active leases; stop it first or pass --force\"}");
+            return 409;
+        }
+        var stop_out: u8[>..] = [];
+        let _ = stop_vm(db, name, true, stop_out);
+    }
+
+    var removed_overlay = false;
+    if v.disk_path.len > 0 && file_exists(v.disk_path[..]) && v.disk_path[..] != v.template_path[..] {
+        removed_overlay = delete_file(v.disk_path[..]);
+    }
+    var purged_dir = false;
+    if purge && v.vm_dir.len > 0 && stat_kind(v.vm_dir[..], true) == 2 && is_safe_purge_dir(v.vm_dir[..]) {
+        var rargs: u8[>..] = [];
+        k3s_admin::push_arg(rargs, "-rf");
+        k3s_admin::push_arg(rargs, v.vm_dir[..]);
+        var so: u8[>..] = []; var se: u8[>..] = [];
+        purged_dir = k3s_admin::run_bin("/bin/rm", rargs[..], "", so, se, 10000) == 0;
+    }
+    if !build_store::delete_vm(db, name) {
+        out.append("{\"ok\":false,\"error\":\"failed deleting VM from build.db\"}");
+        return 500;
+    }
+    out.append("{\"ok\":true,\"removed\":"); jesc(out, name);
+    format(out, ",\"overlayDeleted\":", if removed_overlay { "true" } else { "false" },
+           ",\"purgedDir\":", if purged_dir { "true" } else { "false" },
+           ",\"cachePreserved\":true}");
+    return 200;
+}
+
+// `kact vm ssh <name> [--user U] [cmd...]` — open interactive SSH or run a command directly inside a VM.
+fn vm_ssh_exec(db: const kboot_orm::Db&, name: const u8[:], user_override: const u8[:], cmd_args: const u8[:][:]) -> i32 {
+    var v = build_store::QemuVmRecord { .. };
+    if !build_store::find_vm(db, name, v) {
+        write_stderr(str("kact vm ssh: VM '", name, "' not found\n"));
+        return 1;
+    }
+    refresh_vm_liveness(db, v);
+    if v.state[..] != "ready" && v.state[..] != "busy" {
+        write_stderr(str("kact vm ssh: VM '", name, "' is ", v.state[..], " (start it with `kact vm start ", name, " --wait`)\n"));
+        return 1;
+    }
+    var ssh_bin: u8[>..] = [];
+    if !env_manager::find_bin("ssh", ssh_bin) {
+        write_stderr("kact vm ssh: ssh binary not found on host\n");
+        return 1;
+    }
+    var user_b: u8[>..] = [];
+    default_vm_ssh_user(v, user_override, user_b);
+    var target: u8[>..] = [];
+    if user_b.len > 0 { format(target, user_b[..], "@127.0.0.1"); } else { target.append("127.0.0.1"); }
+    var port_s: u8[>..] = []; format(port_s, v.ssh_port);
+
+    var argv: u8[>..] = [];
+    k3s_admin::push_arg(argv, ssh_bin[..]);
+    k3s_admin::push_arg(argv, "-p"); k3s_admin::push_arg(argv, port_s[..]);
+    if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
+        k3s_admin::push_arg(argv, "-i"); k3s_admin::push_arg(argv, v.ssh_key[..]);
+    }
+    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=no");
+    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "UserKnownHostsFile=/dev/null");
+    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "LogLevel=ERROR");
+    k3s_admin::push_arg(argv, target[..]);
+    for i in cmd_args.len {
+        k3s_admin::push_arg(argv, cmd_args[i]);
+    }
+    argv.push(0);
+
+    let h = proc_spawn_ex(argv[..], "", "", true, "", false, false);
+    if h < 0 {
+        write_stderr("kact vm ssh: failed spawning ssh\n");
+        return 1;
+    }
+    let rc = proc_wait(h);
+    proc_close(h);
+    return rc;
+}
+
+// `kact vm cp <src> <dst> [--user U]` — copy files to/from a running VM (`<local> <vm>:<remote>` or `<vm>:<remote> <local>`).
+fn vm_cp_exec(db: const kboot_orm::Db&, src: const u8[:], dst: const u8[:], user_override: const u8[:]) -> i32 {
+    if src.len == 0 || dst.len == 0 {
+        write_stderr("Usage: kact vm cp <local> <vm>:<remote>  |  kact vm cp <vm>:<remote> <local>\n");
+        return 2;
+    }
+    let src_col = find(src, ":");
+    let dst_col = find(dst, ":");
+    let src_is_vm = src_col > 0 && src[0] != '/' && src[0] != '.';
+    let dst_is_vm = dst_col > 0 && dst[0] != '/' && dst[0] != '.';
+    if src_is_vm == dst_is_vm {
+        write_stderr("kact vm cp: exactly one side must be <vm-name>:<remote-path>\n");
+        return 2;
+    }
+    let vm_name = if src_is_vm { src[..src_col] } else { dst[..dst_col] };
+    let remote_p = if src_is_vm { src[src_col + 1..] } else { dst[dst_col + 1..] };
+    let local_p = if src_is_vm { dst } else { src };
+
+    var v = build_store::QemuVmRecord { .. };
+    if !build_store::find_vm(db, vm_name, v) {
+        write_stderr(str("kact vm cp: VM '", vm_name, "' not found\n"));
+        return 1;
+    }
+    refresh_vm_liveness(db, v);
+    if v.state[..] != "ready" && v.state[..] != "busy" {
+        write_stderr(str("kact vm cp: VM '", vm_name, "' is ", v.state[..], " (start it first)\n"));
+        return 1;
+    }
+    var scp_bin: u8[>..] = [];
+    if !env_manager::find_bin("scp", scp_bin) {
+        write_stderr("kact vm cp: scp binary not found on host\n");
+        return 1;
+    }
+    var user_b: u8[>..] = [];
+    default_vm_ssh_user(v, user_override, user_b);
+    var rem_spec: u8[>..] = [];
+    if user_b.len > 0 {
+        format(rem_spec, user_b[..], "@127.0.0.1:", remote_p);
+    } else {
+        format(rem_spec, "127.0.0.1:", remote_p);
+    }
+    var port_s: u8[>..] = []; format(port_s, v.ssh_port);
+
+    var argv: u8[>..] = [];
+    k3s_admin::push_arg(argv, scp_bin[..]);
+    k3s_admin::push_arg(argv, "-r");
+    k3s_admin::push_arg(argv, "-P"); k3s_admin::push_arg(argv, port_s[..]);
+    if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
+        k3s_admin::push_arg(argv, "-i"); k3s_admin::push_arg(argv, v.ssh_key[..]);
+    }
+    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=no");
+    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "UserKnownHostsFile=/dev/null");
+    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "LogLevel=ERROR");
+    if src_is_vm {
+        k3s_admin::push_arg(argv, rem_spec[..]);
+        k3s_admin::push_arg(argv, local_p);
+    } else {
+        k3s_admin::push_arg(argv, local_p);
+        k3s_admin::push_arg(argv, rem_spec[..]);
+    }
+    argv.push(0);
+
+    let h = proc_spawn_ex(argv[..], "", "", true, "", false, false);
+    if h < 0 {
+        write_stderr("kact vm cp: failed spawning scp\n");
+        return 1;
+    }
+    let rc = proc_wait(h);
+    proc_close(h);
+    return rc;
 }

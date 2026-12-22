@@ -9,6 +9,16 @@ English | [简体中文](README.zh-CN.md) · [Website & Docs](https://kense-labs
 3. **Vagrant-Style Git-Managed VM-as-Code (`kact vm`)**: Version build VMs in Git via `.kact/vms.kcl` + `.kact/vms.lock` with 3-layer CoW disk snapshots (`<100ms` reset), detached persistent compile caches, Linux `.kbox` export/import, and hard `HTTP 403` protection against exporting licensed Windows media.
 4. **100% Local GitHub Actions Runner & 3-Stage Release Gate (`kact push` / `kact release`)**: Execute standard `.github/workflows/*.yml` locally with zero cloud runner dependency, and enforce public SHA-256 readback before unlocking update feeds.
 
+## Install
+
+```sh
+# One-line SHA-256 verified install (macOS arm64, Linux x64/arm64)
+curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/install.sh | sh
+
+# Homebrew Tap
+brew install kense-labs/tap/kact
+```
+
 ## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Live Update)
 
 Define your Kubernetes microservices and/or local multi-process dev stack declaratively in `kact.kcl` (zero Starlark, zero C shims, zero external daemon required for local resources):
@@ -102,21 +112,32 @@ build/kact down                        # Gracefully stop session, serve_cmd proc
 | `specs/tla/DevReconcileLoop.tla` | Dirty gen tracking, `fall_back_on`, Live Update vs full rebuild, disable | 4 | 73 / 141 distinct states (0 left, deadlock ON) | 4/4 | `ANCHORS OK` / `FROZEN OK` |
 | `specs/tla/ResourceDagAndDisable.tla` | Upstream/downstream DAG gating, disabled dep blocking, `kact ci` verdict | 3 | 20 / 20 distinct states (0 left, deadlock ON) | 3/3 | `ANCHORS OK` / `FROZEN OK` |
 | `specs/tla/ControlPlaneCasAndCleanup.tla` | SQLite WAL command queue at-most-once, Port-Forward target validity, 0-orphan shutdown | 4 | 77 / 175 distinct states (0 left, deadlock ON) | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/VmLeaseAndBudget.tla` | 32 GiB guest RAM cap (`<=13 GiB`), `<=2` parallel VMs, 0 orphan `swtpm`/PID, `ejectSafe` | 5 | 346+ distinct states (0 left, deadlock ON) | 5/5 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/ReleaseTwoPhaseGate.tla` | 3-stage release barrier: no update feed before 6-arch binary & notarization verification | 4 | Exhaustive base/+1 (0 left, deadlock ON) | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/WaveSchedulerDag.tla` | Cross-compile DAG dependency order, wave concurrency cap, upstream failure propagation | 4 | Exhaustive base/+1 (0 left, deadlock ON) | 4/4 | `ANCHORS OK` / `FROZEN OK` |
+| `specs/tla/VmAsCodeCoW.tla` | Lease-guarded L2 reset, RO L0/L1 CoW chain, cache preservation, Windows 403 export block | 6 | Exhaustive base/+1 (0 left, deadlock ON) | 6/6 | `ANCHORS OK` / `FROZEN OK` |
 | `verification/tla/Stage.tla` | GitHub Actions matrix scheduling & fail-fast cancellation | 4 | 9,712 / 175,155 distinct states | 4/4 | `ANCHORS OK` / `FROZEN OK` |
-| CBMC 6.11.0 (`src/crypto.k`) | Constant-time HMAC/signature comparison | 5 covers | All bounds verified | 1/1 (XOR mutant) | `VERIFIED` |
+| CBMC 6.11.0 (`crypto.k`, `resource_budget_ctx.k`, `vm_spec_ctx.k`) | Constant-time HMAC/sig compare + 32 GiB RAM guard + Windows 403 export compliance | 17 covers / 11 rules | All bounds verified | 3/3 mutants caught | `VERIFIED` |
 
 ---
 
-## 6-Arch Local Cross-Platform Build & Git VM-as-Code (`v0.5.0`)
+## 6-Arch Local Cross-Platform Build & Git VM-as-Code (`v0.6.0`)
 
 Build macOS (`arm64`/`x64`), Linux (`arm64`/`x64`), and Windows (`arm64`/`x64`) installers directly from one Apple Silicon Mac with zero GitHub-hosted runner cost:
 
 ```sh
-build/kact ui --port 10360                                     # Launch Web Build Console (6-arch matrix, live logs, VM cockpit, releases)
-build/kact build --project kstudio --targets all --wait        # Wave-scheduled 6-arch build (32 GiB RAM guard)
-build/kact vm init && build/kact vm up --all && build/kact vm diff   # Git-managed build VMs (.kact/vms.kcl + .kact/vms.lock)
-build/kact vm reset win11-x64-packager                         # <100ms Layer-2 overlay reset (detached cache preserved)
-build/kact release verify --project kstudio --tag v0.3.32      # Stage 1–3 release gate before publishing update feeds
+build/kact ui --port 10360                                       # Launch @kense/ui Web Build Console (6-arch matrix, live DAG/logs, VM cockpit, releases)
+build/kact env probe --profile tauri-cross                       # Detect rustup vs Homebrew PATH conflicts, cargo-xwin, LLVM, makensis & xwin cache
+build/kact build --project kstudio --targets all --wait          # Wave-scheduled 6-arch build (pressure-aware 32 GiB RAM guard)
+build/kact vm init && build/kact vm up && build/kact vm diff     # Auto-download & SHA-256 verify cloudimg (mirrors supported), generate SSH key/seed.iso & 3-layer CoW
+build/kact vm start dev-lin --ram 2048 --wait                    # Pressure-aware start with optional --ram override & QMP+SSH+cloud-init readiness wait
+build/kact vm ssh dev-lin "uname -a" && build/kact vm cp a dev-lin:/tmp/  # Zero-config SSH & bidirectional SCP (no manual port lookup)
+build/kact vm logs dev-lin --tail 120                            # Tail serial console.log
+build/kact vm reset win11-x64-packager                           # <100ms Layer-2 overlay reset (detached cache preserved)
+build/kact vm rm dev-lin --purge && build/kact vm gc --dry-run   # Remove VM & reclaim orphan L0/L1 templates (runtime ram_mb/vcpus edits never orphan templates)
+build/kact vm init-windows win11-x64 --iso ~/Win11_24H2.iso      # Compliance-gated Windows 11 wizard (swtpm/EDK2 probe, virtio-win.iso, OpenSSH+WebView2 autounattend)
+build/kact vm verify-win-pe ./dist/app-setup-x64.exe             # Tier-1 PE pre-check (7z unpack + llvm-readobj zero vcruntime140.dll + optional Wine smoke)
+build/kact release verify --project kstudio --tag v0.3.32        # Stage 1–3 release gate before publishing update feeds
 ```
 
 Documentation & architecture deep dives (also published on [GitHub Pages](https://kense-labs.github.io/kact/en/)):
@@ -136,7 +157,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.5.0-macos-arm64
+  bundle=kact-v0.6.0-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -148,7 +169,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 
 On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a running local OCI container runtime.
 
-> **Bundled K3s Control Plane:** Every `kact v0.5.0` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | Cluster (K3s) | CI** Workbench on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
+> **Bundled K3s Control Plane:** Every `kact v0.6.0` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | Cluster (K3s) | CI** Workbench on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
 
 ## Build
 

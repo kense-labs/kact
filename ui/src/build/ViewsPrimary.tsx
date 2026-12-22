@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   AlertIcon,
@@ -131,11 +131,21 @@ export function DashboardView({ overview, host, vms, onNavigate, onOpenRun, onOp
           onClick={() => onNavigate("vms")}
         />
         <MetricCard
-          label={t("宿主机内存 / 外置盘", "Host RAM / NVMe Free")}
+          label={t("宿主机内存 / 可回收缓存", "Host RAM / Reclaimable")}
           value={`${ramUsedGb}`}
           unit={`/ ${ramTotalGb}G`}
-          tone={host && host.swapUsedMb >= (host.policy?.swapPauseMb || 4096) ? "critical" : "default"}
-          meta={host ? `NVMe ${(host.dataDiskFreeGb / 1024).toFixed(1)}T · Swap ${(host.swapUsedMb / 1024).toFixed(1)}G` : t("采样中…", "Sampling…")}
+          tone={
+            host && ((host.vmPressureLevel || 1) >= 4 || host.swapUsedMb >= (host.policy?.swapPauseMb || 4096))
+              ? "critical"
+              : host && (host.vmPressureLevel || 1) === 2
+                ? "warning"
+                : "default"
+          }
+          meta={
+            host
+              ? `${t("可回收", "Reclaim")} ${((host.reclaimableRamMb || 0) / 1024).toFixed(1)}G · Swap ${(host.swapUsedMb / 1024).toFixed(1)}G · ${host.vmPressureLevel === 4 ? "CRIT" : host.vmPressureLevel === 2 ? "WARN" : "NORMAL"}`
+              : t("采样中…", "Sampling…")
+          }
           leading={<KenseIcons.layers size={16} />}
           onClick={() => onNavigate("settings")}
         />
@@ -259,7 +269,7 @@ interface BuildCenterViewProps {
   prefillTargets?: string[];
   onRunStarted: (runId: number) => void;
   onOpenRun: (runId: number) => void;
-  toast: (msg: string) => void;
+  toast: (msg: string, tone?: "ok" | "warn") => void;
   t: (zh: string, en: string) => string;
 }
 
@@ -278,7 +288,7 @@ export function BuildCenterView({
   const [project, setProject] = useState(prefillProject || projects[0]?.name || "kstudio");
   const [gitRef, setGitRef] = useState("main");
   const [version, setVersion] = useState("0.3.33-dev");
-  const [mode, setMode] = useState("release");
+  const [mode, setMode] = useState("candidate");
   const [concurrency, setConcurrency] = useState("2");
   const [runTests, setRunTests] = useState(true);
   const [codeSign, setCodeSign] = useState(false);
@@ -289,12 +299,22 @@ export function BuildCenterView({
   );
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (prefillProject) setProject(prefillProject);
+  }, [prefillProject]);
+
+  useEffect(() => {
+    if (prefillTargets && prefillTargets.length > 0) setSelected(prefillTargets);
+  }, [prefillTargets]);
+
   const toggleTarget = (id: string) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const totalRamMb = host?.totalRamMb || 32768;
   const hostUsedMb = host?.usedRamMb || 10240;
+  const reserveRamMb = host?.policy?.reserveHostRamMb || 7168;
+  const reclaimableMb = host?.reclaimableRamMb || 0;
   const maxGuestMb = host?.policy?.maxGuestRamMb || 13312;
   const concNum = Math.max(1, Number(concurrency) || 2);
 
@@ -304,10 +324,10 @@ export function BuildCenterView({
     .filter((mb) => mb > 0)
     .sort((a, b) => b - a);
   const peakGuestMb = selectedVmRams.slice(0, concNum).reduce((a, b) => a + b, 0);
-  const willClamp = peakGuestMb > maxGuestMb || hostUsedMb + peakGuestMb > totalRamMb;
+  const willClamp = peakGuestMb > maxGuestMb || hostUsedMb + peakGuestMb + reserveRamMb > totalRamMb;
 
   const hostPct = Math.min(100, Math.round((hostUsedMb / totalRamMb) * 100));
-  const safeGuestMb = Math.max(0, Math.min(peakGuestMb, maxGuestMb, totalRamMb - hostUsedMb));
+  const safeGuestMb = Math.max(0, Math.min(peakGuestMb, maxGuestMb, totalRamMb - hostUsedMb - reserveRamMb));
   const guestPct = Math.min(100 - hostPct, Math.round((safeGuestMb / totalRamMb) * 100));
   const overPct = willClamp ? Math.max(4, Math.min(100 - hostPct - guestPct, Math.round((Math.max(peakGuestMb - safeGuestMb, 1024) / totalRamMb) * 100))) : 0;
 
@@ -341,7 +361,7 @@ export function BuildCenterView({
       toast(t(`已启动 ${selected.length} 架构构建任务 #${res.runId ?? ""}`, `Started ${selected.length}-target build #${res.runId ?? ""}`));
       if (res.runId) onRunStarted(res.runId);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "warn");
     } finally {
       setSubmitting(false);
     }
@@ -364,6 +384,12 @@ export function BuildCenterView({
             </Button>
             <Button variant="tertiary" size="sm" onClick={() => setSelected(["darwin-arm64", "darwin-x64"])}>
               macOS
+            </Button>
+            <Button variant="tertiary" size="sm" onClick={() => setSelected(["linux-arm64", "linux-x64"])}>
+              Linux
+            </Button>
+            <Button variant="tertiary" size="sm" onClick={() => setSelected(["win32-arm64", "win32-x64"])}>
+              Windows
             </Button>
             <Button variant="tertiary" size="sm" onClick={() => setSelected([])}>
               {t("清空", "Clear")}
@@ -411,9 +437,9 @@ export function BuildCenterView({
               <Select size="sm" value={mode} onValueChange={setMode}>
                 <SelectTrigger className="w-full bg-surface-floating" />
                 <SelectContent>
-                  <SelectItem value="release">release (Optimized)</SelectItem>
-                  <SelectItem value="fast-cross">fast-cross (ARM64 → x64/Win)</SelectItem>
-                  <SelectItem value="debug">debug</SelectItem>
+                  <SelectItem value="candidate">candidate ({t("候选构建", "Candidate")})</SelectItem>
+                  <SelectItem value="signed">signed ({t("签名公证", "Signed & Notarized")})</SelectItem>
+                  <SelectItem value="release">release ({t("正式发布", "Full Release")})</SelectItem>
                 </SelectContent>
               </Select>
             </label>
@@ -444,7 +470,8 @@ export function BuildCenterView({
                 {t("宿主机 32 GiB 内存预算（TLA+ 形式化验证上限 13 GiB Guest）", "Host 32 GiB RAM Budget (TLA+ verified 13 GiB guest cap)")}
               </span>
               <span className="font-mono text-fg-default">
-                Host {(hostUsedMb / 1024).toFixed(1)}G + Peak Guest {(peakGuestMb / 1024).toFixed(1)}G / {(totalRamMb / 1024).toFixed(0)}G
+                Host {(hostUsedMb / 1024).toFixed(1)}G + Guest {(peakGuestMb / 1024).toFixed(1)}G + Reserve {(reserveRamMb / 1024).toFixed(0)}G / {(totalRamMb / 1024).toFixed(0)}G
+                {reclaimableMb > 0 ? ` (${t("可回收", "Reclaim")} ${(reclaimableMb / 1024).toFixed(1)}G)` : ""}
               </span>
             </div>
             <div className="budget-bar">
@@ -574,7 +601,7 @@ interface ProjectsViewProps {
   projects: ProjectInfo[];
   onRefresh: () => void;
   onBuildProject: (name: string) => void;
-  toast: (msg: string) => void;
+  toast: (msg: string, tone?: "ok" | "warn") => void;
   t: (zh: string, en: string) => string;
 }
 
@@ -589,7 +616,7 @@ export function ProjectsView({ projects, onRefresh, onBuildProject, toast, t }: 
       toast(t("已重新扫描工作区项目", "Re-discovered workspace projects"));
       onRefresh();
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "warn");
     } finally {
       setDiscovering(false);
     }
@@ -600,7 +627,7 @@ export function ProjectsView({ projects, onRefresh, onBuildProject, toast, t }: 
       const data = await apiGet<unknown>(`/api/projects/config?project=${encodeURIComponent(name)}`);
       setCfgModal({ project: name, data });
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "warn");
     }
   };
 
@@ -681,7 +708,7 @@ interface WorkflowsViewProps {
   workflows: WorkflowInfo[];
   onRefresh: () => void;
   onRunProject: (project: string) => void;
-  toast: (msg: string) => void;
+  toast: (msg: string, tone?: "ok" | "warn") => void;
   t: (zh: string, en: string) => string;
 }
 
@@ -695,7 +722,7 @@ export function WorkflowsView({ workflows, onRefresh, onRunProject, toast, t }: 
       );
       setYamlModal({ project: w.project, file: w.file, yaml: res.yaml || "" });
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "warn");
     }
   };
 

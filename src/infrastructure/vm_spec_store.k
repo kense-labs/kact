@@ -104,10 +104,10 @@ fn compute_spec_hashes(base_dir: const u8[:], spec: vm_spec_ctx::VmSpec&,
     let h0 = kact_crypto::sha256_hex(l0_buf[..]);
     spec.os_layer_hash = kboot_ddd::clip(h0[..], 64);
 
+    // Layer 1 content fingerprint intentionally excludes runtime-only fields
+    // (vcpus, ram_mb, idle_timeout_sec, mode, labels) so tweaking VM resources never orphans templates.
     var l1_buf: u8[>..] = [];
-    format(l1_buf, "kact-vm-l1-v1\nl0=", spec.os_layer_hash[..],
-           "\nvcpus=", spec.vcpus, "\nram_mb=", spec.ram_mb,
-           "\nmode=", spec.mode[..], "\nlabels=", spec.labels[..],
+    format(l1_buf, "kact-vm-l1-v2\nl0=", spec.os_layer_hash[..],
            "\ncache_volume=", spec.cache_volume[..], "\ncache_mount=", spec.cache_mount[..],
            "\nverify=", verify_csv, "\n");
     l1_buf.append(l1_steps[..]);
@@ -156,6 +156,10 @@ fn load_specs(base_dir: const u8[:], specs_out: vm_spec_ctx::VmSpec[>..]&,
                 sp.idle_timeout_sec = child_i64(doc, cur, "idle_timeout_sec", 600) as! i32;
                 let rl_s = child_str(doc, cur, "role");
                 if rl_s.len > 0 { sp.role = kboot_ddd::clip(rl_s, 127); }
+                let su_s = child_str(doc, cur, "ssh_user");
+                if su_s.len > 0 { sp.ssh_user = kboot_ddd::clip(su_s, 31); }
+                let am_s = child_str(doc, cur, "apt_mirror");
+                if am_s.len > 0 { sp.apt_mirror = kboot_ddd::clip(am_s, 127); }
 
                 var lb_csv: u8[>..] = [];
                 if join_str_list(doc, cur, "labels", lb_csv) > 0 {
@@ -179,6 +183,13 @@ fn load_specs(base_dir: const u8[:], specs_out: vm_spec_ctx::VmSpec[>..]&,
                             if bk.len > 0 { sp.base_kind = kboot_ddd::clip(bk, 31); }
                             let bu = child_str(doc, sub, "url");
                             if bu.len > 0 { sp.base_url = kboot_ddd::clip(bu, 255); }
+                            var m_csv: u8[>..] = [];
+                            if join_str_list(doc, sub, "mirrors", m_csv) > 0 {
+                                sp.base_mirrors = kboot_ddd::clip(m_csv[..], 511);
+                            } else {
+                                let ms = child_str(doc, sub, "mirrors");
+                                if ms.len > 0 { sp.base_mirrors = kboot_ddd::clip(ms, 511); }
+                            }
                             let bs = child_str(doc, sub, "sha256");
                             if bs.len > 0 { sp.base_sha256 = kboot_ddd::clip(bs, 64); }
                             let bh = child_str(doc, sub, "hint");

@@ -20,12 +20,28 @@ import {
   SelectTrigger,
   Switch,
 } from "@kense/ui";
-import { apiGet, apiPost, statusToBadge, type QemuVm } from "./types";
+import {
+  ApiError,
+  apiGet,
+  apiPost,
+  fmtBytes,
+  statusToBadge,
+  type BudgetRejectionPayload,
+  type QemuVm,
+  type VmGcResponse,
+  type WinInitResponse,
+  type WinPeVerifyResponse,
+} from "./types";
 
 export type VmDialogMode =
   | { type: "" }
   | { type: "create" }
   | { type: "import" }
+  | { type: "start"; vm: QemuVm; rejection?: BudgetRejectionPayload }
+  | { type: "rm"; vm: QemuVm }
+  | { type: "gc" }
+  | { type: "initWindows" }
+  | { type: "verifyWinPe"; artifactPath?: string }
   | { type: "clone"; vm: QemuVm }
   | { type: "snapshot"; vm: QemuVm }
   | { type: "console"; vm: QemuVm }
@@ -35,9 +51,10 @@ export type VmDialogMode =
 
 interface VmDialogsProps {
   dialog: VmDialogMode;
+  vms: QemuVm[];
   onClose: () => void;
   onRefresh: () => void;
-  toast: (msg: string) => void;
+  toast: (msg: string, tone?: "ok" | "warn") => void;
   t: (zh: string, en: string) => string;
 }
 
@@ -53,7 +70,7 @@ const WIZ_STEPS: Array<{ zh: string; en: string }> = [
   { zh: "9 模板", en: "9 Template" },
 ];
 
-export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsProps) {
+export function VmDialogs({ dialog, vms, onClose, onRefresh, toast, t }: VmDialogsProps) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -88,10 +105,51 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
   // Stop state
   const [forceStop, setForceStop] = useState(false);
 
+  // Start options + 429 budget breakdown state
+  const [startRamMb, setStartRamMb] = useState(4096);
+  const [startWait, setStartWait] = useState(true);
+  const [startTimeout, setStartTimeout] = useState(180);
+  const [budgetRej, setBudgetRej] = useState<BudgetRejectionPayload | null>(null);
+
+  // Remove VM state
+  const [rmPurge, setRmPurge] = useState(false);
+  const [rmForce, setRmForce] = useState(false);
+
+  // Template GC state
+  const [gcVmRoot, setGcVmRoot] = useState("");
+  const [gcData, setGcData] = useState<VmGcResponse | null>(null);
+
+  // Init Windows Wizard state
+  const [winName, setWinName] = useState("win11-x64");
+  const [winIso, setWinIso] = useState("");
+  const [winRoot, setWinRoot] = useState("");
+  const [winDryRun, setWinDryRun] = useState(true);
+  const [winRes, setWinRes] = useState<WinInitResponse | null>(null);
+
+  // Verify Win PE (Tier-1) state
+  const [pePath, setPePath] = useState("");
+  const [peVm, setPeVm] = useState("");
+  const [peCliCmd, setPeCliCmd] = useState("");
+  const [peRes, setPeRes] = useState<WinPeVerifyResponse | null>(null);
+
   // Console / Probe / Smoke outputs
   const [probeData, setProbeData] = useState<Record<string, unknown> | null>(null);
   const [consoleData, setConsoleData] = useState<Record<string, unknown> | null>(null);
+  const [consoleTailLines, setConsoleTailLines] = useState(120);
   const [smokeData, setSmokeData] = useState<Record<string, unknown> | null>(null);
+
+  const loadConsoleAndLogs = async (vmName: string, tail: number) => {
+    const enc = encodeURIComponent(vmName);
+    setBusy(true);
+    const [p, c, l] = await Promise.all([
+      apiGet<Record<string, unknown>>(`/api/vms/probe?name=${enc}`).catch((e) => ({ error: String(e) })),
+      apiGet<Record<string, unknown>>(`/api/vms/console?name=${enc}`).catch((e) => ({ error: String(e) })),
+      apiGet<{ ok?: boolean; logs?: string }>(`/api/vms/logs?name=${enc}&tail=${tail}`).catch(() => ({ ok: false, logs: "" })),
+    ]);
+    setProbeData(p);
+    setConsoleData({ ...c, consoleTail: l.ok && l.logs ? l.logs : c.consoleTail });
+    setBusy(false);
+  };
 
   useEffect(() => {
     setErr("");
@@ -99,8 +157,37 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
     setProbeData(null);
     setConsoleData(null);
     setSmokeData(null);
+    setBudgetRej(null);
+    setGcData(null);
+    setWinRes(null);
+    setPeRes(null);
     if (dialog.type === "create") {
       setStep(0);
+    } else if (dialog.type === "start") {
+      const sug = dialog.rejection?.budget?.maxAdmissibleRamMb;
+      setStartRamMb(sug && sug >= 1024 && sug < dialog.vm.ramMb ? Math.floor(sug / 512) * 512 : dialog.vm.ramMb || 4096);
+      setStartWait(true);
+      setStartTimeout(180);
+      setBudgetRej(dialog.rejection || null);
+      if (dialog.rejection?.error) setErr(dialog.rejection.error);
+    } else if (dialog.type === "rm") {
+      setRmPurge(false);
+      setRmForce(false);
+    } else if (dialog.type === "gc") {
+      setBusy(true);
+      apiPost<VmGcResponse>("/api/vms/gc", { vmRoot: gcVmRoot.trim(), dryRun: true })
+        .then((res) => {
+          setGcData(res);
+          setBusy(false);
+        })
+        .catch((e) => {
+          setErr(e instanceof Error ? e.message : String(e));
+          setBusy(false);
+        });
+    } else if (dialog.type === "initWindows") {
+      setWinDryRun(true);
+    } else if (dialog.type === "verifyWinPe") {
+      setPePath(dialog.artifactPath || "");
     } else if (dialog.type === "clone") {
       setCloneName(`${dialog.vm.name}-clone`);
       setClonePort((dialog.vm.sshPort || 22600) + 10);
@@ -111,16 +198,8 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
     } else if (dialog.type === "stop" || dialog.type === "stopAll") {
       setForceStop(false);
     } else if (dialog.type === "console") {
-      const name = encodeURIComponent(dialog.vm.name);
-      setBusy(true);
-      Promise.all([
-        apiGet<Record<string, unknown>>(`/api/vms/probe?name=${name}`).catch((e) => ({ error: String(e) })),
-        apiGet<Record<string, unknown>>(`/api/vms/console?name=${name}`).catch((e) => ({ error: String(e) })),
-      ]).then(([p, c]) => {
-        setProbeData(p);
-        setConsoleData(c);
-        setBusy(false);
-      });
+      setConsoleTailLines(120);
+      void loadConsoleAndLogs(dialog.vm.name, 120);
     } else if (dialog.type === "smoke") {
       setBusy(true);
       apiPost<Record<string, unknown>>("/api/vms/exec-smoke", { name: dialog.vm.name })
@@ -237,6 +316,114 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartWithOpts = async (overrideRam?: number) => {
+    if (dialog.type !== "start") return;
+    const effRam = overrideRam ?? startRamMb;
+    setBusy(true);
+    setErr("");
+    setBudgetRej(null);
+    try {
+      const res = await apiPost<{ ready?: boolean; waitedMs?: number; effectiveRamMb?: number }>("/api/vms/start", {
+        name: dialog.vm.name,
+        ramMb: Number(effRam) || 0,
+        wait: startWait,
+        timeoutSec: Number(startTimeout) || 180,
+      });
+      toast(
+        res.ready
+          ? t(`虚拟机 ${dialog.vm.name} 已就绪（SSH + cloud-init，耗时 ${Math.round((res.waitedMs || 0) / 1000)}s）`, `VM ${dialog.vm.name} ready (SSH + cloud-init in ${Math.round((res.waitedMs || 0) / 1000)}s)`)
+          : t(`已按 ${res.effectiveRamMb || effRam} MiB 启动 ${dialog.vm.name}`, `Started ${dialog.vm.name} with ${res.effectiveRamMb || effRam} MiB RAM`),
+      );
+      onRefresh();
+      onClose();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 429 && e.payload && "budget" in e.payload) {
+        setBudgetRej(e.payload as BudgetRejectionPayload);
+      }
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRmVm = async () => {
+    if (dialog.type !== "rm") return;
+    setBusy(true);
+    setErr("");
+    try {
+      await apiPost("/api/vms/rm", { name: dialog.vm.name, purge: rmPurge, force: rmForce });
+      toast(t(`已删除虚拟机 ${dialog.vm.name}（缓存盘与共享模板已保留）`, `Removed VM ${dialog.vm.name} (cache & templates preserved)`));
+      onRefresh();
+      onClose();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunGc = async (dryRun: boolean) => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await apiPost<VmGcResponse>("/api/vms/gc", { vmRoot: gcVmRoot.trim(), dryRun });
+      setGcData(res);
+      if (!dryRun) {
+        toast(t(`已回收 ${res.removed?.length || 0} 个孤儿模板（释放 ${fmtBytes(res.reclaimedBytes)}）`, `Reclaimed ${res.removed?.length || 0} orphan template(s) (${fmtBytes(res.reclaimedBytes)})`));
+        onRefresh();
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInitWindows = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await apiPost<WinInitResponse>("/api/vms/init-windows", {
+        name: winName.trim() || "win11-x64",
+        isoPath: winIso.trim(),
+        vmRoot: winRoot.trim(),
+        dryRun: winDryRun,
+      });
+      setWinRes(res);
+      if (!winDryRun && res.registered) {
+        toast(t(`已初始化并注册 Windows 11 虚拟机：${res.name}`, `Initialized Windows 11 VM: ${res.name}`));
+        onRefresh();
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyWinPe = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await apiPost<WinPeVerifyResponse>("/api/vms/verify-win-pe", {
+        artifactPath: pePath.trim(),
+        execVm: peVm,
+        cliCmd: peCliCmd.trim(),
+      });
+      setPeRes(res);
+      toast(t("Tier-1 Windows PE 预检通过（零 vcruntime140.dll）", "Tier-1 Windows PE pre-check passed (zero vcruntime140.dll)"));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422 && e.payload && "tier" in e.payload) {
+        setPeRes(e.payload as unknown as WinPeVerifyResponse);
+        setErr(t("PE 预检发现异常：检测到 vcruntime140.dll 依赖或 Wine 执行失败", "PE pre-check failed: vcruntime140.dll import detected or Wine smoke failed"));
+      } else {
+        setErr(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -608,8 +795,42 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
                     SSH TCP: {probeData?.sshTcpReachable ? "reachable" : "closed"}
                   </Badge>
                 </div>
+                {Boolean(consoleData?.kactSshHint) && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-border bg-surface-base font-mono text-label">
+                      <span className="truncate">{String(consoleData?.kactSshHint)}</span>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        leadingIcon={KenseIcons.copy}
+                        onClick={() => {
+                          navigator.clipboard?.writeText(String(consoleData?.kactSshHint || ""));
+                          toast(t("已复制 kact vm ssh 命令", "Copied kact vm ssh command"));
+                        }}
+                      >
+                        {t("复制 SSH", "Copy SSH")}
+                      </Button>
+                    </div>
+                    {Boolean(consoleData?.kactCpHint) && (
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-base font-mono text-label text-fg-subtle">
+                        <span className="truncate">{String(consoleData?.kactCpHint)}</span>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          leadingIcon={KenseIcons.copy}
+                          onClick={() => {
+                            navigator.clipboard?.writeText(String(consoleData?.kactCpHint || ""));
+                            toast(t("已复制 kact vm cp 命令", "Copied kact vm cp command"));
+                          }}
+                        >
+                          {t("复制 CP", "Copy CP")}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {Boolean(consoleData?.sshHint) && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-border bg-surface-base font-mono text-label">
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-base font-mono text-label text-fg-subtle">
                     <span className="truncate">{String(consoleData?.sshHint)}</span>
                     <Button
                       variant="ghost"
@@ -617,13 +838,39 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
                       leadingIcon={KenseIcons.copy}
                       onClick={() => {
                         navigator.clipboard?.writeText(String(consoleData?.sshHint || ""));
-                        toast(t("已复制 SSH 命令", "Copied SSH command"));
+                        toast(t("已复制原始 SSH 命令", "Copied raw SSH command"));
                       }}
                     >
-                      {t("复制", "Copy")}
+                      {t("原始 SSH", "Raw SSH")}
                     </Button>
                   </div>
                 )}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-label text-fg-subtle font-mono">console.log (tail {consoleTailLines})</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        const next = consoleTailLines === 120 ? 500 : 120;
+                        setConsoleTailLines(next);
+                        if (dialog.type === "console") void loadConsoleAndLogs(dialog.vm.name, next);
+                      }}
+                    >
+                      {consoleTailLines === 120 ? "500 lines" : "120 lines"}
+                    </Button>
+                    <Button
+                      variant="tertiary"
+                      size="xs"
+                      leadingIcon={KenseIcons.refresh}
+                      onClick={() => {
+                        if (dialog.type === "console") void loadConsoleAndLogs(dialog.vm.name, consoleTailLines);
+                      }}
+                    >
+                      {t("刷新日志", "Refresh")}
+                    </Button>
+                  </div>
+                </div>
                 <pre className="code-pre">
                   {String(consoleData?.consoleTail || t("(暂无串口输出日志)", "(No serial console output yet)"))}
                 </pre>
@@ -689,6 +936,280 @@ export function VmDialogs({ dialog, onClose, onRefresh, toast, t }: VmDialogsPro
             <Button variant="tertiary" onClick={onClose}>{t("取消", "Cancel")}</Button>
             <Button variant="destructive" disabled={busy} onClick={() => void handleStop()}>
               {busy ? t("停止中…", "Stopping…") : t("确认停止", "Confirm Stop")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 8. Start VM Options (--ram override + --wait readiness + 429 Budget Breakdown) */}
+      <Dialog open={dialog.type === "start"} onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-w-lg" aria-label={t("启动参数与内存预算", "Start VM Options & Budget")}>
+          <DialogHeader>
+            <DialogTitle>
+              {dialog.type === "start" ? `${t("调配启动", "Start Options")} · ${dialog.vm.name}` : ""}
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                "支持本次启动临时覆盖内存 (--ram) 以及等待 QMP + SSH + cloud-init 真正就绪 (--wait)。",
+                "Override RAM temporarily (--ram) or wait for QMP + SSH + cloud-init readiness (--wait).",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            {budgetRej?.budget && (
+              <Alert status="warning">
+                <AlertIcon><KenseIcons.alert /></AlertIcon>
+                <AlertTitle>{t(`内存准入拒绝 (${budgetRej.reason || "host_ram_limit"})`, `Budget Rejected (${budgetRej.reason || "host_ram_limit"})`)}</AlertTitle>
+                <AlertDescription>
+                  <div className="grid grid-cols-2 gap-1.5 mt-2 font-mono text-label">
+                    <div>{t("硬占用", "Used")}: {budgetRej.budget.usedRamMb} MiB</div>
+                    <div>{t("可回收缓存", "Reclaimable")}: {budgetRej.budget.reclaimableRamMb} MiB</div>
+                    <div>{t("宿主机预留", "Reserve")}: {budgetRej.budget.reserveRamMb} MiB</div>
+                    <div>{t("请求内存", "Requested")}: {budgetRej.budget.requestedRamMb} MiB</div>
+                    <div>{t("最大可放行", "Max Admissible")}: {budgetRej.budget.maxAdmissibleRamMb} MiB</div>
+                    <div>{t("压力等级", "Pressure")}: L{budgetRej.budget.vmPressureLevel}</div>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-label text-fg-muted">{t("本次启动内存 (MiB)", "Boot RAM Override (MiB)")}</label>
+              <div className="flex items-center gap-2">
+                <Input size="sm" type="number" value={startRamMb} onChange={(e) => setStartRamMb(Number(e.target.value))} />
+                {[2048, 4096, 6144].map((mb) => (
+                  <Button key={mb} variant={startRamMb === mb ? "primary" : "tertiary"} size="xs" onClick={() => setStartRamMb(mb)}>
+                    {mb / 1024}G
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <Switch checked={startWait} onCheckedChange={setStartWait} label={t("等待 QMP + SSH + cloud-init 就绪 (--wait)", "Wait for QMP + SSH + cloud-init ready (--wait)")} />
+              {startWait && (
+                <Input size="sm" className="w-24" type="number" value={startTimeout} onChange={(e) => setStartTimeout(Number(e.target.value))} />
+              )}
+            </div>
+            {err && !budgetRej?.budget && (
+              <Alert status="danger"><AlertIcon><KenseIcons.alert /></AlertIcon><AlertTitle>{err}</AlertTitle></Alert>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="tertiary" onClick={onClose}>{t("取消", "Cancel")}</Button>
+            {budgetRej?.budget && budgetRej.budget.maxAdmissibleRamMb >= 1024 && (
+              <Button
+                variant="tertiary"
+                disabled={busy}
+                onClick={() => {
+                  const safeMb = Math.max(1024, Math.floor((budgetRej.budget?.maxAdmissibleRamMb || 2048) / 512) * 512);
+                  setStartRamMb(safeMb);
+                  void handleStartWithOpts(safeMb);
+                }}
+              >
+                {t(`按 ${Math.max(1024, Math.floor((budgetRej.budget.maxAdmissibleRamMb || 2048) / 512) * 512)} MiB 降配重试`, `Retry at ${Math.max(1024, Math.floor((budgetRej.budget.maxAdmissibleRamMb || 2048) / 512) * 512)} MiB`)}
+              </Button>
+            )}
+            <Button variant="primary" disabled={busy} onClick={() => void handleStartWithOpts()}>
+              {busy ? (startWait ? t("等待 SSH 就绪…", "Waiting for SSH…") : t("启动中…", "Starting…")) : t("立即启动", "Start VM")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 9. Remove VM Dialog (rm --purge --force) */}
+      <Dialog open={dialog.type === "rm"} onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-w-md" aria-label={t("删除虚拟机", "Remove VM")}>
+          <DialogHeader>
+            <DialogTitle>{dialog.type === "rm" ? `${t("删除虚拟机", "Remove VM")} · ${dialog.vm.name}` : ""}</DialogTitle>
+            <DialogDescription>
+              {t("删除 build.db 注册记录与可写 Layer 2 增量盘。独立缓存盘与共享模板盘不会被删除。", "Deletes build.db record and writable Layer 2 overlay. Shared templates and detached cache volumes are preserved.")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <Switch checked={rmPurge} onCheckedChange={setRmPurge} label={t("同时清理整个 VM 目录（--purge：删除 seed.iso、密钥、日志、vars.fd）", "Purge entire VM directory (--purge: seed.iso, keys, logs, vars.fd)")} />
+            <Switch checked={rmForce} onCheckedChange={setRmForce} label={t("若正在运行或持有租约，先强制关机 (--force)", "Force-stop first if running or leased (--force)")} />
+            {err && <Alert status="danger"><AlertIcon><KenseIcons.alert /></AlertIcon><AlertTitle>{err}</AlertTitle></Alert>}
+          </div>
+          <DialogFooter>
+            <Button variant="tertiary" onClick={onClose}>{t("取消", "Cancel")}</Button>
+            <Button variant="destructive" disabled={busy} onClick={() => void handleRmVm()}>
+              {busy ? t("删除中…", "Removing…") : t("确认删除", "Confirm Remove")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 10. Orphan Template GC Dialog */}
+      <Dialog open={dialog.type === "gc"} onOpenChange={(o) => !o && onClose()}>
+        <DialogContent size="lg" className="max-w-2xl" aria-label={t("孤儿模板回收", "VM Template GC")}>
+          <DialogHeader>
+            <DialogTitle>{t("孤儿模板磁盘回收 (kact vm gc)", "Orphan Template Garbage Collection")}</DialogTitle>
+            <DialogDescription>
+              {t("自动沿 qemu-img backing-chain 追踪所有活跃虚拟机引用，仅清理无主的 os-*.qcow2 / tpl-*.qcow2。", "Traces active qemu-img backing chains and reclaims only unreferenced os-*.qcow2 / tpl-*.qcow2 templates.")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center gap-2">
+              <Input size="sm" value={gcVmRoot} onChange={(e) => setGcVmRoot(e.target.value)} placeholder={t("可选：覆盖 VM_ROOT 路径（留空使用默认）", "Optional: override VM_ROOT path")} />
+              <Button variant="tertiary" size="sm" disabled={busy} onClick={() => void handleRunGc(true)}>
+                {t("预检扫描", "Scan Dry-Run")}
+              </Button>
+            </div>
+            {gcData && (
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-label font-mono">
+                  <Badge variant="solid" size="sm" color="gray">Root: {gcData.vmRoot}</Badge>
+                  <Badge variant="solid" size="sm" status="success">{t("保留活跃模板", "Kept")}: {gcData.kept}</Badge>
+                  <Badge variant="solid" size="sm" status={(gcData.removed?.length || 0) > 0 ? "warning" : "neutral"}>
+                    {gcData.dryRun ? t("待回收孤儿", "Orphans") : t("已回收", "Removed")}: {gcData.removed?.length || 0} ({fmtBytes(gcData.reclaimedBytes)})
+                  </Badge>
+                </div>
+                {(gcData.removed || []).length > 0 ? (
+                  <pre className="code-pre">
+                    {gcData.removed.map((r) => `${r.file}  (${fmtBytes(r.bytes)})`).join("\n")}
+                  </pre>
+                ) : (
+                  <div className="py-4 text-center text-label text-fg-subtle border border-border-subtle rounded-lg">
+                    {t("未发现无主孤儿模板文件，磁盘干净。", "No unreferenced orphan templates found.")}
+                  </div>
+                )}
+              </div>
+            )}
+            {err && <Alert status="danger"><AlertIcon><KenseIcons.alert /></AlertIcon><AlertTitle>{err}</AlertTitle></Alert>}
+          </div>
+          <DialogFooter>
+            <Button variant="tertiary" onClick={onClose}>{t("关闭", "Close")}</Button>
+            <Button variant="destructive" disabled={busy || !gcData || (gcData.removed?.length || 0) === 0 || !gcData.dryRun} onClick={() => void handleRunGc(false)}>
+              {busy ? t("清理中…", "Reclaiming…") : t("确认回收孤儿模板", "Reclaim Orphans")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 11. Windows 11 Compliance Wizard (init-windows) */}
+      <Dialog open={dialog.type === "initWindows"} onOpenChange={(o) => !o && onClose()}>
+        <DialogContent size="lg" className="max-w-2xl" aria-label={t("Windows 11 合规向导", "Windows 11 Compliance Wizard")}>
+          <DialogHeader>
+            <DialogTitle>{t("Windows 11 合规一键引导向导", "Windows 11 Licensed-ISO Setup Wizard")}</DialogTitle>
+            <DialogDescription>
+              {t(
+                "严守 local-licensed-iso 合规红线（绝不盗链微软 ISO），自动探测 swtpm/EDK2、拉取官方 virtio-win.iso 并生成含 OpenSSH + WebView2 Runtime 的 autounattend.xml 与 seed.iso。",
+                "Enforces local-licensed-iso compliance, probes swtpm/EDK2, fetches official virtio-win.iso, and builds autounattend.xml (OpenSSH + WebView2) + seed.iso.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1 text-label text-fg-muted">
+                {t("虚拟机名称", "VM Name")}
+                <Input size="sm" value={winName} onChange={(e) => setWinName(e.target.value)} placeholder="win11-x64" />
+              </label>
+              <label className="flex flex-col gap-1 text-label text-fg-muted">
+                {t("VM 存储根目录（可选）", "VM Root Override (optional)")}
+                <Input size="sm" value={winRoot} onChange={(e) => setWinRoot(e.target.value)} placeholder="/Volumes/NVMe/kact-vms" />
+              </label>
+              <label className="flex flex-col gap-1 text-label text-fg-muted sm:col-span-2">
+                {t("本机正版 Windows 11 ISO 路径（必填）", "Local Licensed Windows 11 ISO Path (required)")}
+                <Input size="sm" value={winIso} onChange={(e) => setWinIso(e.target.value)} placeholder="~/Downloads/Win11_24H2_x64.iso" />
+              </label>
+            </div>
+            <Switch checked={winDryRun} onCheckedChange={setWinDryRun} label={t("仅预检依赖与路径（取消勾选将下载 virtio-win.iso、生成 seed.iso 并注册 VM）", "Dry-run preflight only (uncheck to fetch virtio-win.iso, build seed.iso & register VM)")} />
+            {winRes && (
+              <div className="flex flex-col gap-2 p-3 rounded-lg border border-border bg-surface-base">
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge variant="solid" size="sm" status="info">{winRes.compliance}</Badge>
+                  <Badge variant="dot" size="sm" status={winRes.isoFound ? "success" : "warning"}>ISO: {winRes.isoFound ? "found" : "missing"}</Badge>
+                  <Badge variant="dot" size="sm" status={winRes.prereqs.swtpm ? "success" : "danger"}>swtpm</Badge>
+                  <Badge variant="dot" size="sm" status={winRes.prereqs.qemuX86_64 ? "success" : "danger"}>qemu-x86_64</Badge>
+                  <Badge variant="dot" size="sm" status={winRes.prereqs.edk2Firmware ? "success" : "warning"}>EDK2 UEFI</Badge>
+                  <Badge variant="dot" size="sm" status={winRes.prereqs.virtioWinIso ? "success" : "neutral"}>virtio-win.iso</Badge>
+                </div>
+                {winRes.installHints && winRes.installHints.length > 0 && (
+                  <div className="font-mono text-label text-fg-muted">Install: {winRes.installHints.join(" && ")}</div>
+                )}
+                {winRes.nextStep && (
+                  <div className="font-mono text-label text-fg-subtle">Next: {winRes.nextStep}</div>
+                )}
+              </div>
+            )}
+            {err && <Alert status="danger"><AlertIcon><KenseIcons.alert /></AlertIcon><AlertTitle>{err}</AlertTitle></Alert>}
+          </div>
+          <DialogFooter>
+            <Button variant="tertiary" onClick={onClose}>{t("关闭", "Close")}</Button>
+            <Button variant="primary" disabled={busy || !winIso.trim()} onClick={() => void handleInitWindows()}>
+              {busy ? t("执行中…", "Running…") : winDryRun ? t("运行预检", "Run Preflight") : t("生成并注册 Windows VM", "Initialize & Register")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 12. Tier-1 Cross-Platform Windows PE Pre-Check Dialog (verify-win-pe) */}
+      <Dialog open={dialog.type === "verifyWinPe"} onOpenChange={(o) => !o && onClose()}>
+        <DialogContent size="lg" className="max-w-3xl" aria-label={t("Windows PE 轻量交叉预检", "Tier-1 Windows PE Pre-Check")}>
+          <DialogHeader>
+            <DialogTitle>{t("Windows PE 轻量交叉预检（Tier-1）", "Tier-1 Cross-Platform Windows PE Pre-Check")}</DialogTitle>
+            <DialogDescription>
+              {t(
+                "基于 7z + llvm-readobj + 可选 Wine 完成 NSIS 解包字节核对与 COFF 零 vcruntime140.dll 审计（明确区分于原生 Windows GUI 验收）。",
+                "Uses 7z + llvm-readobj + optional Wine for NSIS unpack hashing and zero-vcruntime140.dll COFF import audit (distinct from native Windows GUI acceptance).",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <Alert status="info">
+              <AlertIcon><KenseIcons.info /></AlertIcon>
+              <AlertTitle>{t("Tier-1 交叉预检层：无 Windows ISO 时可先行拦截 CRT 依赖与打包损坏，不能替代原生 Windows GUI 验收。", "Tier-1 Cross Pre-Check: catches CRT & packaging regressions without a Windows ISO; distinct from native Windows GUI sign-off.")}</AlertTitle>
+            </Alert>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1 text-label text-fg-muted sm:col-span-2">
+                {t("Windows 安装包或 PE 二进制路径 (.exe / .zip)", "Windows Installer or PE Binary Path (.exe / .zip)")}
+                <Input size="sm" value={pePath} onChange={(e) => setPePath(e.target.value)} placeholder="/path/to/app-setup-x64.exe" />
+              </label>
+              <label className="flex flex-col gap-1 text-label text-fg-muted">
+                {t("执行环境（默认本机，或选择运行中的 Linux VM）", "Executor (Local Host or Running Linux VM)")}
+                <Select size="sm" value={peVm || "__local__"} onValueChange={(v) => setPeVm(v === "__local__" ? "" : v)}>
+                  <SelectTrigger className="w-full bg-surface-floating" />
+                  <SelectContent>
+                    <SelectItem value="__local__">{t("本机宿主机 (7z + llvm-readobj)", "Local Host (7z + llvm-readobj)")}</SelectItem>
+                    {vms
+                      .filter((v) => v.os === "linux")
+                      .map((v) => (
+                        <SelectItem key={v.name} value={v.name}>
+                          VM: {v.name} ({v.arch} · {v.state})
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </label>
+              <label className="flex flex-col gap-1 text-label text-fg-muted">
+                {t("可选 Wine CLI/ACP 回归命令", "Optional Wine CLI/ACP Smoke Command")}
+                <Input size="sm" value={peCliCmd} onChange={(e) => setPeCliCmd(e.target.value)} placeholder="app.exe --version" />
+              </label>
+            </div>
+            {peRes && (
+              <div className="flex flex-col gap-2 p-3 rounded-lg border border-border bg-surface-base">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="solid" size="sm" status="info">{peRes.tier}</Badge>
+                  <Badge variant="solid" size="sm" status={peRes.zeroVcruntime140 ? "success" : "danger"}>
+                    {peRes.zeroVcruntime140 ? t("零 vcruntime140.dll ✓", "Zero vcruntime140.dll ✓") : t("检测到 vcruntime140.dll ✗", "vcruntime140.dll Found ✗")}
+                  </Badge>
+                  {peRes.tools && (
+                    <>
+                      <Badge variant="dot" size="sm" status={peRes.tools.sevenZip ? "success" : "neutral"}>7z</Badge>
+                      <Badge variant="dot" size="sm" status={peRes.tools.llvmReadobj ? "success" : "neutral"}>llvm-readobj</Badge>
+                      <Badge variant="dot" size="sm" status={peRes.tools.wine ? "success" : "neutral"}>wine</Badge>
+                    </>
+                  )}
+                  <span className="font-mono text-label text-fg-subtle">{fmtBytes(peRes.sizeBytes)} · {peRes.sha256.slice(0, 12)}…</span>
+                </div>
+                <pre className="code-pre">{JSON.stringify(peRes, null, 2)}</pre>
+              </div>
+            )}
+            {err && <Alert status="danger"><AlertIcon><KenseIcons.alert /></AlertIcon><AlertTitle>{err}</AlertTitle></Alert>}
+          </div>
+          <DialogFooter>
+            <Button variant="tertiary" onClick={onClose}>{t("关闭", "Close")}</Button>
+            <Button variant="primary" disabled={busy || !pePath.trim()} onClick={() => void handleVerifyWinPe()}>
+              {busy ? t("预检中…", "Verifying…") : t("运行 Tier-1 PE 预检", "Run Tier-1 Pre-Check")}
             </Button>
           </DialogFooter>
         </DialogContent>

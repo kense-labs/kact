@@ -9,28 +9,27 @@
 新架构不是推倒重写，而是在 `kact` 现有核心引擎之上进行**三项结构性升级**：
 1. **打通执行层**：将 `runner_env.k` 中的 `is_host` 二元分支抽象为统一的 **Executor 接口层**，把现有 Host、本地容器运行时、SSH 和新增的 本地虚拟化 / Cross 执行器全部收编到单工作流 DAG 调度之下。
 2. **补齐调度与虚拟化底座**：在 `domain/` 层新增零 I/O 的 **资源预算调度策略**（防 32 GiB 宿主机内存抖动）与 **多标签 Runner 匹配器**，在 `infrastructure/` 层新增 **VM Manager**、**Toolchain Env Manager**、**Artifact & Release Manager**。
-3. **状态持久化与控制台统一**：将 CI/Build/VM/Artifact/Release 状态从临时 `dev_state.db` 剥离至 `$HOME/.kact/build.db`（持久化 WAL），并将 `web_dashboard.k` + `web_dashboard_ci.k` 升级为统一的多模块可视化管理台。
+3. **状态持久化与控制台统一**：将 CI/Build/VM/Artifact/Release 状态从临时 `dev_state.db` 剥离至 `$HOME/.kact/build.db`（持久化 WAL），并将嵌入式前端升级为 `@kense/ui` Zeron 构建控制台（`src/interfaces/web_build_console.k`）与 Dev 工作台（`src/interfaces/web_dashboard.k` `/build` 互联）。
 
 ```mermaid
 flowchart TB
     subgraph Interfaces["Interfaces Layer (src/interfaces/)"]
         CLI["cli_router.k (kact build / vm / env / release / ui / up)"]
         API["control_api.k (:10350 HTTP/1.1 + SSE + CSRF/Host Guard)"]
-        UI["Embedded KUI Web Console (11 Views, Light/Dark, EN/ZH)"]
+        UI["web_build_console.k & web_dashboard.k (12 Views @kense/ui, Light/Dark, EN/ZH)"]
         KHUB["cloud_deploy_api.k (Optional KHub Pool Agent)"]
     end
 
     subgraph Application["Application Layer (src/application/)"]
         BORD["build_orchestrator.k (Matrix Run / Cross Pipeline / Resume)"]
-        VMAPP["vm_service.k (VM Lifecycle / Wizard / Auto-Idle)"]
-        RELAPP["release_service.k (2-Phase Publish / Verify / Rollback)"]
         DEVAPP["dev_engine_service.k (Existing KCL Dev Loop)"]
     end
 
     subgraph Domain["Domain Layer — Zero I/O (src/domain/)"]
         RMATCH["runner_match_ctx.k (Multi-label runs-on & Cross-route Resolver)"]
-        BUDGET["resource_budget_ctx.k (32GiB RAM / CPU / Swap Guard Scheduler)"]
+        BUDGET["resource_budget_ctx.k (32GiB Pressure-Aware RAM / Swap Guard)"]
         VMFSM["vm_fsm_ctx.k (VM State Machine & Lease Rules)"]
+        VMSPEC["vm_spec_ctx.k (Git Hygiene, 3-Layer CoW Diff & 403 Compliance)"]
         RELPOL["release_policy_ctx.k (6-Arch Completeness & 2-Phase Gate)"]
         EXIST_D["Existing: kcl_ctx / workspace_ctx / session_ctx / scheduler_ctx"]
     end
@@ -38,32 +37,31 @@ flowchart TB
     subgraph CoreEngine["Workflow Engine Core (src/*.k)"]
         WF["yaml.k -> schema.k -> model.k -> planner.k -> expr.k"]
         RUN["runner.k (DAG Node Queue + Step Checkpoints + Masking)"]
-        EXEC["executor.k (Unified Executor Dispatch replacing is_host)"]
         PROTO["artifacts.k (v4 Twirp/PB) & artifactcache.k (HTTP Range/GC)"]
     end
 
     subgraph Infrastructure["Infrastructure Layer (src/infrastructure/)"]
-        本地虚拟化["vm_manager.k (QMP JSON + swtpm + UEFI + qcow2 CoW)"]
-        SSH["ssh_transport.k (Step-level SSH/SFTP/PS-Base64 + Multiplexing)"]
-        LOCAL["local_executor.k (Host /bin/sh + macOS GUI Keychain Bridge)"]
-        CONT["container_builder.k / container-runtime.k (Container Executor)"]
-        ENV["env_manager.k (Toolchain Probe / Lock / Shared Cache Pool)"]
-        STORE["build_store.k (~/.kact/build.db, vms.db, runners.db, artifacts/)"]
-        METRICS["host_metrics.k (vm_stat / sysctl / df / QMP Memory Probe)"]
+        QEMU["qemu_manager.k & qemu_qmp.k (QMP JSON + swtpm + UEFI + ssh/cp/logs/rm)"]
+        VMIAC["vm_iac.k & vm_spec_store.k (cloudimg Mirrors + seed.iso + 3-Layer CoW + GC + Win PE)"]
+        EXEC["executor.k (Host Native + UTF-8 Locale + QEMU SSH + Remote)"]
+        CONT["kiri_builder.k (OCI Container Executor)"]
+        ENV["env_manager.k (Toolchain Probe Profiles + PATH Conflict + Shared Cache)"]
+        STORE["build_store.k (~/.kact/build.db WAL)"]
+        METRICS["host_metrics.k (macOS vm_stat Reclaimable + vm_pressure_level + df)"]
         GHREL["github_release.k (gh / REST Upload + Retry + Public Probe)"]
     end
 
-    CLI --> BORD & VMAPP & RELAPP & DEVAPP
-    API --> BORD & VMAPP & RELAPP & STORE & METRICS
+    CLI --> BORD & QEMU & VMIAC & GHREL & DEVAPP
+    API --> BORD & QEMU & VMIAC & GHREL & STORE & METRICS
     UI --> API
 
-    BORD --> WF & RUN & RMATCH & BUDGET & STORE
-    VMAPP --> VMFSM & 本地虚拟化 & STORE
-    RELAPP --> RELPOL & GHREL & STORE
+    BORD --> WF & RUN & EXEC & RMATCH & BUDGET & STORE
+    QEMU --> VMFSM & METRICS & STORE
+    VMIAC --> VMSPEC & QEMU & STORE
+    GHREL --> RELPOL & STORE
 
     RUN --> EXEC & PROTO
-    EXEC --> LOCAL & 本地虚拟化 & SSH & CONT
-    本地虚拟化 --> SSH & METRICS
+    EXEC --> QEMU & CONT
     BORD --> ENV
 ```
 
@@ -114,10 +112,10 @@ flowchart TB
 
 ```k
 // 核心类型设计（纯 K，零外部 C 依赖）
-let EXEC_LOCAL_NATIVE: i32  = 1;  // 本机 macOS/Linux/Windows 原生进程
-let EXEC_本地虚拟化_VM: i32       = 2;  // 本机托管 本地虚拟机（自动管理生命周期 + SSH/QMP）
-let EXEC_SSH_REMOTE: i32    = 3;  // 外部或跳板 SSH 构建节点（复用 ssh_runners.k）
-let EXEC_CONTAINER: i32 = 4; // 本地容器运行时 OCI 容器（复用 container-runtime.k）
+let EXEC_LOCAL_NATIVE: i32 = 1;  // 本机 macOS/Linux/Windows 原生进程（默认注入 UTF-8 Locale）
+let EXEC_QEMU_VM: i32      = 2;  // 本机托管 QEMU 虚拟机（自动管理生命周期 + SSH/QMP）
+let EXEC_SSH_REMOTE: i32   = 3;  // 外部或跳板 SSH 构建节点（复用 ssh_runners.k）
+let EXEC_CONTAINER: i32    = 4;  // 本地容器运行时 OCI 容器（复用 kiri_builder.k）
 let EXEC_CROSS_BRIDGE: i32  = 5;  // 组合执行器：Stage A 交叉编译节点 + Stage B 目标验证节点
 
 struct RunnerCapabilities {

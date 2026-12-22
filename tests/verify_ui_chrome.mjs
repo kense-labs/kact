@@ -205,9 +205,80 @@ try {
       await new Promise(r => setTimeout(r, 320));
       const iacRows = await evalJs(`document.querySelectorAll('[data-testid="vm-iac-panel"] tbody tr').length`);
       assert.ok(iacRows >= 1, `Expected Git VM-as-Code table rows, got ${iacRows}`);
+      const hasBoxExportBtn = await evalJs(`(document.querySelector('[data-testid="vm-iac-panel"]')?.textContent || '').includes('导出 .kbox')`);
+      assert.ok(hasBoxExportBtn, 'Git VM-as-Code table missing 导出 .kbox action button');
       const iacOvf = await evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
       assert.ok(iacOvf <= 1, `Horizontal overflow on Git VM-as-Code tab: ${iacOvf}px`);
       await snap('06-vms-iac-light-zh.png');
+
+      // Switch back to VM Fleet and open SSH / 日志 dialog on first VM if present (verifies 0 HTTP 404 console errors)
+      await clickButtonByText('运行实例');
+      await new Promise(r => setTimeout(r, 250));
+      const hasSshLogsBtn = await evalJs(`Array.from(document.querySelectorAll('button')).some(x => (x.textContent || '').includes('SSH / 日志'))`);
+      if (hasSshLogsBtn) {
+        await clickButtonByText('SSH / 日志');
+        await new Promise(r => setTimeout(r, 350));
+        const hasSshHint = await evalJs(`(document.body.textContent || '').includes('kact vm ssh')`);
+        assert.ok(hasSshHint, 'SSH / Logs dialog did not render kact vm ssh shortcut');
+        await clickButtonByText('关闭');
+      }
+
+      // Verify Template GC modal runs live dry-run scan cleanly
+      await clickButtonByText('模板 GC');
+      await new Promise(r => setTimeout(r, 350));
+      const gcHasRoot = await evalJs(`(document.body.textContent || '').includes('Root:')`);
+      assert.ok(gcHasRoot, 'Template GC dialog did not render live dry-run Root badge');
+      await clickButtonByText('关闭');
+
+      // Verify Windows 11 Compliance Wizard modal + live dry-run preflight
+      await clickButtonByText('Windows 向导');
+      await new Promise(r => setTimeout(r, 250));
+      await evalJs(`(() => {
+        const inp = document.querySelector('input[placeholder*="Win11_24H2"]');
+        if (inp) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(inp, '/tmp/nonexistent-win11.iso');
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      })()`);
+      await new Promise(r => setTimeout(r, 150));
+      await clickButtonByText('运行预检');
+      await new Promise(r => setTimeout(r, 400));
+      const winCompliance = await evalJs(`(document.body.textContent || '').includes('local-licensed-iso')`);
+      assert.ok(winCompliance, 'Windows Wizard did not render local-licensed-iso compliance result');
+      await clickButtonByText('关闭');
+
+      // Verify Tier-1 Win PE Pre-Check modal + live /bin/ls audit
+      await clickButtonByText('Win PE 预检');
+      await new Promise(r => setTimeout(r, 250));
+      await evalJs(`(() => {
+        const inp = document.querySelector('input[placeholder*="app-setup-x64"]');
+        if (inp) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(inp, '/bin/ls');
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      })()`);
+      await new Promise(r => setTimeout(r, 150));
+      await clickButtonByText('运行 Tier-1 PE 预检');
+      await new Promise(r => setTimeout(r, 450));
+      const peTier = await evalJs(`(document.body.textContent || '').includes('tier1-cross-precheck')`);
+      assert.ok(peTier, 'Win PE Pre-Check dialog did not render tier1-cross-precheck result');
+      await clickButtonByText('关闭');
+    } else if (v === 'envs') {
+      await clickButtonByText('Tauri 交叉打包');
+      let hasCrossTools = false;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise(r => setTimeout(r, 200));
+        hasCrossTools = await evalJs(`(document.body.textContent || '').includes('rustc (PATH priority)') && (document.body.textContent || '').includes('makensis (NSIS)')`);
+        if (hasCrossTools) break;
+      }
+      assert.ok(hasCrossTools, 'Envs tauri-cross profile did not render rustc PATH priority and makensis rows');
+      const envOvf = await evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
+      assert.ok(envOvf <= 1, `Horizontal overflow on Envs tauri-cross profile: ${envOvf}px`);
+    } else if (v === 'settings') {
+      const hasPressure = await evalJs(`(document.body.textContent || '').includes('可回收缓存') && ((document.body.textContent || '').includes('NORMAL (1)') || (document.body.textContent || '').includes('WARN (2)') || (document.body.textContent || '').includes('CRITICAL (4)'))`);
+      assert.ok(hasPressure, 'Settings view did not render pressure-aware reclaimable cache telemetry');
     } else if (v === 'releases') {
       await clickButtonByText('校验发布矩阵');
       await new Promise(r => setTimeout(r, 350));
@@ -219,7 +290,7 @@ try {
   await clickButtonByText('快速跳转');
   await new Promise(r => setTimeout(r, 220));
   const cmdkCount = await evalJs(`document.querySelectorAll('.cmdk-item').length`);
-  assert.ok(cmdkCount >= 12, `Expected >=12 command palette items, got ${cmdkCount}`);
+  assert.ok(cmdkCount >= 16, `Expected >=16 command palette items (including Windows/PE/GC/Rust probe), got ${cmdkCount}`);
   await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await new Promise(r => setTimeout(r, 200));
   // Click backdrop/ESC via CDP Input

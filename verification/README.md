@@ -91,3 +91,21 @@ This checks functional equality of the extracted C with the stated ABI
 assumptions. Timing, cryptographic strength, the compiler, longer inputs,
 the local container runtime and the rest of kact are outside the proof. Neither escape-hatch
 scan reported a weakening. No production files changed.
+
+---
+
+## Dev Orchestrator & Local Cross-Platform Build Verification (`make verify-dev` / `make verify-local-build`)
+
+In addition to the original `Stage.tla` and `src/crypto.k` proofs above, `kact` maintains **7 additional code-anchored TLA+ specifications (30 invariants, 0 escape hatches)** and **2 additional CBMC 6.11.0 bounded model checks (12 covers, 10 rules, 2/2 planted mutants caught)** covering the KCL dev loop, 32 GiB host memory budget guard, 6-arch wave scheduler, 3-layer CoW Git VM-as-Code, and 3-stage release barrier:
+
+| Spec / CBMC Target | Command | Scope | Invariants / Rules | Mutants Killed |
+|---|---|---|---|---|
+| `specs/tla/DevReconcileLoop.tla` | `make verify-dev` | Dirty gen tracking, `fall_back_on`, Live Update vs full rebuild, disable | 4 | 4/4 |
+| `specs/tla/ResourceDagAndDisable.tla` | `make verify-dev` | Upstream/downstream DAG gating, disabled dep blocking, `kact ci` verdict | 3 | 3/3 |
+| `specs/tla/ControlPlaneCasAndCleanup.tla` | `make verify-dev` | SQLite WAL command queue at-most-once, Port-Forward validity, 0-orphan teardown | 4 | 4/4 |
+| `specs/tla/VmLeaseAndBudget.tla` | `make verify-local-build` | 32 GiB guest RAM cap (`<= 13 GiB`), `<= 2` parallel VMs, 0 orphan `swtpm`/PID, `ejectSafe` | 5 | 5/5 |
+| `specs/tla/ReleaseTwoPhaseGate.tla` | `make verify-local-build` | No update feed before 6-arch binary verification, macOS notarization & commit match | 4 | 4/4 |
+| `specs/tla/WaveSchedulerDag.tla` | `make verify-local-build` | Cross-compile DAG dependency order, wave concurrency cap, upstream failure skip | 4 | 4/4 |
+| `specs/tla/VmAsCodeCoW.tla` | `make verify-local-build` | Lease-protected L2 reset, RO L0/L1 backing chain, cache preservation, Windows 403 export block | 6 | 6/6 |
+| `bmc/build_budget.c` (CBMC 6.11.0) | `make verify-local-build` | Pressure-aware 32 GiB RAM / host reserve / swap / disk admission arithmetic (`resource_budget_ctx.k`) | 6 covers / 5 rules | 1/1 (R2 reserve mutant) |
+| `bmc/vm_iac_policy.c` (CBMC 6.11.0) | `make verify-local-build` | Windows `local-licensed-iso` export block, reset lease guard, CoW diff minimality (`vm_spec_ctx.k`) | 6 covers / 5 rules | 1/1 (V1 compliance mutant) |

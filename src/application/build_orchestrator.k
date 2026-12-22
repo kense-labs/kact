@@ -288,7 +288,10 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
             if !verdict.admitted {
                 if slots.len == 0 {
                     var bmsg: u8[>..] = [];
-                    format(bmsg, "[budget] blocked job ", jobs[i].job_key[..], ": ", verdict.reason_code[..]);
+                    format(bmsg, "[budget] blocked job ", jobs[i].job_key[..], ": ", verdict.reason_code[..],
+                           " (used=", tel.used_ram_mb, "MB reclaimable=", tel.reclaimable_ram_mb,
+                           "MB reserve=", pol.reserve_host_ram_mb, "MB requested=", claim.ram_mb,
+                           "MB swap=", tel.swap_used_mb, "MB/", pol.swap_pause_mb, "MB pressure=L", tel.vm_pressure_level, ")");
                     build_store::append_build_log(db, cfg.run_id, jobs[i].job_key[..], "Resource Budget", "error", bmsg[..]);
                     build_store::update_build_job(db, jobs[i].id, "failed", 1, 1);
                     any_fail = true;

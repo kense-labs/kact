@@ -19,7 +19,7 @@ from urllib.parse import urldefrag
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_SRC = Path(__file__).resolve().parent
-VERSION = "v0.5.0"
+VERSION = "v0.6.0"
 GITHUB_URL = "https://github.com/kense-labs/kact"
 RELEASES_URL = "https://github.com/kense-labs/kact/releases"
 
@@ -594,11 +594,11 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
     )
 
     cmd_tabs = [
-        ("macOS / Linux", "curl -fsSL https://github.com/kense-labs/kact/releases/latest/download/install.sh | sh", True),
+        ("macOS / Linux", "curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/install.sh | sh", True),
         ("kact up (K3s)", "kact up --port 10350   # KCL DAG + Bundled k3s v1.37.7 + Live Update", False),
         ("kact ui", "kact ui --port 10360   # 6-Arch Build Console + Wave Scheduler + VM Cockpit", False),
-        ("kact vm", "kact vm up --all && kact vm diff   # .kact/vms.kcl + 3-Layer qcow2 CoW", False),
-        ("kact push", "kact push --validate -W .github/workflows/ci.yml   # Zero Cloud Runners", False),
+        ("kact vm", "kact vm up && kact vm start dev-lin --wait && kact vm ssh dev-lin", False),
+        ("kact env", "kact env probe --profile tauri-cross   # Rust/LLVM/NSIS/PATH Guardrails", False),
     ]
     cmd_tabs_html = "".join(
         f'<button type="button" class="k-cmd-tab" aria-selected="{"true" if sel else "false"}" data-cmd="{html.escape(cmd, quote=True)}">{lbl}</button>'
@@ -633,14 +633,14 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
         [
             ("目标架构与模块设计", f"{root}docs/local-build-architecture.html", "深入 Workflow Engine、波次调度器、本地虚拟机管理器、产物库与三段式发布门禁。"),
             ("Git 代码化虚拟机规范", f"{root}docs/vm-as-code.html", "详解 .kact/vms.kcl、L0/L1/L2 三层写时复制磁盘拓扑、独立缓存盘与 .kbox 合规模型。"),
-            ("Web 构建控制台 UI", f"{root}docs/local-build-ui.html", "6 架构矩阵选择、实时日志流、VM 驾驶舱与内嵌可交互 HTML 原型。"),
+            ("Web 构建控制台 UI", f"{root}docs/local-build-ui.html", "12 视图 @kense/ui 控制台：6 架构矩阵、DAG/SSE 日志、压力感知内存守卫、VM 驾驶舱与 PE 预检。"),
             ("KStudio 六架构实战", f"{root}docs/kstudio-migration.html", "从零散脚本迁移至声明式 KAct 流水线，彻底消除 Windows 双目标重复编译。"),
         ]
         if is_zh
         else [
             ("Target Build Architecture", f"{root}docs/local-build-architecture.html", "Workflow Engine, Wave Scheduler, Local VM Manager, Artifact Store, and 3-Stage Release Gate."),
             ("Git VM-as-Code", f"{root}docs/vm-as-code.html", ".kact/vms.kcl schema, 3-layer CoW disk topology, detached caches, and 403 compliance."),
-            ("Web Build Console UI", f"{root}docs/local-build-ui.html", "6-arch build matrix, live log streaming, VM cockpit, and interactive HTML prototype."),
+            ("Web Build Console UI", f"{root}docs/local-build-ui.html", "12-view @kense/ui console: 6-arch matrix, DAG/SSE logs, pressure-aware RAM guard, VM cockpit & Win PE pre-check."),
             ("KStudio 6-Arch Practice", f"{root}docs/kstudio-migration.html", "Real-world v0.3.32 migration eliminating scattered scripts and double MSVC builds."),
         ]
     )

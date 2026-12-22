@@ -36,9 +36,12 @@ struct VmSpec {
     role: u8[..127] = "",
     base_kind: u8[..31] = "cloudimg", // cloudimg | local-licensed-iso
     base_url: u8[..255] = "",
+    base_mirrors: u8[..511] = "",      // comma-separated mirror URLs
     base_sha256: u8[..64] = "",
     base_hint: u8[..127] = "",
     unattend_path: u8[..191] = "",
+    ssh_user: u8[..31] = "kact",
+    apt_mirror: u8[..127] = "",
     cache_volume: u8[..63] = "",
     cache_mount: u8[..127] = "",
     cache_size_gb: i32 = 40,

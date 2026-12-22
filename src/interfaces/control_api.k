@@ -793,6 +793,40 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
         send_http(fd, st, "application/json", bout[..]);
         return true;
     }
+    if path == "/api/vms/logs" {
+        var nm: u8[>..] = []; var tl_s: u8[>..] = [];
+        let _ = query_param(qs, "name", nm);
+        var tail_n: i32 = 120;
+        if query_param(qs, "tail", tl_s) {
+            let v, ok = parse_int(tl_s[..]);
+            if ok && v > 0 { tail_n = v as! i32; }
+        }
+        var bdb, berr = build_store::open_build_db();
+        if kboot_ddd::is_err(berr) {
+            send_http(fd, 500, "application/json", "{\"ok\":false,\"error\":\"failed opening build.db\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(bdb);
+        var vm_rec = build_store::QemuVmRecord { .. };
+        if !build_store::find_vm(bdb, nm[..], vm_rec) {
+            bout.clear();
+            bout.append("{\"ok\":false,\"error\":\"VM not found\",\"name\":");
+            json::format_string(bout, nm[..]);
+            bout.push('}');
+            send_http(fd, 404, "application/json", bout[..]);
+            return true;
+        }
+        var raw_logs: u8[>..] = [];
+        let st = qemu_manager::vm_logs_text(bdb, nm[..], tail_n, raw_logs);
+        let is_empty = st != 200;
+        bout.clear();
+        bout.append("{\"ok\":true,\"name\":"); json::format_string(bout, nm[..]);
+        format(bout, ",\"tail\":", tail_n, ",\"empty\":", if is_empty { "true" } else { "false" }, ",\"logs\":");
+        json::format_string(bout, if is_empty { "" } else { raw_logs[..] });
+        bout.push('}');
+        send_http(fd, 200, "application/json", bout[..]);
+        return true;
+    }
     if path == "/api/vms/iac/diff" {
         var bd: u8[>..] = [];
         let _ = query_param(qs, "dir", bd);
@@ -816,9 +850,12 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
         return true;
     }
     if path == "/api/envs" {
+        var prof: u8[>..] = [];
+        let _ = query_param(qs, "profile", prof);
         var probes: env_manager::ToolProbe[>..] = [];
-        env_manager::probe_host_toolchains(probes);
-        env_manager::format_env_probes_json(probes[..], bout);
+        var warns: u8[..255][>..] = [];
+        env_manager::probe_toolchains_for_profile(prof[..], probes, warns);
+        env_manager::format_env_probes_with_warnings_json(prof[..], probes[..], warns[..], bout);
         send_http(fd, 200, "application/json", bout[..]);
         return true;
     }
@@ -982,8 +1019,51 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
     }
     if path == "/api/vms/start" {
         let nm, _ = json::as_string(json::member(root, "name"));
-        let st = qemu_manager::start_vm(bdb, nm, bout);
+        let rm_mb, okr = json::as_i64(json::member(root, "ramMb"));
+        let wt, okw = json::as_bool(json::member(root, "wait"));
+        let to, okt = json::as_i64(json::member(root, "timeoutSec"));
+        let st = qemu_manager::start_vm_opts(bdb, nm, if okr { rm_mb as! i32 } else { 0 }, okw && wt, if okt { to as! i32 } else { 180 }, bout);
         send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/rm" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let pg, okp = json::as_bool(json::member(root, "purge"));
+        let fc, okf = json::as_bool(json::member(root, "force"));
+        var vm_out: u8[>..] = [];
+        let st = qemu_manager::rm_vm_json(bdb, nm, okp && pg, okf && fc, vm_out);
+        send_http(fd, st, "application/json", vm_out[..]);
+        return;
+    }
+    if path == "/api/vms/gc" {
+        let bd_s, _ = json::as_string(json::member(root, "dir"));
+        let vr, _ = json::as_string(json::member(root, "vmRoot"));
+        let dr, okd = json::as_bool(json::member(root, "dryRun"));
+        let eff_bd = if bd_s.len > 0 { bd_s } else if cfg.k3s_target.base_dir.len > 0 { cfg.k3s_target.base_dir[..] } else { "." };
+        var gc_out: u8[>..] = [];
+        let st = vm_iac::vm_gc_json(eff_bd, bdb, vr, okd && dr, gc_out);
+        send_http(fd, st, "application/json", gc_out[..]);
+        return;
+    }
+    if path == "/api/vms/init-windows" {
+        let bd_s, _ = json::as_string(json::member(root, "dir"));
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let iso, _ = json::as_string(json::member(root, "isoPath"));
+        let vr, _ = json::as_string(json::member(root, "vmRoot"));
+        let dr, okd = json::as_bool(json::member(root, "dryRun"));
+        let eff_bd = if bd_s.len > 0 { bd_s } else if cfg.k3s_target.base_dir.len > 0 { cfg.k3s_target.base_dir[..] } else { "." };
+        var win_out: u8[>..] = [];
+        let st = vm_iac::vm_init_windows_json(eff_bd, bdb, nm, iso, vr, okd && dr, win_out);
+        send_http(fd, st, "application/json", win_out[..]);
+        return;
+    }
+    if path == "/api/vms/verify-win-pe" {
+        let art, _ = json::as_string(json::member(root, "artifactPath"));
+        let vm_n, _ = json::as_string(json::member(root, "execVm"));
+        let cli_c, _ = json::as_string(json::member(root, "cliCmd"));
+        var pe_out: u8[>..] = [];
+        let st = vm_iac::vm_verify_win_pe_json(bdb, art, vm_n, cli_c, pe_out);
+        send_http(fd, st, "application/json", pe_out[..]);
         return;
     }
     if path == "/api/vms/stop" {
@@ -1024,6 +1104,12 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
         let nm, _ = json::as_string(json::member(root, "name"));
         let vr, _ = json::as_string(json::member(root, "vmRoot"));
         var iac_out: u8[>..] = [];
+        if path == "/api/vms/iac/init" {
+            let fr, okf = json::as_bool(json::member(root, "force"));
+            let st = vm_iac::vm_init_json(eff_bd_buf[..], okf && fr, iac_out);
+            send_http(fd, st, "application/json", iac_out[..]);
+            return;
+        }
         if path == "/api/vms/iac/lock" {
             let st = vm_iac::vm_lock_json(eff_bd_buf[..], iac_out);
             send_http(fd, st, "application/json", iac_out[..]);

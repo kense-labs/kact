@@ -861,7 +861,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
             let ri = workspace_ctx::find_resource_idx(ws, procs[j].resource_name[..]);
             let pd = if ri >= 0 { depth[ri] } else { max_depth };
             if pd == d {
-                wave.push(j as! i64);
+                wave.push(j);
                 stopped[j] = true;
             }
         }
@@ -870,7 +870,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     }
     wave.clear();
     for j in procs.len {
-        if procs[j].active { wave.push(j as! i64); }
+        if procs[j].active { wave.push(j); }
     }
     if wave.len > 0 { local_process::stop_batch_background(procs, wave[..]); }
 

@@ -576,6 +576,15 @@ fn find_vm(db: const kboot_orm::Db&, name: const u8[:], out: QemuVmRecord&) -> b
     return false;
 }
 
+fn delete_vm(db: const kboot_orm::Db&, name: const u8[:]) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, "DELETE FROM qemu_vms WHERE name = ?");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    return rc == kboot_orm::SQLITE_DONE;
+}
+
 // ---- Artifacts & Releases ----
 fn record_artifact(db: const kboot_orm::Db&, a: const ArtifactRecord&) -> i64 {
     let sql = "INSERT INTO artifacts(run_id, project, version, target_id, kind, name, path, sha256, size_bytes, sign_status, verified, created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)";

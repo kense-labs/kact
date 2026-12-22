@@ -308,18 +308,18 @@ struct BuildArgs {
     wait: bool = false,
 }
 
-@kcli::Command("vm", "Manage local QEMU build VMs & Git VM-as-Code (list | import-root | start | stop | stop-all | snapshot | restore | console | diff | lock | export-spec | up | provision | reset | box-export | box-import).")
+@kcli::Command("vm", "Manage local QEMU VMs, SSH/CP, GC, Windows wizard, PE pre-check & Git VM-as-Code (`kact vm <subcmd> --help`).")
 struct VmArgs {
-    @kcli::Positional("ACTION", "VM action")
+    @kcli::Positional("ACTION", "VM subcommand (run `kact vm --help` or `kact vm <subcmd> --help`)")
     action: u8[..31] = "list",
 
-    @kcli::Positional("NAME", "VM name, vm_root, or box path")
+    @kcli::Positional("NAME", "VM name, artifact path, vm_root, or box path")
     target: u8[..255] = "",
 
     @kcli::Flag("snap", "Snapshot name for snapshot/restore")
     snap: u8[..63] = "clean-base",
 
-    @kcli::Flag("force", "Force stop even with active leases")
+    @kcli::Flag("force", "Force stop/rm even with active leases")
     force: bool = false,
 
     @kcli::Flag("dir", "Project workspace directory containing .kact/vms.kcl")
@@ -334,14 +334,19 @@ struct VmArgs {
     @kcli::Flag("write", "Write generated .kact/vms.kcl to disk for export-spec")
     write_disk: bool = false,
 
-    @kcli::Flag("dry-run", "Converge CoW layers and lock without booting live QEMU")
+    @kcli::Flag("dry-run", "Converge CoW layers, check GC, or preflight without heavy downloads/boot")
     dry_run: bool = false,
 }
 
-@kcli::Command("env", "Probe local host build toolchains and detect version drift.")
+@kcli::Command("env", "Probe local host build toolchains and cross-compile guardrails (`--profile rust-cross|tauri-cross`).")
 struct EnvArgs {
     @kcli::Positional("ACTION", "Action (probe)")
     action: u8[..31] = "probe",
+
+    @kcli::Flag("profile", "Toolchain probe profile")
+    @kcli::ValueName("PROFILE")
+    @kcli::Choices("default|rust-cross|tauri-cross")
+    profile: u8[..31] = "default",
 }
 
 @kcli::Command("release", "Verify 6-architecture release completeness and two-phase publish safety gate.")
@@ -440,7 +445,16 @@ fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
     ids.runner = kcli::register_command<RunnerArgs>(app, "", "  kact runner connect --server http://127.0.0.1:8090 --org kense --token khb_local_dev_token --labels self-hosted,linux");
     ids.ui = kcli::register_command<UiArgs>(app, "", "  kact ui --port 10350");
     ids.build = kcli::register_command<BuildArgs>(app, "", "  kact build --project kstudio --release-version 0.3.33 --dry-run --wait");
-    ids.vm = kcli::register_command<VmArgs>(app, "", "  kact vm import-root /Volumes/<nvme>/kact-vms");
+    ids.vm = kcli::register_command<VmArgs>(app, "", "  kact vm up  |  kact vm start <name> --wait  |  kact vm ssh <name>");
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "wait", kind: kcli::KIND_SWITCH, summary: "Wait for QMP + SSH + cloud-init readiness on `vm start`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "timeout", kind: kcli::KIND_INTEGER, value_name: "SEC", summary: "Readiness wait timeout in seconds (default 180)", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "ram", kind: kcli::KIND_INTEGER, value_name: "MB", summary: "Temporary RAM override in MiB for `vm start`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "purge", kind: kcli::KIND_SWITCH, summary: "Delete VM directory on `vm rm`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "tail", kind: kcli::KIND_INTEGER, value_name: "LINES", summary: "Trailing lines for `vm logs` (default 120)", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "user", kind: kcli::KIND_TEXT, value_name: "USER", summary: "Override SSH username for `vm ssh` / `vm cp`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "iso", kind: kcli::KIND_TEXT, value_name: "PATH", summary: "Path to user-supplied licensed Windows ISO for `vm init-windows`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "vm", kind: kcli::KIND_TEXT, value_name: "NAME", summary: "Running Linux x64 VM name for `vm verify-win-pe`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "cli-cmd", kind: kcli::KIND_TEXT, value_name: "CMD", summary: "Optional Wine CLI/ACP command for `vm verify-win-pe`", .. });
     ids.env_cmd = kcli::register_command<EnvArgs>(app, "", "  kact env probe");
     ids.release = kcli::register_command<ReleaseArgs>(app, "", "  kact release probe --repo kense-labs/kstudio --tag v0.3.32");
 }
@@ -543,6 +557,26 @@ fn run_up_or_ci(opts: const dev_engine_service::EngineOptions&) -> i32 {
 
     return dev_engine_service::run_dev_loop(db, opts, ws, kcl_path[..], base_dir,
                                             kubectl_bin[..], kubeconfig[..], has_kiri, kiri_ep) as! i32;
+}
+
+fn inv_flag_bool(spec: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:]) -> bool {
+    let idx = kcli::find_flag_by_name(spec, inv.command, name);
+    if idx < 0 || !inv.resolved[idx].present { return false; }
+    let raw = kcli::resolved_text(inv, idx);
+    return raw.len == 0 || raw == "true" || raw == "1";
+}
+
+fn inv_flag_i32(spec: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:], fallback: i32) -> i32 {
+    let idx = kcli::find_flag_by_name(spec, inv.command, name);
+    if idx < 0 || !inv.resolved[idx].present { return fallback; }
+    let v, ok = parse_int(kcli::resolved_text(inv, idx));
+    return if ok { v as! i32 } else { fallback };
+}
+
+fn inv_flag_str(spec: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:]) -> const u8[:] {
+    let idx = kcli::find_flag_by_name(spec, inv.command, name);
+    if idx < 0 || !inv.resolved[idx].present { return ""; }
+    return kcli::resolved_text(inv, idx);
 }
 
 fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invocation&,
@@ -730,6 +764,7 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         write_stdout(out[..]); write_stdout("\n");
         if sc != 200 { return 1; }
         if a.wait {
+            install_cancel_handlers();
             var db, derr = build_store::open_build_db();
             if !kboot_ddd::is_err(derr) {
                 defer kboot_orm::db_close(db);
@@ -737,7 +772,12 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
                 build_store::list_build_runs(db, 1, runs);
                 let target_id = if a.retry_id > 0 { a.retry_id } else if runs.len > 0 { runs[0].id } else { 0 };
                 if target_id > 0 {
-                    for _ in 600 {
+                    // Poll up to 2 hours (28800 * 250ms) so real multi-arch builds don't exit prematurely at 60s.
+                    for _ in 28800 {
+                        if is_cancelled() {
+                            write_stderr("kact build: interrupted while waiting for build run\n");
+                            return 130;
+                        }
                         var rec = build_store::BuildRunRecord { .. };
                         if build_store::find_build_run(db, target_id, rec) && rec.status[..] != "running" && rec.status[..] != "queued" {
                             var djson: u8[>..] = [];
@@ -745,8 +785,10 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
                             write_stdout(djson[..]); write_stdout("\n");
                             return if rec.status[..] == "succeeded" { 0 } else { 1 };
                         }
-                        sleep_ms(100);
+                        sleep_ms(250);
                     }
+                    write_stderr("kact build: timed out waiting for build run completion\n");
+                    return 124;
                 }
             }
         }
@@ -757,6 +799,15 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         if !kcli::bind_struct(spec, inv, a) {
             return kcli::handle_builtin_or_error(spec, c, inv, false);
         }
+        let f_wait = inv_flag_bool(spec, inv, "wait");
+        let f_timeout = inv_flag_i32(spec, inv, "timeout", 180);
+        let f_ram = inv_flag_i32(spec, inv, "ram", 0);
+        let f_purge = inv_flag_bool(spec, inv, "purge");
+        let f_tail = inv_flag_i32(spec, inv, "tail", 120);
+        let f_iso = inv_flag_str(spec, inv, "iso");
+        let f_exec_vm = inv_flag_str(spec, inv, "vm");
+        let f_cli_cmd = inv_flag_str(spec, inv, "cli-cmd");
+
         var db, derr = build_store::open_build_db();
         if kboot_ddd::is_err(derr) { write_stderr("kact vm: failed opening build.db\n"); return 1; }
         defer kboot_orm::db_close(db);
@@ -767,11 +818,19 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         } else if a.action[..] == "import-root" {
             sc = qemu_manager::import_vm_root_dir(db, a.target[..], out);
         } else if a.action[..] == "start" {
-            sc = qemu_manager::start_vm(db, a.target[..], out);
+            sc = qemu_manager::start_vm_opts(db, a.target[..], f_ram, f_wait, f_timeout, out);
         } else if a.action[..] == "stop" {
             sc = qemu_manager::stop_vm(db, a.target[..], a.force, out);
         } else if a.action[..] == "stop-all" {
             sc = qemu_manager::stop_all_vms(db, a.force, out);
+        } else if a.action[..] == "rm" || a.action[..] == "destroy" {
+            sc = qemu_manager::rm_vm_json(db, a.target[..], f_purge, a.force, out);
+        } else if a.action[..] == "gc" {
+            sc = vm_iac::vm_gc_json(a.dir[..], db, a.vm_root[..], a.dry_run, out);
+        } else if a.action[..] == "logs" {
+            sc = qemu_manager::vm_logs_text(db, a.target[..], f_tail, out);
+            write_stdout(out[..]);
+            return if sc == 200 { 0 } else { 1 };
         } else if a.action[..] == "snapshot" {
             sc = qemu_manager::snapshot_vm(db, a.target[..], a.snap[..], false, out);
         } else if a.action[..] == "restore" {
@@ -784,6 +843,8 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
             sc = executor::exec_vm_readonly_smoke_json(db, a.target[..], out);
         } else if a.action[..] == "reap-idle" {
             sc = qemu_manager::reap_idle_vms_json(db, out);
+        } else if a.action[..] == "init" {
+            sc = vm_iac::vm_init_json(a.dir[..], a.force, out);
         } else if a.action[..] == "diff" {
             sc = vm_iac::vm_diff_json(a.dir[..], db, out);
         } else if a.action[..] == "lock" {
@@ -802,8 +863,12 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
             var r_vr: u8[>..] = [];
             vm_iac::resolve_vm_root(a.dir[..], a.vm_root[..], r_vr);
             sc = vm_iac::vm_box_import_json(a.target[..], r_vr[..], db, out);
+        } else if a.action[..] == "init-windows" {
+            sc = vm_iac::vm_init_windows_json(a.dir[..], db, a.target[..], f_iso, a.vm_root[..], a.dry_run, out);
+        } else if a.action[..] == "verify-win-pe" {
+            sc = vm_iac::vm_verify_win_pe_json(db, a.target[..], f_exec_vm, f_cli_cmd, out);
         } else {
-            write_stderr(str("kact vm: unsupported action '", a.action[..], "'\n"));
+            write_stderr(str("kact vm: unsupported action '", a.action[..], "' (run `kact vm --help`)\n"));
             return kcli::EXIT_USAGE;
         }
         write_stdout(out[..]); write_stdout("\n");
@@ -815,9 +880,10 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
             return kcli::handle_builtin_or_error(spec, c, inv, false);
         }
         var probes: env_manager::ToolProbe[>..] = [];
-        env_manager::probe_host_toolchains(probes);
+        var warns: u8[..255][>..] = [];
+        env_manager::probe_toolchains_for_profile(a.profile[..], probes, warns);
         var out: u8[>..] = [];
-        env_manager::format_env_probes_json(probes[..], out);
+        env_manager::format_env_probes_with_warnings_json(a.profile[..], probes[..], warns[..], out);
         write_stdout(out[..]); write_stdout("\n");
         return 0;
     }
@@ -847,7 +913,230 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
     return kcli::EXIT_USAGE;
 }
 
+fn print_vm_subcommand_help(sub: const u8[:]) {
+    if sub.len == 0 || sub == "--help" || sub == "-h" || sub == "help" {
+        write_stdout(str(
+            "Usage: kact vm <subcommand> [args] [options]\n\n",
+            "VM Lifecycle:\n",
+            "  list | status        List registered VMs and live PID/QMP status\n",
+            "  start <name>         Start VM (supports --ram <MB>, --wait, --timeout <SEC>)\n",
+            "  stop <name>          Graceful ACPI/QMP shutdown (--force to override leases)\n",
+            "  stop-all             Stop all running VMs and report ejectSafe status\n",
+            "  ssh <name> [cmd...]  Open interactive SSH or run a command inside a VM\n",
+            "  cp <src> <dst>       Copy files (<local> <vm>:<remote> or <vm>:<remote> <local>)\n",
+            "  logs <name>          Print serial console.log tail (--tail <LINES>)\n",
+            "  rm <name>            Remove VM record + overlay (--purge removes vm_dir, --force stops first)\n",
+            "  gc                   Reclaim unreferenced orphan Layer 0/1 templates (--vm-root, --dry-run)\n",
+            "  probe / smoke        Probe QMP+TCP readiness / run read-only SSH smoke\n",
+            "  snapshot / restore   Create or restore qcow2 snapshot (--snap <name>)\n",
+            "  console / reap-idle  JSON console snapshot / stop idle VMs past idle_timeout_sec\n\n",
+            "Git VM-as-Code (3-Layer CoW):\n",
+            "  init                 Bootstrap Git-safe .kact/vms.kcl, starter provision script & .kact/vms.lock\n",
+            "  up [name]            Download+verify cloudimg, generate SSH key & seed.iso, converge CoW layers\n",
+            "  diff                 Compute minimal Layer 0 / Layer 1 / lock drift against .kact/vms.kcl\n",
+            "  lock                 Write deterministic .kact/vms.lock\n",
+            "  provision <name>     Fast Layer 1 toolchain CoW re-bake (preserves Layer 0 & cache disk)\n",
+            "  reset <name>         <100ms Layer 2 overlay reset (preserves Layer 0/1 & cache disk)\n",
+            "  export-spec          Reverse-generate Git-safe .kact/vms.kcl (--write)\n",
+            "  box-export/import    Export/import Linux-only .kbox.tar.zst (blocks Windows/licensed)\n",
+            "  import-root <dir>    Import existing VM directories into build.db\n\n",
+            "Windows Acceptance & Cross Pre-Check:\n",
+            "  init-windows <name>  Guided local-licensed-iso Windows 11 setup (swtpm, virtio-win, autounattend)\n",
+            "  verify-win-pe <file> Tier-1 PE pre-check (7z NSIS extract, COFF zero-vcruntime140, optional wine)\n\n",
+            "Run `kact vm <subcommand> --help` for subcommand-specific flags and examples.\n"
+        ));
+        return;
+    }
+    if sub == "init" {
+        write_stdout(str(
+            "Usage: kact vm init [--dir DIR] [--force]\n\n",
+            "Bootstraps a clean, Git-hygiene-passing starter .kact/vms.kcl, .kact/provision/tools.sh,\n",
+            "and .kact/vms.lock in the target workspace directory.\n",
+            "  --dir <DIR>  Target workspace directory (default: .)\n",
+            "  --force      Overwrite existing .kact/vms.kcl\n"
+        ));
+        return;
+    }
+    if sub == "up" {
+        write_stdout(str(
+            "Usage: kact vm up [name] [--dir DIR] [--vm-root DIR] [--dry-run]\n\n",
+            "Converges VM(s) declared in .kact/vms.kcl into a 3-layer CoW chain:\n",
+            "  - Non-dry-run cloudimg: downloads base_image.url (trying KACT_IMAGE_MIRROR and mirrors=[...]),\n",
+            "    verifies SHA-256, converts & resizes into read-only Layer 0.\n",
+            "  - Auto-generates per-VM Ed25519 SSH keypair and injects default sudo user + key + optional\n",
+            "    APT mirror (apt_mirror / KACT_APT_MIRROR) into seed.iso.\n\n",
+            "Examples:\n",
+            "  KACT_IMAGE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images kact vm up\n",
+            "  kact vm up lin-dev --vm-root /Volumes/NVMe/kact-vms --dry-run\n"
+        ));
+        return;
+    }
+    if sub == "start" {
+        write_stdout(str(
+            "Usage: kact vm start <name> [--ram MB] [--wait] [--timeout SEC]\n\n",
+            "Starts a registered QEMU VM under the macOS/Linux memory-pressure budget guard.\n",
+            "  --ram <MB>       Temporary RAM override in MiB for this boot (e.g. --ram 2048)\n",
+            "  --wait           Wait for QMP + TCP:22 + SSH + `cloud-init status --wait` before returning ready\n",
+            "  --timeout <SEC>  Maximum wait time in seconds (default: 180)\n"
+        ));
+        return;
+    }
+    if sub == "ssh" {
+        write_stdout(str(
+            "Usage: kact vm ssh <name> [--user USER] [cmd...]\n\n",
+            "Connects directly to a running VM over its local forwarded SSH port using its managed keypair.\n",
+            "All arguments after <name> are forwarded verbatim as the remote command.\n\n",
+            "Examples:\n",
+            "  kact vm ssh lin-dev\n",
+            "  kact vm ssh lin-dev uname -a\n"
+        ));
+        return;
+    }
+    if sub == "cp" {
+        write_stdout(str(
+            "Usage: kact vm cp [--user USER] <local> <vm>:<remote>\n",
+            "       kact vm cp [--user USER] <vm>:<remote> <local>\n\n",
+            "Recursively copies files or directories to/from a running VM over SCP.\n"
+        ));
+        return;
+    }
+    if sub == "rm" || sub == "destroy" {
+        write_stdout(str(
+            "Usage: kact vm rm <name> [--purge] [--force]\n\n",
+            "Removes a VM record from build.db and deletes its writable Layer 2 overlay.\n",
+            "  --purge   Also delete the VM directory (seed.iso, logs, keys, vars.fd)\n",
+            "  --force   Force-stop a running/leased VM before removing it\n",
+            "Note: Shared templates are reclaimed separately via `kact vm gc`; cache disks are preserved.\n"
+        ));
+        return;
+    }
+    if sub == "gc" {
+        write_stdout(str(
+            "Usage: kact vm gc [--dir DIR] [--vm-root DIR] [--dry-run]\n\n",
+            "Scans $VM_ROOT/templates/ and removes orphan os-*.qcow2 / tpl-*.qcow2 files not referenced\n",
+            "by any registered VM or active qcow2 backing chain.\n"
+        ));
+        return;
+    }
+    if sub == "logs" {
+        write_stdout(str(
+            "Usage: kact vm logs <name> [--tail LINES]\n\n",
+            "Prints the trailing lines of `<vm_dir>/console.log` (default: 120 lines).\n"
+        ));
+        return;
+    }
+    if sub == "init-windows" {
+        write_stdout(str(
+            "Usage: kact vm init-windows <name> --iso <win11.iso> [--vm-root DIR] [--dry-run]\n\n",
+            "Guided local-licensed-iso Windows 11 VM setup:\n",
+            "  - Probes swtpm, QEMU x86_64, qemu-img, and EDK2 UEFI firmware\n",
+            "  - Downloads official virtio-win.iso (override via KACT_VIRTIO_WIN_URL)\n",
+            "  - Generates autounattend.xml (OpenSSH Server + VirtIO + WebView2 Runtime) & seed.iso\n",
+            "  - Registers VM in build.db ready for `kact vm start <name>`\n"
+        ));
+        return;
+    }
+    if sub == "verify-win-pe" {
+        write_stdout(str(
+            "Usage: kact vm verify-win-pe <artifact> [--vm <linux-x64-vm>] [--cli-cmd CMD]\n\n",
+            "Tier-1 Cross-Platform Windows PE Pre-Check (distinct from native Windows GUI acceptance):\n",
+            "  - Extracts NSIS installer or ZIP via 7z/7zz and hashes extracted PE binaries\n",
+            "  - Audits COFF import tables via llvm-readobj for zero vcruntime140.dll dependency\n",
+            "  - Optionally runs a CLI/ACP smoke command under Wine (locally or inside --vm)\n"
+        ));
+        return;
+    }
+    format_vm_generic_help(sub);
+}
+
+fn format_vm_generic_help(sub: const u8[:]) {
+    write_stdout(str("Usage: kact vm ", sub, " [name/target] [options]\nRun `kact vm --help` to see all VM subcommands and global flags.\n"));
+}
+
+fn handle_vm_passthrough(argv: const u8[:][:]) -> i32 {
+    if argv.len == 2 { return -1; }
+    let sub = argv[2];
+    if sub == "--help" || sub == "-h" {
+        print_vm_subcommand_help("");
+        return 0;
+    }
+    if sub == "help" {
+        print_vm_subcommand_help(if argv.len >= 4 { argv[3] } else { "" });
+        return 0;
+    }
+    for i in 3..argv.len {
+        if (argv[i] == "--help" || argv[i] == "-h") && sub != "ssh" {
+            print_vm_subcommand_help(sub);
+            return 0;
+        }
+        if sub == "ssh" && i == 3 && (argv[i] == "--help" || argv[i] == "-h") {
+            print_vm_subcommand_help("ssh");
+            return 0;
+        }
+    }
+
+    if sub == "ssh" {
+        var user_ov: u8[>..] = [];
+        var vm_name: u8[>..] = [];
+        var cmd_start: i64 = argv.len;
+        var idx: i64 = 3;
+        while idx < argv.len {
+            if argv[idx] == "--user" && idx + 1 < argv.len && vm_name.len == 0 {
+                user_ov.clear(); user_ov.append(argv[idx + 1]);
+                idx += 2;
+                continue;
+            }
+            if vm_name.len == 0 {
+                vm_name.append(argv[idx]);
+                cmd_start = idx + 1;
+                break;
+            }
+            idx += 1;
+        }
+        if vm_name.len == 0 {
+            print_vm_subcommand_help("ssh");
+            return kcli::EXIT_USAGE;
+        }
+        var db, derr = build_store::open_build_db();
+        if kboot_ddd::is_err(derr) { write_stderr("kact vm ssh: failed opening build.db\n"); return 1; }
+        defer kboot_orm::db_close(db);
+        return qemu_manager::vm_ssh_exec(db, vm_name[..], user_ov[..], argv[cmd_start..]);
+    }
+
+    if sub == "cp" {
+        var user_ov: u8[>..] = [];
+        var src: u8[>..] = [];
+        var dst: u8[>..] = [];
+        var idx: i64 = 3;
+        while idx < argv.len {
+            if argv[idx] == "--user" && idx + 1 < argv.len {
+                user_ov.clear(); user_ov.append(argv[idx + 1]);
+                idx += 2;
+                continue;
+            }
+            if src.len == 0 { src.append(argv[idx]); }
+            else if dst.len == 0 { dst.append(argv[idx]); }
+            idx += 1;
+        }
+        if src.len == 0 || dst.len == 0 {
+            print_vm_subcommand_help("cp");
+            return kcli::EXIT_USAGE;
+        }
+        var db, derr = build_store::open_build_db();
+        if kboot_ddd::is_err(derr) { write_stderr("kact vm cp: failed opening build.db\n"); return 1; }
+        defer kboot_orm::db_close(db);
+        return qemu_manager::vm_cp_exec(db, src[..], dst[..], user_ov[..]);
+    }
+    return -1;
+}
+
 fn run_main(argv: const u8[:][:]) -> i32 {
+    // 0. Intercept `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
+    if argv.len >= 3 && argv[1] == "vm" {
+        let pt = handle_vm_passthrough(argv);
+        if pt >= 0 { return pt; }
+    }
+
     // 1. Dev subcommands, built-ins (help, completion, __complete), or standalone --help/-h/--version
     //    route through the unified kcli AppSpec so users get full command + Actions help & completions.
     let top_builtin = argv.len == 2 && (argv[1] == "-h" || argv[1] == "--help" || argv[1] == "--version");

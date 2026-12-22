@@ -517,6 +517,16 @@ function App() {
                   <KenseIcons.info />
                 </Button>
               </Tooltip>
+              <Button
+                variant="ghost"
+                size="sm"
+                leadingIcon={KenseIcons.layers}
+                onClick={() => {
+                  location.href = `${apiBase}/build`;
+                }}
+              >
+                {t("构建控制台", "Build Console")}
+              </Button>
               <Button variant="ghost" size="sm" leadingIcon={KenseIcons.globe} onClick={toggleLocale}>
                 {en ? "中文" : "EN"}
               </Button>

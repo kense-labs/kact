@@ -65,11 +65,29 @@ fn flush_stream_lines(db: const kboot_orm::Db&, run_id: i64, job_key: const u8[:
     }
 }
 
+// Default UTF-8 locale overrides for Host Executor (prevents makensis v3.13 std::bad_alloc when locale is unset).
+fn build_host_locale_env(out: u8[>..]&) {
+    out.clear();
+    var lc: u8[>..] = [];
+    var lg: u8[>..] = [];
+    if !env("LC_ALL", lc) || lc.len == 0 {
+        out.append("LC_ALL=en_US.UTF-8");
+        out.push(0);
+    }
+    if !env("LANG", lg) || lg.len == 0 {
+        out.append("LANG=en_US.UTF-8");
+        out.push(0);
+    }
+    if out.len > 0 { out.push(0); }
+}
+
 // Run any spawned argv with streaming logs to build_store, timeout, and DB cancellation check.
 fn run_streaming_argv(db: const kboot_orm::Db&, req: const ExecStepReq&, argv: const u8[:], cwd_dir: const u8[:], res: ExecStepRes&) {
     res = ExecStepRes { .. };
     let t0 = kboot_ddd::now_ms();
-    let h = proc_spawn_ex(argv, cwd_dir, "", true, "", true, true);
+    var env_buf: u8[>..] = [];
+    build_host_locale_env(env_buf);
+    let h = proc_spawn_ex(argv, cwd_dir, env_buf[..], true, "", true, true);
     if h < 0 {
         res.exit_code = -1;
         res.err_msg = "failed spawning executor process";
@@ -174,7 +192,11 @@ fn exec_qemu_ssh_step(db: const kboot_orm::Db&, v: const build_store::QemuVmReco
         } else {
             k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=accept-new");
         }
-        k3s_admin::push_arg(argv, "127.0.0.1");
+        var u_b: u8[>..] = [];
+        qemu_manager::default_vm_ssh_user(v, "", u_b);
+        var tgt_b: u8[>..] = [];
+        if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
+        k3s_admin::push_arg(argv, tgt_b[..]);
     }
 
     var remote_cmd: u8[>..] = [];
@@ -237,7 +259,11 @@ fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
             } else {
                 k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=accept-new");
             }
-            k3s_admin::push_arg(argv, "127.0.0.1");
+            var u_b: u8[>..] = [];
+            qemu_manager::default_vm_ssh_user(v, "", u_b);
+            var tgt_b: u8[>..] = [];
+            if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
+            k3s_admin::push_arg(argv, tgt_b[..]);
         }
         var remote_cmd: u8[>..] = [];
         if v.os[..] == "windows" {
@@ -255,7 +281,9 @@ fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
         cwd_dir.append(req.workdir[..]);
     }
 
-    let h = proc_spawn_ex(argv[..], cwd_dir[..], "", true, "", true, true);
+    var env_buf: u8[>..] = [];
+    build_host_locale_env(env_buf);
+    let h = proc_spawn_ex(argv[..], cwd_dir[..], env_buf[..], true, "", true, true);
     if h < 0 {
         if out_leased_vm.len > 0 {
             let _ = qemu_manager::release_vm_lease(db, out_leased_vm[..]);
@@ -299,7 +327,11 @@ fn exec_vm_readonly_smoke_json(db: const kboot_orm::Db&, vm_name: const u8[:], o
             k3s_admin::push_arg(argv, "-i"); k3s_admin::push_arg(argv, v.ssh_key[..]);
         }
         k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=no");
-        k3s_admin::push_arg(argv, "127.0.0.1");
+        var u_b: u8[>..] = [];
+        qemu_manager::default_vm_ssh_user(v, "", u_b);
+        var tgt_b: u8[>..] = [];
+        if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
+        k3s_admin::push_arg(argv, tgt_b[..]);
     }
     if v.os[..] == "windows" {
         var psc: u8[>..] = [];

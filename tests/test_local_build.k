@@ -298,6 +298,22 @@ fn test_store_infra_and_live_api() {
     let sc_e = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/envs", "", body);
     assert_true(sc_e == 200 && find(body[..], "\"tools\":[") >= 0, "GET /api/envs");
 
+    let sc_ep = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/envs?profile=tauri-cross", "", body);
+    assert_true(sc_ep == 200 && find(body[..], "\"profile\":\"tauri-cross\"") >= 0 && find(body[..], "\"warnings\":[") >= 0,
+                "GET /api/envs?profile=tauri-cross returns profile & guardrail warnings");
+
+    let sc_iw = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/init-windows",
+        "{\"name\":\"win11-api\",\"isoPath\":\"/tmp/nonexistent-win11.iso\",\"dryRun\":true}", body);
+    assert_true(sc_iw == 200 && find(body[..], "\"compliance\":\"local-licensed-iso\"") >= 0, "POST /api/vms/init-windows dryRun");
+
+    var pe_body: u8[>..] = [];
+    format(pe_body, "{\"artifactPath\":\"", sample_file[..], "\"}");
+    let sc_pe = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/verify-win-pe", pe_body[..], body);
+    assert_true(sc_pe == 200 && find(body[..], "\"tier\":\"tier1-cross-precheck\"") >= 0, "POST /api/vms/verify-win-pe Tier-1 precheck");
+
+    let sc_gc = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/gc", "{\"dryRun\":true}", body);
+    assert_true(sc_gc == 200 && find(body[..], "\"dryRun\":true") >= 0, "POST /api/vms/gc dryRun");
+
     let sc_p = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/projects", "", body);
     assert_true(sc_p == 200 && find(body[..], "\"projects\":[") >= 0, "GET /api/projects");
 
@@ -336,6 +352,10 @@ fn test_store_infra_and_live_api() {
 
         let sc_iac_ex = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/iac/export-spec", "{\"write\":false}", body);
         assert_true(sc_iac_ex == 200 && find(body[..], "vm \\\"disp-arm64\\\"") >= 0, "POST /api/vms/iac/export-spec reverse-generates KCL");
+
+        // Verify /api/vms/logs returns 200 empty:true for registered unbooted VM
+        let sc_l200 = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/vms/logs?name=disp-arm64", "", body);
+        assert_true(sc_l200 == 200 && find(body[..], "\"ok\":true") >= 0 && find(body[..], "\"empty\":true") >= 0, "GET /api/vms/logs unbooted VM -> 200 empty:true");
     }
 
     let sc_start = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/build/start",
@@ -368,9 +388,21 @@ fn test_store_infra_and_live_api() {
     net::close(cfd);
     assert_true(find(rbuf[..], "403") >= 0, "cross-origin POST /api/build/start blocked with 403");
 
-    // Verify VM-as-Code REST APIs on live server
+    // Verify VM-as-Code REST APIs on live server (init + diff)
+    let init_dir = str(tmp_dir[..], "/init-ws");
+    let _ = make_dir(init_dir[..]);
+    var init_req: u8[>..] = [];
+    format(init_req, "{\"dir\":\"", init_dir[..], "\"}");
+    let sc_iac_i = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/iac/init", init_req[..], body);
+    assert_true(sc_iac_i == 200 && find(body[..], "\"hygieneClean\":true") >= 0, "POST /api/vms/iac/init bootstraps starter vms.kcl + vms.lock");
+    let sc_iac_i2 = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/iac/init", init_req[..], body);
+    assert_true(sc_iac_i2 == 409, "POST /api/vms/iac/init refuses overwrite without force=true");
     let sc_iac_d = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/vms/iac/diff", "", body);
     assert_true(sc_iac_d == 200 && find(body[..], "\"hygiene\":{\"clean\":true") >= 0, "GET /api/vms/iac/diff");
+
+    // Verify /api/vms/logs returns 404 for unknown VM
+    let sc_l404 = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/vms/logs?name=no-such-vm-xyz", "", body);
+    assert_true(sc_l404 == 404 && find(body[..], "\"ok\":false") >= 0, "GET /api/vms/logs unknown VM -> 404");
 
     control_api::stop(srv);
     print("[PASS] persistent store + infra + live Build Console API");
@@ -461,12 +493,192 @@ fn test_vm_as_code() {
     print("[PASS] vm_as_code (Git hygiene, 3-layer CoW diff/bake/reset, lease 409, Linux .kbox + Windows 403)");
 }
 
+fn test_v06_optimizations() {
+    // 1. P0 #2: Pressure-aware macOS memory telemetry & detailed budget rejection JSON
+    var ht = host_metrics::HostTelemetry { .. };
+    host_metrics::sample_host("/tmp", ht);
+    assert_true(ht.total_ram_mb >= 4096 && ht.available_ram_mb >= 0 && ht.vm_pressure_level >= 1,
+                "host_metrics samples pressure-aware available & reclaimable RAM");
+    let pol = resource_budget_ctx::HostBudgetPolicy { .. };
+    var tjson: u8[>..] = [];
+    host_metrics::format_telemetry_json(ht, pol, tjson);
+    assert_true(find(tjson[..], "\"reclaimableRamMb\":") >= 0 && find(tjson[..], "\"vmPressureLevel\":") >= 0,
+                "telemetry JSON includes reclaimableRamMb and vmPressureLevel");
+    var rej: u8[>..] = [];
+    let rej_v = resource_budget_ctx::AdmissionVerdict { admitted: false, reason_code: "host_ram_limit", projected_ram_mb: 29000, .. };
+    host_metrics::format_budget_rejection_json(pol, ht, 0, 4096, rej_v, rej);
+    assert_true(find(rej[..], "\"usedRamMb\":") >= 0 && find(rej[..], "\"reclaimableRamMb\":") >= 0 &&
+                find(rej[..], "\"reserveRamMb\":7168") >= 0 && find(rej[..], "\"requestedRamMb\":4096") >= 0 &&
+                find(rej[..], "--ram ") >= 0,
+                "budget rejection JSON exposes full breakdown and --ram hint");
+
+    // 2. P1 #4: zstd never false-drifts & rust-cross / tauri-cross profiles probe guardrails
+    var def_probes: env_manager::ToolProbe[>..] = [];
+    env_manager::probe_host_toolchains(def_probes);
+    for i in def_probes.len {
+        if def_probes[i].name[..] == "zstd" && def_probes[i].status[..] != "missing" {
+            assert_true(def_probes[i].status[..] == "ok", "zstd v1.5+/v1.6+ never false-reports drift");
+        }
+    }
+    var rc_probes: env_manager::ToolProbe[>..] = [];
+    var rc_warns: u8[..255][>..] = [];
+    env_manager::probe_toolchains_for_profile("tauri-cross", rc_probes, rc_warns);
+    var rc_json: u8[>..] = [];
+    env_manager::format_env_probes_with_warnings_json("tauri-cross", rc_probes[..], rc_warns[..], rc_json);
+    assert_true(find(rc_json[..], "\"profile\":\"tauri-cross\"") >= 0 &&
+                find(rc_json[..], "rustc (PATH priority)") >= 0 &&
+                find(rc_json[..], "cargo-xwin") >= 0 &&
+                find(rc_json[..], "makensis (NSIS)") >= 0 &&
+                find(rc_json[..], "xwin CRT cache") >= 0 &&
+                find(rc_json[..], "\"warnings\":[") >= 0,
+                "tauri-cross profile probes rustup conflict, cargo-xwin, makensis, xwin cache");
+
+    // 3. P0 #1 + P1 #3: Decoupled runtime config fingerprint, real file:// cloudimg download/verify/convert,
+    //    auto SSH keypair + seed.iso injection, vm logs, vm gc, and vm rm (--purge & lease guard)
+    let tmp = str("/tmp/kact-opt6-", kboot_ddd::now_ms());
+    let vm_root = str(tmp[..], "/vm-store");
+    let _ = make_dir(tmp[..]);
+    let _ = make_dir(str(tmp[..], "/.kact")[..]);
+    let _ = make_dir(str(tmp[..], "/.kact/provision")[..]);
+    let _ = write_file(str(tmp[..], "/.kact/provision/tools.sh")[..], "#!/bin/sh\necho ok\n");
+
+    var db, derr = build_store::open_build_db_at(str(tmp[..], "/build.db")[..]);
+    assert_true(!kboot_ddd::is_err(derr), "open opt6 db");
+    defer kboot_orm::db_close(db);
+
+    var qimg_p: u8[>..] = [];
+    if env_manager::find_bin("qemu-img", qimg_p) {
+        // Create a real tiny qcow2 image to serve over file:// URL and compute its real SHA-256
+        let src_img = str(tmp[..], "/ubuntu-test-cloudimg.img");
+        var qa: u8[>..] = [];
+        k3s_admin::push_arg(qa, "create"); k3s_admin::push_arg(qa, "-f"); k3s_admin::push_arg(qa, "qcow2");
+        k3s_admin::push_arg(qa, src_img[..]); k3s_admin::push_arg(qa, "8M");
+        var so: u8[>..] = []; var se: u8[>..] = [];
+        assert_true(k3s_admin::run_bin(qimg_p[..], qa[..], "", so, se, 10000) == 0, "create local cloudimg fixture");
+        var img_sha: u8[>..] = [];
+        assert_true(vm_iac::sha256_file_stream(src_img[..], img_sha) && img_sha.len == 64, "hash local cloudimg fixture");
+
+        var kcl1: u8[>..] = [];
+        format(kcl1,
+            "vm \"dev-lin\" {\n  os = \"linux\"\n  arch = \"arm64\"\n  accel = \"hvf\"\n",
+            "  vcpus = 4\n  ram_mb = 4096\n  disk_gb = 1\n  idle_timeout_sec = 600\n",
+            "  apt_mirror = \"https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports\"\n",
+            "  base_image {\n    kind = \"cloudimg\"\n    url = \"file://", src_img[..], "\"\n",
+            "    sha256 = \"", img_sha[..], "\"\n  }\n",
+            "  provision \"tools\" { layer = \"tools\"\n    script = \".kact/provision/tools.sh\" }\n}\n");
+        assert_true(write_file(str(tmp[..], "/.kact/vms.kcl")[..], kcl1[..]), "write kcl1");
+
+        // Non-dry-run vm up downloads from file://, verifies SHA-256, converts+resizes Layer 0, generates SSH keypair & seed.iso!
+        var out: u8[>..] = [];
+        assert_true(vm_iac::vm_up_json(tmp[..], db, "dev-lin", vm_root[..], false, out) == 200 &&
+                    find(out[..], "\"sshKey\":\"") >= 0 && find(out[..], "\"sshUser\":\"kact\"") >= 0,
+                    "non-dry-run vm_up downloads+verifies+converts cloudimg and generates SSH keypair");
+        let ud_path = str(vm_root[..], "/vms/dev-lin/.seed-stage/user-data");
+        var ud_raw: u8[>..] = [];
+        assert_true(read_file(ud_path[..], ud_raw) && find(ud_raw[..], "ssh-ed25519 ") >= 0 &&
+                    find(ud_raw[..], "mirrors.tuna.tsinghua.edu.cn") >= 0 && find(ud_raw[..], "name: kact") >= 0,
+                    "seed.iso user-data injects auto-generated SSH pubkey, kact sudo user, and APT mirror");
+        var rec1 = build_store::QemuVmRecord { .. };
+        assert_true(build_store::find_vm(db, "dev-lin", rec1) && rec1.ssh_key.len > 0 && file_exists(rec1.ssh_key[..]),
+                    "DB record stores auto-generated ssh_key");
+        let old_tools_hash = rec1.tools_layer_hash;
+        let old_os_hash = rec1.os_layer_hash;
+
+        // P1 #3: Changing ram_mb (4096->2048), vcpus (4->2), idle_timeout_sec (600->120) MUST NOT change template hashes!
+        var kcl2: u8[>..] = [];
+        format(kcl2,
+            "vm \"dev-lin\" {\n  os = \"linux\"\n  arch = \"arm64\"\n  accel = \"hvf\"\n",
+            "  vcpus = 2\n  ram_mb = 2048\n  disk_gb = 1\n  idle_timeout_sec = 120\n",
+            "  apt_mirror = \"https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports\"\n",
+            "  base_image {\n    kind = \"cloudimg\"\n    url = \"file://", src_img[..], "\"\n",
+            "    sha256 = \"", img_sha[..], "\"\n  }\n",
+            "  provision \"tools\" { layer = \"tools\"\n    script = \".kact/provision/tools.sh\" }\n}\n");
+        assert_true(write_file(str(tmp[..], "/.kact/vms.kcl")[..], kcl2[..]), "write kcl2 with modified ram_mb/vcpus");
+        assert_true(vm_iac::vm_diff_json(tmp[..], db, out) == 200 && find(out[..], "\"action\":\"in_sync\"") >= 0,
+                    "changing ram_mb/vcpus/idle_timeout keeps template hashes identical (in_sync, no orphan template)");
+        assert_true(vm_iac::vm_up_json(tmp[..], db, "dev-lin", vm_root[..], true, out) == 200, "re-run vm_up updates runtime fields");
+        var rec2 = build_store::QemuVmRecord { .. };
+        assert_true(build_store::find_vm(db, "dev-lin", rec2) && rec2.ram_mb == 2048 && rec2.vcpus == 2 &&
+                    rec2.tools_layer_hash[..] == old_tools_hash[..] && rec2.os_layer_hash[..] == old_os_hash[..],
+                    "DB updates ram_mb/vcpus without changing os_layer_hash or tools_layer_hash");
+
+        // P1 #3: vm gc reclaims orphan template while preserving active Layer 0 & Layer 1
+        let orphan_tpl = str(vm_root[..], "/templates/tpl-dev-lin-deadbeef.qcow2");
+        assert_true(write_file(orphan_tpl[..], "orphan-qcow2-bytes"), "plant orphan template");
+        assert_true(vm_iac::vm_gc_json(tmp[..], db, vm_root[..], true, out) == 200 &&
+                    find(out[..], "\"removedCount\":1") >= 0 && file_exists(orphan_tpl[..]),
+                    "vm gc --dry-run reports 1 orphan without deleting");
+        assert_true(vm_iac::vm_gc_json(tmp[..], db, vm_root[..], false, out) == 200 &&
+                    find(out[..], "\"removedCount\":1") >= 0 && !file_exists(orphan_tpl[..]) &&
+                    file_exists(rec2.template_path[..]),
+                    "vm gc deletes orphan template while preserving active Layer 0/1 backing chain");
+
+        // P1 #3: vm logs prints trailing console.log lines
+        let _ = write_file(str(rec2.vm_dir[..], "/console.log")[..], "line1\nline2\nline3\nBOOT_OK\n");
+        assert_true(qemu_manager::vm_logs_text(db, "dev-lin", 2, out) == 200 && find(out[..], "BOOT_OK") >= 0 && find(out[..], "line1") < 0,
+                    "vm_logs_text returns requested tail lines");
+
+        // P1 #3: vm rm refuses while leased, succeeds with --purge when stopped
+        rec2.active_leases = 1; rec2.pid = getpid(); rec2.state = "busy";
+        let _ = build_store::upsert_vm(db, rec2);
+        assert_true(qemu_manager::rm_vm_json(db, "dev-lin", true, false, out) == 409, "vm rm refuses 409 while leased");
+        rec2.active_leases = 0; rec2.pid = 0; rec2.state = "stopped";
+        let _ = build_store::upsert_vm(db, rec2);
+        assert_true(qemu_manager::rm_vm_json(db, "dev-lin", true, false, out) == 200 &&
+                    find(out[..], "\"purgedDir\":true") >= 0 && !build_store::find_vm(db, "dev-lin", rec2),
+                    "vm rm --purge removes DB record and VM directory");
+    }
+
+    // 4. P2 #5: init-windows compliance gate & verify-win-pe Tier-1 pre-check
+    var out2: u8[>..] = [];
+    assert_true(vm_iac::vm_init_windows_json(tmp[..], db, "win11-test", "", vm_root[..], true, out2) == 400 &&
+                find(out2[..], "compliance gate") >= 0,
+                "init-windows enforces --iso local-licensed-iso compliance gate");
+    assert_true(vm_iac::vm_init_windows_json(tmp[..], db, "win11-test", "/nonexistent/Win11.iso", vm_root[..], true, out2) == 200 &&
+                find(out2[..], "\"compliance\":\"local-licensed-iso\"") >= 0 && find(out2[..], "\"prereqs\":{") >= 0,
+                "init-windows --dry-run reports prereqs and compliance metadata");
+    // Relative --iso path canonicalizes via realpath so install.iso symlink is never broken
+    assert_true(vm_iac::vm_init_windows_json(tmp[..], db, "win11-rel", "kact.k", vm_root[..], true, out2) == 200 &&
+                find(out2[..], "\"isoFound\":true") >= 0 && find(out2[..], "\"isoPath\":\"/") >= 0,
+                "init-windows canonicalizes existing relative --iso path to absolute path");
+    let fake_pe = str(tmp[..], "/sample-setup.exe");
+    assert_true(write_file(fake_pe[..], "MZ_SYNTHETIC_PE_PAYLOAD"), "write synthetic PE fixture");
+    assert_true(vm_iac::vm_verify_win_pe_json(db, fake_pe[..], "", "", out2) == 200 &&
+                find(out2[..], "\"tier\":\"tier1-cross-precheck\"") >= 0 &&
+                find(out2[..], "\"zeroVcruntime140\":true") >= 0,
+                "verify-win-pe produces Tier-1 cross-precheck report");
+
+    // Regression: 3-char non-PE files inside an extracted archive must NOT match `.exe`/`.dll` (nm.len - 4 == -1)
+    var zip_p: u8[>..] = [];
+    if env_manager::find_bin("zip", zip_p) {
+        let zsrc = str(tmp[..], "/zsrc");
+        let _ = make_dir(zsrc[..]);
+        let _ = write_file(str(zsrc[..], "/foo")[..], "not-a-pe");
+        let _ = write_file(str(zsrc[..], "/app.exe")[..], "MZ_SYNTHETIC_APP");
+        let zfile = str(tmp[..], "/bundle.zip");
+        var zargs: u8[>..] = [];
+        k3s_admin::push_arg(zargs, "-q"); k3s_admin::push_arg(zargs, "-j");
+        k3s_admin::push_arg(zargs, zfile[..]);
+        k3s_admin::push_arg(zargs, str(zsrc[..], "/foo")[..]);
+        k3s_admin::push_arg(zargs, str(zsrc[..], "/app.exe")[..]);
+        var zso: u8[>..] = []; var zse: u8[>..] = [];
+        if k3s_admin::run_bin(zip_p[..], zargs[..], "", zso, zse, 5000) == 0 && file_exists(zfile[..]) {
+            assert_true(vm_iac::vm_verify_win_pe_json(db, zfile[..], "", "", out2) == 200 &&
+                        find(out2[..], "app.exe") >= 0 && find(out2[..], "/foo\"") < 0,
+                        "verify-win-pe ignores 3-char non-PE filenames in extracted archives");
+        }
+    }
+
+    print("[PASS] v0.6 optimizations (cloudimg+SSH+seed, macOS RAM guard, hash decouple, rm/gc/logs, rust-cross probe, init-windows & verify-win-pe)");
+}
+
 fn main() {
     test_runner_match_domain();
     test_resource_budget_domain();
     test_vm_fsm_domain();
     test_release_policy_domain();
     test_vm_as_code();
+    test_v06_optimizations();
     test_store_infra_and_live_api();
     print("=== ALL LOCAL CROSS-PLATFORM BUILD TESTS PASSED ===");
 }
