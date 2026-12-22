@@ -11,6 +11,7 @@ import kboot_ddd;
 import kboot_orm;
 import src.logger;
 import .state_store;
+import .process_guard;
 
 struct ProjectRecord {
     id: i64 = 0,
@@ -166,6 +167,8 @@ fn open_build_db_at(path: const u8[:]) -> kboot_orm::Db, kboot_ddd::DomainError 
     ddl.append("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
     ddl.append("CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, repo TEXT NOT NULL DEFAULT '', root_dir TEXT NOT NULL, workflow_path TEXT NOT NULL DEFAULT '.github/workflows/cross-build.yml', version_source TEXT NOT NULL DEFAULT '', last_version TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL DEFAULT 0);");
     ddl.append("CREATE TABLE IF NOT EXISTS build_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', git_ref TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT 'candidate', targets_csv TEXT NOT NULL DEFAULT '', concurrency INTEGER NOT NULL DEFAULT 2, run_tests INTEGER NOT NULL DEFAULT 1, code_sign INTEGER NOT NULL DEFAULT 0, auto_release INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'running', exit_code INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0, started_at_ms INTEGER NOT NULL DEFAULT 0, finished_at_ms INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS build_run_owners (run_id INTEGER PRIMARY KEY, owner_pid INTEGER NOT NULL CHECK(owner_pid>0));");
+    ddl.append("CREATE TRIGGER IF NOT EXISTS release_build_owner AFTER UPDATE OF status ON build_runs WHEN NEW.status <> 'running' BEGIN DELETE FROM build_run_owners WHERE run_id=NEW.id; END;");
     ddl.append("CREATE TABLE IF NOT EXISTS build_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, job_key TEXT NOT NULL, target_id TEXT NOT NULL DEFAULT '', stage INTEGER NOT NULL DEFAULT 0, runner_id TEXT NOT NULL DEFAULT '', needs_csv TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', exit_code INTEGER NOT NULL DEFAULT 0, last_step_idx INTEGER NOT NULL DEFAULT 0, started_at_ms INTEGER NOT NULL DEFAULT 0, finished_at_ms INTEGER NOT NULL DEFAULT 0);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_build_jobs_run ON build_jobs(run_id, id);");
     ddl.append("CREATE TABLE IF NOT EXISTS build_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, job_key TEXT NOT NULL DEFAULT '', step_name TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'info', ts_ms INTEGER NOT NULL DEFAULT 0, line TEXT NOT NULL);");
@@ -275,20 +278,23 @@ fn create_build_run(db: const kboot_orm::Db&, r: const BuildRunRecord&) -> i64 {
     let sql = "INSERT INTO build_runs(project, version, git_ref, mode, targets_csv, concurrency, run_tests, code_sign, auto_release, status, exit_code, cancel_requested, started_at_ms, finished_at_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0)";
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return -1; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, r.project[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, r.version[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, r.git_ref[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 4, r.mode[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 5, r.targets_csv[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 6, r.concurrency);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 7, if r.run_tests { 1 } else { 0 });
-    let _ = kboot_orm::sqlite_bind_int(stmt, 8, if r.code_sign { 1 } else { 0 });
-    let _ = kboot_orm::sqlite_bind_int(stmt, 9, if r.auto_release { 1 } else { 0 });
-    let _ = kboot_orm::sqlite_bind_text(stmt, 10, if r.status.len > 0 { r.status[..] } else { "running" });
-    let _ = kboot_orm::sqlite_bind_int(stmt, 11, kboot_ddd::now_ms());
+    if kboot_orm::sqlite_bind_text(stmt, 1, r.project[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 2, r.version[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 3, r.git_ref[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 4, r.mode[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 5, r.targets_csv[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(stmt, 6, r.concurrency) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(stmt, 7, if r.run_tests { 1 } else { 0 }) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(stmt, 8, if r.code_sign { 1 } else { 0 }) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(stmt, 9, if r.auto_release { 1 } else { 0 }) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 10, if r.status.len > 0 { r.status[..] } else { "running" }) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(stmt, 11, kboot_ddd::now_ms()) != kboot_orm::SQLITE_OK {
+        kboot_orm::sqlite_finalize(stmt);
+        return -1;
+    }
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return -1; }
+    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { return -1; }
     let id_s, ierr = kboot_orm::db_prepare(db, "SELECT last_insert_rowid()");
     if kboot_ddd::is_err(ierr) { return -1; }
     var rid: i64 = -1;
@@ -297,15 +303,36 @@ fn create_build_run(db: const kboot_orm::Db&, r: const BuildRunRecord&) -> i64 {
     return rid;
 }
 
-fn finish_build_run(db: const kboot_orm::Db&, run_id: i64, status: const u8[:], exit_code: i32) {
-    let stmt, err = kboot_orm::db_prepare(db, "UPDATE build_runs SET status = ?, exit_code = ?, finished_at_ms = ? WHERE id = ?");
-    if kboot_ddd::is_err(err) { return; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, status);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 2, exit_code);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 3, kboot_ddd::now_ms());
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, run_id);
-    let _ = kboot_orm::sqlite_step(stmt);
-    kboot_orm::sqlite_finalize(stmt);
+// One SQL statement resolves a late cancellation and refuses false success
+// if a checkpoint write failed or the scheduler exhausted its wave budget.
+fn finish_build_run(db: const kboot_orm::Db&, run_id: i64, status: const u8[:], exit_code: i32) -> bool {
+    let sql = """
+        UPDATE build_runs
+        SET status = CASE
+                WHEN cancel_requested = 1 THEN 'cancelled'
+                WHEN ?1 = 'succeeded' AND (
+                    NOT EXISTS(SELECT 1 FROM build_jobs WHERE run_id = ?4) OR
+                    EXISTS(SELECT 1 FROM build_jobs WHERE run_id = ?4 AND status <> 'succeeded')
+                ) THEN 'failed'
+                ELSE ?1 END,
+            exit_code = CASE
+                WHEN cancel_requested = 1 THEN 130
+                WHEN ?1 = 'succeeded' AND (
+                    NOT EXISTS(SELECT 1 FROM build_jobs WHERE run_id = ?4) OR
+                    EXISTS(SELECT 1 FROM build_jobs WHERE run_id = ?4 AND status <> 'succeeded')
+                ) THEN 1
+                ELSE ?2 END,
+            finished_at_ms = ?3
+        WHERE id = ?4 AND status = 'running'
+    """;
+    let stmt, err = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    return kboot_orm::sqlite_bind_text(stmt, 1, status) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 2, exit_code) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 3, kboot_ddd::now_ms()) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 4, run_id) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) == 1;
 }
 
 fn request_build_cancel(db: const kboot_orm::Db&, run_id: i64) -> bool {
@@ -314,7 +341,7 @@ fn request_build_cancel(db: const kboot_orm::Db&, run_id: i64) -> bool {
     let _ = kboot_orm::sqlite_bind_int(stmt, 1, run_id);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    return rc == kboot_orm::SQLITE_DONE;
+    return rc == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) == 1;
 }
 
 fn is_build_cancelled(db: const kboot_orm::Db&, run_id: i64) -> bool {
@@ -327,15 +354,95 @@ fn is_build_cancelled(db: const kboot_orm::Db&, run_id: i64) -> bool {
     return res;
 }
 
-// Mark any previously running builds as `interrupted` after host/process restart so user can resume them.
+// Call only inside a write transaction. BEGIN IMMEDIATE serializes ownership,
+// checkpoint resets, and recovery with respect to the scheduler.
+fn claim_run(db: const kboot_orm::Db&, run_id: i64) -> bool {
+    let pid = process_guard::c_getpid();
+    if pid <= 0 { return false; }
+    let sql = str("INSERT INTO build_run_owners(run_id, owner_pid) VALUES(", run_id, ",", pid, ")");
+    return !kboot_ddd::is_err(kboot_orm::db_exec(db, sql[..])) && kboot_orm::sqlite_changes(db.handle) == 1;
+}
+
+fn count_jobs(db: const kboot_orm::Db&, run_id: i64, running_only: bool) -> i64 {
+    let sql = if running_only {
+        "SELECT COUNT(*) FROM build_jobs WHERE run_id = ? AND status = 'running'"
+    } else {
+        "SELECT COUNT(*) FROM build_jobs WHERE run_id = ? AND status <> 'succeeded'"
+    };
+    let stmt, err = kboot_orm::db_prepare(db, sql[..]);
+    if kboot_ddd::is_err(err) { return -1; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_bind_int(stmt, 1, run_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW { return -1; }
+    return kboot_orm::sqlite_col_int(stmt, 0);
+}
+
+fn reset_failed_jobs(db: const kboot_orm::Db&, run_id: i64, reset_n: i64&) -> i32 {
+    let sql = str("UPDATE build_runs SET status='running', exit_code=0, cancel_requested=0, finished_at_ms=0 WHERE id=", run_id,
+                  " AND status IN ('failed','cancelled','interrupted')");
+    if kboot_ddd::is_err(kboot_orm::db_exec(db, sql[..])) { return 500; }
+    if kboot_orm::sqlite_changes(db.handle) != 1 {
+        var rec = BuildRunRecord { .. };
+        return if find_build_run(db, run_id, rec) { 409 } else { 404 };
+    }
+    reset_n = count_jobs(db, run_id, false);
+    if reset_n < 0 { return 500; }
+    if reset_n == 0 { return 409; }
+    let reset = str("UPDATE build_jobs SET status='pending', exit_code=0, started_at_ms=0, finished_at_ms=0 WHERE run_id=",
+                    run_id, " AND status <> 'succeeded'");
+    if kboot_ddd::is_err(kboot_orm::db_exec(db, reset[..])) || kboot_orm::sqlite_changes(db.handle) != reset_n ||
+       !claim_run(db, run_id) { return 500; }
+    return 200;
+}
+
+fn retry_build_run(db: const kboot_orm::Db&, run_id: i64, reset_n: i64&) -> i32 {
+    if kboot_ddd::is_err(kboot_orm::db_begin(db)) { return 500; }
+    let code = reset_failed_jobs(db, run_id, reset_n);
+    if code == 200 && !kboot_ddd::is_err(kboot_orm::db_commit(db)) { return 200; }
+    let _ = kboot_orm::db_rollback(db);
+    return if code == 200 { 500 } else { code };
+}
+
+fn find_orphaned_runs(db: const kboot_orm::Db&, orphaned: i64[>..]&) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT r.id, COALESCE(o.owner_pid,0) FROM build_runs r LEFT JOIN build_run_owners o ON o.run_id=r.id WHERE r.status='running'");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    var rc = kboot_orm::sqlite_step(stmt);
+    while rc == kboot_orm::SQLITE_ROW {
+        let pid = kboot_orm::sqlite_col_int(stmt, 1);
+        if pid < 0 || pid > 2147483647 { return false; }
+        // Old schemas have no owner. A second console must leave live workers alone.
+        if pid == 0 || (pid > 1 && !process_guard::pid_alive(pid as i32)) {
+            orphaned.push(kboot_orm::sqlite_col_int(stmt, 0));
+        }
+        rc = kboot_orm::sqlite_step(stmt);
+    }
+    return rc == kboot_orm::SQLITE_DONE;
+}
+
+fn interrupt_orphans(db: const kboot_orm::Db&) -> i64 {
+    var orphaned: i64[>..] = [];
+    if !find_orphaned_runs(db, orphaned) { return -1; }
+    for i in orphaned.len {
+        let id = orphaned[i];
+        let expected = count_jobs(db, id, true);
+        let children = str("UPDATE build_jobs SET status='interrupted' WHERE status='running' AND run_id=", id);
+        if expected < 0 || kboot_ddd::is_err(kboot_orm::db_exec(db, children[..])) ||
+           kboot_orm::sqlite_changes(db.handle) != expected { return -1; }
+        let parent = str("UPDATE build_runs SET status='interrupted', finished_at_ms=", kboot_ddd::now_ms(),
+                         " WHERE status='running' AND id=", id);
+        if kboot_ddd::is_err(kboot_orm::db_exec(db, parent[..])) ||
+           kboot_orm::sqlite_changes(db.handle) != 1 { return -1; }
+    }
+    return orphaned.len;
+}
+
 fn recover_interrupted_runs(db: const kboot_orm::Db&) -> i64 {
-    let _ = kboot_orm::db_exec(db, "UPDATE build_jobs SET status = 'interrupted' WHERE status = 'running'; UPDATE build_runs SET status = 'interrupted' WHERE status = 'running';");
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT changes()");
-    if kboot_ddd::is_err(err) { return 0; }
-    var n: i64 = 0;
-    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW { n = kboot_orm::sqlite_col_int(stmt, 0); }
-    kboot_orm::sqlite_finalize(stmt);
-    return n;
+    if kboot_ddd::is_err(kboot_orm::db_begin(db)) { return -1; }
+    let result = interrupt_orphans(db);
+    if result >= 0 && !kboot_ddd::is_err(kboot_orm::db_commit(db)) { return result; }
+    let _ = kboot_orm::db_rollback(db);
+    return -1;
 }
 
 fn list_build_runs(db: const kboot_orm::Db&, limit: i32, out: BuildRunRecord[>..]&) {
@@ -380,16 +487,19 @@ fn create_build_job(db: const kboot_orm::Db&, j: const BuildJobRecord&) -> i64 {
     let sql = "INSERT INTO build_jobs(run_id, job_key, target_id, stage, runner_id, needs_csv, status, exit_code, last_step_idx, started_at_ms, finished_at_ms) VALUES(?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)";
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return -1; }
-    let _ = kboot_orm::sqlite_bind_int(stmt, 1, j.run_id);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, j.job_key[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, j.target_id[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, j.stage);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 5, j.runner_id[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 6, j.needs_csv[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 7, if j.status.len > 0 { j.status[..] } else { "pending" });
+    if kboot_orm::sqlite_bind_int(stmt, 1, j.run_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 2, j.job_key[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 3, j.target_id[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(stmt, 4, j.stage) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 5, j.runner_id[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 6, j.needs_csv[..]) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(stmt, 7, if j.status.len > 0 { j.status[..] } else { "pending" }) != kboot_orm::SQLITE_OK {
+        kboot_orm::sqlite_finalize(stmt);
+        return -1;
+    }
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return -1; }
+    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { return -1; }
     let id_s, ierr = kboot_orm::db_prepare(db, "SELECT last_insert_rowid()");
     if kboot_ddd::is_err(ierr) { return -1; }
     var jid: i64 = -1;
@@ -398,22 +508,21 @@ fn create_build_job(db: const kboot_orm::Db&, j: const BuildJobRecord&) -> i64 {
     return jid;
 }
 
-fn update_build_job(db: const kboot_orm::Db&, job_id: i64, status: const u8[:], exit_code: i32, step_idx: i32) {
-    let now = kboot_ddd::now_ms();
+fn update_build_job(db: const kboot_orm::Db&, job_id: i64, status: const u8[:], exit_code: i32, step_idx: i32) -> bool {
     let sql = if status == "running" {
-        "UPDATE build_jobs SET status = ?, exit_code = ?, last_step_idx = ?, started_at_ms = CASE WHEN started_at_ms = 0 THEN ? ELSE started_at_ms END WHERE id = ?"
+        "UPDATE build_jobs SET status = ?, exit_code = ?, last_step_idx = ?, started_at_ms = ? WHERE id = ? AND status = 'pending' AND EXISTS (SELECT 1 FROM build_runs WHERE id = build_jobs.run_id AND status = 'running' AND cancel_requested=0)"
     } else {
-        "UPDATE build_jobs SET status = ?, exit_code = ?, last_step_idx = ?, finished_at_ms = ? WHERE id = ?"
+        "UPDATE build_jobs SET status = ?, exit_code = ?, last_step_idx = ?, finished_at_ms = ? WHERE id = ? AND status IN ('pending','running')"
     };
     let stmt, err = kboot_orm::db_prepare(db, sql);
-    if kboot_ddd::is_err(err) { return; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, status);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 2, exit_code);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 3, step_idx);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, now);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 5, job_id);
-    let _ = kboot_orm::sqlite_step(stmt);
-    kboot_orm::sqlite_finalize(stmt);
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    return kboot_orm::sqlite_bind_text(stmt, 1, status) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 2, exit_code) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 3, step_idx) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 4, kboot_ddd::now_ms()) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_bind_int(stmt, 5, job_id) == kboot_orm::SQLITE_OK &&
+           kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) == 1;
 }
 
 fn list_build_jobs(db: const kboot_orm::Db&, run_id: i64, out: BuildJobRecord[>..]&) {

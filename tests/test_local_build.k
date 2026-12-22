@@ -696,7 +696,85 @@ fn test_v06_optimizations() {
     print("[PASS] v0.6 optimizations (cloudimg+SSH+seed, macOS RAM guard, hash decouple, rm/gc/logs, rust-cross probe, init-windows & verify-win-pe)");
 }
 
+// The triggers exercise actual sqlite3_step errors and silent RAISE(IGNORE) writes.
+fn fixture_sql(db: const kboot_orm::Db&, sql: const u8[:]) {
+    assert_true(!kboot_ddd::is_err(kboot_orm::db_exec(db, sql)), sql);
+}
+
+fn test_durable_admission() {
+    var dir: u8[>..] = [];
+    assert_true(create_temp_dir("kact-tx-", dir), "create admission test directory");
+    defer assert_true(remove_dir_all(dir[..]), "remove admission test files");
+    let path = str(dir[..], "/build.db");
+    assert_true(setenv("KACT_BUILD_DB", path[..]), "isolate admission test store");
+    var db, err = build_store::open_build_db_at(path[..]);
+    assert_true(!kboot_ddd::is_err(err), "open WAL database");
+    defer kboot_orm::db_close(db);
+    var out: u8[>..] = [];
+    var runs: build_store::BuildRunRecord[>..] = [];
+    var jobs: build_store::BuildJobRecord[>..] = [];
+    fixture_sql(db, "CREATE TRIGGER reject_job BEFORE INSERT ON build_jobs WHEN NEW.stage=1 BEGIN SELECT RAISE(ABORT,'reject stage 1'); END;");
+    let rc = build_orchestrator::start_cross_build_json("test", "1", "main", "candidate", "linux-x64", 1, true, false, false, true, dir[..], out);
+    assert_true(rc == 500, "failed second insert rejects the whole build");
+    build_store::list_build_runs(db, 8, runs);
+    build_store::list_build_jobs(db, 1, jobs);
+    assert_true(runs.len == 0 && jobs.len == 0, "no partial run or jobs after rollback");
+    fixture_sql(db, "DROP TRIGGER reject_job; CREATE TRIGGER ignore_job BEFORE INSERT ON build_jobs WHEN NEW.stage=1 BEGIN SELECT RAISE(IGNORE); END;");
+    out.clear();
+    assert_true(build_orchestrator::start_cross_build_json("test", "1", "main", "candidate", "linux-x64", 1, true, false, false, true, dir[..], out) == 500,
+                "ignored write cannot reuse last_insert_rowid");
+    fixture_sql(db, "DROP TRIGGER ignore_job;");
+    build_store::list_build_runs(db, 8, runs);
+    assert_true(runs.len == 0, "ignored write rolled back");
+    out.clear();
+    assert_true(build_orchestrator::start_cross_build_json("test", "1", "main", "candidate", "not-a-target", 1, true, false, false, true, dir[..], out) == 400,
+                "a build without any recognized target is invalid");
+    assert_true(!build_store::request_build_cancel(db, 999), "cannot cancel a missing run");
+
+    let run = build_store::BuildRunRecord { project: "test", status: "running", .. };
+    let id = build_store::create_build_run(db, run);
+    let job = build_store::BuildJobRecord { run_id: id, job_key: "build", status: "running", .. };
+    assert_true(id > 0 && build_store::create_build_job(db, job) > 0, "seed run and running job");
+    out.clear();
+    assert_true(build_orchestrator::retry_failed_run_json(id, dir[..], true, out) == 409, "retry cannot claim an active run");
+    fixture_sql(db, "CREATE TRIGGER reject_recovery BEFORE UPDATE OF status ON build_runs BEGIN SELECT RAISE(ABORT,'stop recovery'); END;");
+    assert_true(build_store::recover_interrupted_runs(db) < 0, "recovery cannot silently succeed after a failed update");
+    build_store::list_build_jobs(db, id, jobs);
+    assert_true(jobs.len == 1 && jobs[0].status[..] == "running", "failed recovery rolled back children");
+    fixture_sql(db, "DROP TRIGGER reject_recovery;");
+    assert_true(build_store::recover_interrupted_runs(db) == 1 && build_store::recover_interrupted_runs(db) == 0, "recovery is idempotent");
+    fixture_sql(db, "CREATE TRIGGER reject_retry BEFORE UPDATE OF status ON build_jobs BEGIN SELECT RAISE(ABORT,'stop reset'); END;");
+    out.clear();
+    assert_true(build_orchestrator::retry_failed_run_json(id, dir[..], true, out) == 500, "retry fails on storage failure");
+    var stored = build_store::BuildRunRecord { .. };
+    assert_true(build_store::find_build_run(db, id, stored) && stored.status[..] == "interrupted", "failed retry releases its claim");
+    build_store::list_build_jobs(db, id, jobs);
+    assert_true(jobs.len == 1 && jobs[0].status[..] == "interrupted", "failed retry preserves child checkpoints");
+    fixture_sql(db, "DROP TRIGGER reject_retry;");
+    var reset_count: i64 = 0;
+    assert_true(build_store::retry_build_run(db, id, reset_count) == 200 && reset_count == 1, "first retry owns the run");
+    assert_true(build_store::retry_build_run(db, id, reset_count) == 409, "duplicate retry is rejected");
+    assert_true(build_store::recover_interrupted_runs(db) == 0, "an active process survives concurrent console startup");
+    assert_true(build_store::finish_build_run(db, id, "succeeded", 0), "complete worker");
+    assert_true(build_store::find_build_run(db, id, stored) && stored.status[..] == "failed" && stored.exit_code != 0,
+                "partial checkpoints cannot be published as success");
+    assert_true(!build_store::finish_build_run(db, id, "succeeded", 0) && !build_store::request_build_cancel(db, id),
+                "stale completion or cancellation cannot overwrite terminal state");
+    assert_true(build_store::retry_build_run(db, id, reset_count) == 200 && build_store::request_build_cancel(db, id),
+                "retry after failure accepts a cancellation");
+    assert_true(!build_store::update_build_job(db, jobs[0].id, "running", 0, 1), "claim after cancellation denied");
+    assert_true(build_store::finish_build_run(db, id, "succeeded", 0) && build_store::find_build_run(db, id, stored) &&
+                stored.status[..] == "cancelled" && stored.exit_code == 130, "a late cancellation wins a completion race");
+    var script: u8[>..] = [];
+    assert_true(!build_orchestrator::resolve_job_script(dir[..], "absent.yml", "build-darwin-arm64", script),
+                "missing steps are never substituted with a successful command");
+    assert_true(!build_orchestrator::resolve_job_script(dir[..], "absent.yml", "../escape", script),
+                "reject invalid job keys");
+    print("[PASS] atomic plan, retry, cancellation and recovery under SQLite faults");
+}
+
 fn main() {
+    test_durable_admission();
     test_runner_match_domain();
     test_resource_budget_domain();
     test_vm_fsm_domain();

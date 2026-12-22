@@ -1411,13 +1411,23 @@ fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv:
     let eff_h = if host.len > 0 { host } else { "127.0.0.1" };
     let lfd = net::listen_tcp(eff_h, port);
     if lfd <= 0 { return false; }
-    let cslot = cancel_slot_alloc();
     var db_p: u8[>..] = [];
     build_store::resolve_build_db_path(db_p);
     var bdb, berr = build_store::open_build_db_at(db_p[..]);
-    if !kboot_ddd::is_err(berr) {
-        let _ = build_store::recover_interrupted_runs(bdb);
-        kboot_orm::db_close(bdb);
+    if kboot_ddd::is_err(berr) {
+        net::close(lfd);
+        return false;
+    }
+    let recovered = build_store::recover_interrupted_runs(bdb);
+    kboot_orm::db_close(bdb);
+    if recovered < 0 {
+        net::close(lfd);
+        return false;
+    }
+    let cslot = cancel_slot_alloc();
+    if cslot < 0 {
+        net::close(lfd);
+        return false;
     }
     let cfg = ControlServerCfg {
         host: kboot_ddd::clip(eff_h, 63),

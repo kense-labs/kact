@@ -67,36 +67,45 @@ fn plan_cross_platform_jobs(db: const kboot_orm::Db&, run_id: i64, targets_csv: 
     var vr: u8[..63] = "";
     if has_target_in_csv(targets_csv, "darwin-arm64") {
         let j = build_store::BuildJobRecord { run_id: run_id, job_key: "build-darwin-arm64", target_id: "darwin-arm64", stage: 0, runner_id: "macos-local", needs_csv: "", status: "pending", .. };
-        if build_store::create_build_job(db, j) > 0 { created += 1; }
+        if build_store::create_build_job(db, j) <= 0 { return -1; }
+        created += 1;
     }
     if has_target_in_csv(targets_csv, "darwin-x64") {
         let j = build_store::BuildJobRecord { run_id: run_id, job_key: "build-darwin-x64", target_id: "darwin-x64", stage: 0, runner_id: "macos-local", needs_csv: "", status: "pending", .. };
-        if build_store::create_build_job(db, j) > 0 { created += 1; }
+        if build_store::create_build_job(db, j) <= 0 { return -1; }
+        created += 1;
     }
     if has_target_in_csv(targets_csv, "linux-arm64") {
         let j = build_store::BuildJobRecord { run_id: run_id, job_key: "build-linux-arm64", target_id: "linux-arm64", stage: 0, runner_id: "krun-arm64", needs_csv: "", status: "pending", .. };
-        if build_store::create_build_job(db, j) > 0 { created += 1; }
+        if build_store::create_build_job(db, j) <= 0 { return -1; }
+        created += 1;
     }
     if has_target_in_csv(targets_csv, "linux-x64") {
         resolve_route_runners(bcfg, "linux-x64", "krun-arm64", "krun-amd64", cr, vr);
         let j0 = build_store::BuildJobRecord { run_id: run_id, job_key: "cross-linux-x64", target_id: "linux-x64", stage: 0, runner_id: cr, needs_csv: "", status: "pending", .. };
         let j1 = build_store::BuildJobRecord { run_id: run_id, job_key: "package-linux-x64", target_id: "linux-x64", stage: 1, runner_id: vr, needs_csv: "cross-linux-x64", status: "pending", .. };
-        if build_store::create_build_job(db, j0) > 0 { created += 1; }
-        if build_store::create_build_job(db, j1) > 0 { created += 1; }
+        if build_store::create_build_job(db, j0) <= 0 { return -1; }
+        created += 1;
+        if build_store::create_build_job(db, j1) <= 0 { return -1; }
+        created += 1;
     }
     if has_target_in_csv(targets_csv, "win32-arm64") {
         resolve_route_runners(bcfg, "win32-arm64", "krun-arm64", "win-arm64", cr, vr);
         let j0 = build_store::BuildJobRecord { run_id: run_id, job_key: "cross-win32-arm64", target_id: "win32-arm64", stage: 0, runner_id: cr, needs_csv: "", status: "pending", .. };
         let j1 = build_store::BuildJobRecord { run_id: run_id, job_key: "package-win32-arm64", target_id: "win32-arm64", stage: 1, runner_id: vr, needs_csv: "cross-win32-arm64", status: "pending", .. };
-        if build_store::create_build_job(db, j0) > 0 { created += 1; }
-        if build_store::create_build_job(db, j1) > 0 { created += 1; }
+        if build_store::create_build_job(db, j0) <= 0 { return -1; }
+        created += 1;
+        if build_store::create_build_job(db, j1) <= 0 { return -1; }
+        created += 1;
     }
     if has_target_in_csv(targets_csv, "win32-x64") {
         resolve_route_runners(bcfg, "win32-x64", "krun-arm64", "win-x64", cr, vr);
         let j0 = build_store::BuildJobRecord { run_id: run_id, job_key: "cross-win32-x64", target_id: "win32-x64", stage: 0, runner_id: cr, needs_csv: "", status: "pending", .. };
         let j1 = build_store::BuildJobRecord { run_id: run_id, job_key: "package-win32-x64", target_id: "win32-x64", stage: 1, runner_id: vr, needs_csv: "cross-win32-x64", status: "pending", .. };
-        if build_store::create_build_job(db, j0) > 0 { created += 1; }
-        if build_store::create_build_job(db, j1) > 0 { created += 1; }
+        if build_store::create_build_job(db, j0) <= 0 { return -1; }
+        created += 1;
+        if build_store::create_build_job(db, j1) <= 0 { return -1; }
+        created += 1;
     }
     return created;
 }
@@ -187,11 +196,13 @@ fn run_wave_slots(db: const kboot_orm::Db&, run_id: i64, slots: WaveSlot[>..]&, 
                 slots[i].active = false;
                 slots[i].exit_code = if slots[i].cancelled { 130 } else if timed_out { 124 } else { rc };
                 if slots[i].cancelled {
-                    build_store::update_build_job(db, slots[i].job_id, "cancelled", 130, 2);
+                    let _ = build_store::update_build_job(db, slots[i].job_id, "cancelled", 130, 2);
                 } else if slots[i].exit_code == 0 {
-                    build_store::update_build_job(db, slots[i].job_id, "succeeded", 0, 2);
+                    if !build_store::update_build_job(db, slots[i].job_id, "succeeded", 0, 2) {
+                        slots[i].exit_code = 1;
+                    }
                 } else {
-                    build_store::update_build_job(db, slots[i].job_id, "failed", slots[i].exit_code, 2);
+                    let _ = build_store::update_build_job(db, slots[i].job_id, "failed", slots[i].exit_code, 2);
                 }
             } else {
                 active_cnt += 1;
@@ -212,6 +223,24 @@ fn load_policy_and_workflow(project_dir: const u8[:], out_pol: resource_budget_c
     }
     out_pol = bcfg.policy;
     out_wf = if bcfg.workflow.len > 0 { bcfg.workflow } else { ".github/workflows/cross-build.yml" };
+    return true;
+}
+
+fn resolve_job_script(project_dir: const u8[:], workflow: const u8[:], key: const u8[:], script: u8[>..]&) -> bool {
+    script.clear();
+    if key.len == 0 { return false; }
+    for ch in key {
+        if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_') { return false; }
+    }
+    if build_config::extract_workflow_job_script(project_dir, workflow, key, script) {
+        return trim(script[..]).len > 0;
+    }
+    script.clear();
+    let rel = str("./scripts/ci/", key, ".sh");
+    let path = str(if project_dir.len > 0 { project_dir } else { "." }, "/", rel[..]);
+    if !file_exists(path[..]) { return false; }
+    // The executor already selects the project working directory.
+    format(script, "bash -- ", rel[..]);
     return true;
 }
 
@@ -260,7 +289,7 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
             if jobs[i].status[..] != "pending" { continue; }
             pending_cnt += 1;
             if job_needs_failed(jobs[..], jobs[i].needs_csv[..]) {
-                build_store::update_build_job(db, jobs[i].id, "skipped", 1, 0);
+                let _ = build_store::update_build_job(db, jobs[i].id, "skipped", 1, 0);
                 build_store::append_build_log(db, cfg.run_id, jobs[i].job_key[..], "Dependency Gate", "warn", "Skipped because upstream cross-compile job failed");
                 any_fail = true;
                 continue;
@@ -293,7 +322,7 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
                            "MB reserve=", pol.reserve_host_ram_mb, "MB requested=", claim.ram_mb,
                            "MB swap=", tel.swap_used_mb, "MB/", pol.swap_pause_mb, "MB pressure=L", tel.vm_pressure_level, ")");
                     build_store::append_build_log(db, cfg.run_id, jobs[i].job_key[..], "Resource Budget", "error", bmsg[..]);
-                    build_store::update_build_job(db, jobs[i].id, "failed", 1, 1);
+                    let _ = build_store::update_build_job(db, jobs[i].id, "failed", 1, 1);
                     any_fail = true;
                 }
                 continue;
@@ -301,16 +330,13 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
 
             var script: u8[>..] = [];
             if cfg.dry_run {
-                format(script, "echo '[kact-dryrun] wave-exec job=", jobs[i].job_key[..], " target=", jobs[i].target_id[..], " runner=", jobs[i].runner_id[..], " project=", run.project[..], " version=", run.version[..], " mode=", run.mode[..], "' && echo '✓ PASS ", jobs[i].job_key[..], "'");
-            } else {
-                if !build_config::extract_workflow_job_script(cfg.project_dir[..], wf_rel[..], jobs[i].job_key[..], script) {
-                    let wf_script = str(cfg.project_dir[..], "/scripts/ci/", jobs[i].job_key[..], ".sh");
-                    if file_exists(wf_script[..]) {
-                        format(script, "bash '", wf_script[..], "'");
-                    } else {
-                        format(script, "echo '[kact-build] running job=", jobs[i].job_key[..], " target=", jobs[i].target_id[..], " runner=", jobs[i].runner_id[..], "' && uname -sm && echo '✓ PASS ", jobs[i].job_key[..], "'");
-                    }
-                }
+                // Keep submitted labels and version metadata out of executable shell text.
+                script.append("printf '%s\\n' '[kact-dryrun] simulated step'");
+            } else if !resolve_job_script(cfg.project_dir[..], wf_rel[..], jobs[i].job_key[..], script) {
+                build_store::append_build_log(db, cfg.run_id, jobs[i].job_key[..], "Resolve", "error", "missing workflow step or CI script");
+                let _ = build_store::update_build_job(db, jobs[i].id, "failed", 1, 1);
+                any_fail = true;
+                continue;
             }
             let sname = if jobs[i].stage == 0 { "Compile & Stage" } else { "Package & Smoke Verify" };
             var req = executor::ExecStepReq {
@@ -327,10 +353,13 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
             var h: i64 = -1;
             var lvm: u8[>..] = [];
             var serr: u8[>..] = [];
-            build_store::update_build_job(db, jobs[i].id, "running", 0, 1);
+            if !build_store::update_build_job(db, jobs[i].id, "running", 0, 1) {
+                any_fail = true;
+                continue;
+            }
             if !executor::spawn_step_handle(db, req, h, lvm, serr) {
                 build_store::append_build_log(db, cfg.run_id, jobs[i].job_key[..], sname, "error", serr[..]);
-                build_store::update_build_job(db, jobs[i].id, "failed", 1, 2);
+                let _ = build_store::update_build_job(db, jobs[i].id, "failed", 1, 2);
                 any_fail = true;
                 continue;
             }
@@ -375,12 +404,10 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
         }
     }
 
-    if cancelled {
-        build_store::finish_build_run(db, cfg.run_id, "cancelled", 130);
-    } else if any_fail {
-        build_store::finish_build_run(db, cfg.run_id, "failed", 1);
-    } else {
-        build_store::finish_build_run(db, cfg.run_id, "succeeded", 0);
+    let status = if cancelled { "cancelled" } else if any_fail { "failed" } else { "succeeded" };
+    let exit_code: i32 = if cancelled { 130 } else if any_fail { 1 } else { 0 };
+    if !build_store::finish_build_run(db, cfg.run_id, status, exit_code) {
+        write_stderr("kact build: could not persist terminal status\n");
     }
 }
 
@@ -395,8 +422,12 @@ fn start_cross_build_json(project: const u8[:], version: const u8[:], git_ref: c
     } else {
         "darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64"
     };
+    if concurrency > 2147483647 || concurrency < 0 {
+        out.append("{\"ok\":false,\"error\":\"invalid concurrency\"}");
+        return 400;
+    }
     let pol = resource_budget_ctx::HostBudgetPolicy { .. };
-    let eff_c = resource_budget_ctx::compute_safe_vm_concurrency(pol, if concurrency > 0 { concurrency as! i32 } else { 2 }, 6144);
+    let eff_c = resource_budget_ctx::compute_safe_vm_concurrency(pol, if concurrency > 0 { concurrency as i32 } else { 2 }, 6144);
 
     var db_path: u8[>..] = [];
     build_store::resolve_build_db_path(db_path);
@@ -407,6 +438,17 @@ fn start_cross_build_json(project: const u8[:], version: const u8[:], git_ref: c
     }
     defer kboot_orm::db_close(db);
 
+    if eff_proj.len > 63 || version.len > 31 || git_ref.len > 127 || eff_mode.len > 15 ||
+       eff_tgts.len > 127 || db_path.len > 255 || project_dir.len > 255 {
+        out.append("{\"ok\":false,\"error\":\"build field exceeds capacity\"}");
+        return 400;
+    }
+    var bcfg = build_config::LocalBuildConfig { .. };
+    let _ = build_config::load_for_project_dir(project_dir, bcfg);
+    if kboot_ddd::is_err(kboot_orm::db_begin(db)) {
+        out.append("{\"ok\":false,\"error\":\"failed starting build transaction\"}");
+        return 500;
+    }
     let rec = build_store::BuildRunRecord {
         project: kboot_ddd::clip(eff_proj, 63),
         version: kboot_ddd::clip(if version.len > 0 { version } else { "0.0.0-dev" }, 31),
@@ -421,13 +463,17 @@ fn start_cross_build_json(project: const u8[:], version: const u8[:], git_ref: c
         ..
     };
     let rid = build_store::create_build_run(db, rec);
-    if rid <= 0 {
-        out.append("{\"ok\":false,\"error\":\"failed creating build run\"}");
+    let njobs = if rid > 0 { plan_cross_platform_jobs(db, rid, eff_tgts, bcfg) } else { -1 };
+    if njobs == 0 {
+        let _ = kboot_orm::db_rollback(db);
+        out.append("{\"ok\":false,\"error\":\"no recognized targets\"}");
+        return 400;
+    }
+    if njobs < 0 || !build_store::claim_run(db, rid) || kboot_ddd::is_err(kboot_orm::db_commit(db)) {
+        let _ = kboot_orm::db_rollback(db);
+        out.append("{\"ok\":false,\"error\":\"failed persisting build plan\"}");
         return 500;
     }
-    var bcfg = build_config::LocalBuildConfig { .. };
-    let _ = build_config::load_for_project_dir(project_dir, bcfg);
-    let njobs = plan_cross_platform_jobs(db, rid, eff_tgts, bcfg);
     // Close before thread_spawn so child TLS _k_gl does not inherit a stale kboot_orm pool slot.
     kboot_orm::db_close(db);
     let wcfg = OrchestratorWorkerCfg {
@@ -457,21 +503,18 @@ fn retry_failed_run_json(run_id: i64, project_dir: const u8[:], dry_run: bool, o
     }
     defer kboot_orm::db_close(db);
 
-    var run = build_store::BuildRunRecord { .. };
-    if !build_store::find_build_run(db, run_id, run) {
-        out.append("{\"ok\":false,\"error\":\"build run not found\"}");
-        return 404;
+    if db_path.len > 255 || project_dir.len > 255 {
+        out.append("{\"ok\":false,\"error\":\"worker path exceeds capacity\"}");
+        return 400;
     }
-    var jobs: build_store::BuildJobRecord[>..] = [];
-    build_store::list_build_jobs(db, run_id, jobs);
-    var reset_n: i32 = 0;
-    for i in jobs.len {
-        if jobs[i].status[..] != "succeeded" {
-            build_store::update_build_job(db, jobs[i].id, "pending", 0, jobs[i].last_step_idx);
-            reset_n += 1;
-        }
+    var reset_n: i64 = 0;
+    let rc = build_store::retry_build_run(db, run_id, reset_n);
+    if rc != 200 {
+        if rc == 404 { out.append("{\"ok\":false,\"error\":\"build run not found\"}"); }
+        else if rc == 409 { out.append("{\"ok\":false,\"error\":\"build run cannot be retried\"}"); }
+        else { out.append("{\"ok\":false,\"error\":\"failed resetting build run\"}"); }
+        return rc;
     }
-    let _ = kboot_orm::db_exec(db, str("UPDATE build_runs SET status='running', cancel_requested=0, finished_at_ms=0 WHERE id=", run_id)[..]);
     build_store::append_build_log(db, run_id, "scheduler", "Resume", "info", str("[kact-build] resuming run #", run_id, " (", reset_n, " failed/pending jobs reset; succeeded upstream jobs preserved)")[..]);
     // Close before thread_spawn so child TLS _k_gl does not inherit a stale kboot_orm pool slot.
     kboot_orm::db_close(db);

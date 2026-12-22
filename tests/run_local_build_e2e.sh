@@ -157,7 +157,16 @@ run_one_pass() {
   for _ in $(seq 1 60); do
     local det
     det="$(curl -sf "http://127.0.0.1:$port/api/build/run?id=$rid")"
-    if echo "$det" | grep -q '"status":"succeeded"'; then
+    # A child can complete several waves before the parent. Match its ID and
+    # require every planned child checkpoint before asserting the final SSE.
+    if python3 -c '
+import json,sys
+body = json.load(sys.stdin)
+run, jobs = body["run"], body["jobs"]
+valid = (run["id"] == int(sys.argv[1]) and run["status"] == "succeeded"
+         and len(jobs) == 9 and all(job["status"] == "succeeded" for job in jobs))
+sys.exit(0 if valid else 1)
+' "$rid" <<< "$det"; then
       echo "$det" | grep -q '"cross-linux-x64"' || { echo "FAIL: missing cross-linux-x64 job"; exit 1; }
       echo "$det" | grep -q '"package-win32-x64"' || { echo "FAIL: missing package-win32-x64 job"; exit 1; }
       done=1
@@ -314,7 +323,10 @@ KCLEOF
     multi_os=1
   fi
   local real_out
-  real_out="$("$KACT" build -C "$tmp/real-proj" --project real-proj --release-version 0.1.0 --targets "$real_targets" --wait)"
+  if ! real_out="$("$KACT" build -C "$tmp/real-proj" --project real-proj --release-version 0.1.0 --targets "$real_targets" --wait)"; then
+    printf 'FAIL: native matrix build failed\n%s\n' "$real_out" >&2
+    return 1
+  fi
   echo "$real_out" | grep -q 'REAL_GHA_MACOS=Darwin' || { echo "FAIL: real non-dry-run macOS GHA step output missing: $real_out"; exit 1; }
   [[ -f "$tmp/real-proj/real-artifact.txt" ]] || { echo "FAIL: real-artifact.txt not created by non-dry-run GHA workflow step"; exit 1; }
   if [[ "$multi_os" -eq 1 ]]; then

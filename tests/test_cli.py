@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 import socketserver
 import subprocess
 import tempfile
@@ -20,11 +22,32 @@ class CliTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.wd = self.root / "repo"
         self.wd.mkdir()
-        self.env = dict(os.environ, HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="")
+        self.env = dict(os.environ, KACT_BUILD_DB=str(self.root / "build.db"), HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="")
         self.workflow = self.wd / "workflow.yml"
         self.write_job("echo ready")
         self.args = [str(BIN), "push", "-C", str(self.wd), "-W", self.workflow.name,
                      "-P", "self-hosted=-self-hosted", "--no-cache-server", "-s", "GITHUB_TOKEN="]
+
+    def test_parallel_build_wait_tracks_submission(self):
+        def submit(index):
+            project = f"queued-{index}"
+            command = [str(BIN), "build", "-C", str(self.wd), "--project", project,
+                       "--release-version", "0.1.0", "--targets", "darwin-arm64", "--dry-run", "--wait"]
+            result = subprocess.run(command, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            receipt, snapshot = (json.loads(line) for line in result.stdout.splitlines() if line.startswith("{"))
+            self.assertEqual(snapshot["run"]["id"], receipt["id"])
+            self.assertEqual(snapshot["run"]["project"], project)
+            self.assertEqual(snapshot["run"]["status"], "succeeded")
+            self.assertEqual([job["status"] for job in snapshot["jobs"]], ["succeeded"])
+            return receipt["id"]
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            ids = list(workers.map(submit, range(4)))
+        self.assertEqual(len(set(ids)), 4)
+        with sqlite3.connect(self.env["KACT_BUILD_DB"]) as db:
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("SELECT count(*) FROM build_run_owners").fetchone(), (0,))
 
     def write_job(self, command, job="inspect"):
         self.workflow.write_text(f"on: push\njobs:\n  {job}:\n    runs-on: self-hosted\n"
