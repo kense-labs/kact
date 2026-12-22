@@ -1,18 +1,18 @@
 """Extract the unmodified comparator and checked-index macro emitted by K."""
-import os
+import tempfile
 from pathlib import Path
 import re
 import subprocess
 
 root = Path(".bmc").resolve()
 root.mkdir(exist_ok=True)
-env = dict(os.environ, K_HOME=str(root / "home"))
-subprocess.run(["k", "build", "test_unit_full.k", "-O0", "--no-bce",
-                "-o", str(root / "probe")], env=env, check=True)
-paths = list((root / "home/build/prog").glob("test_unit_full-*/test_unit_full.c"))
-if len(paths) != 1:
-    raise SystemExit(f"Expected one generated translation unit, found {len(paths)}")
-code = paths[0].read_text()
+# Emit a fresh translation unit. No persistent cache glob or unrelated probe
+# can supply the source used by the bounded comparison proof.
+with tempfile.TemporaryDirectory(dir=root) as directory:
+    output = Path(directory) / "test_unit_full.c"
+    subprocess.run(["k", "--offline", "--locked", "--standalone", "-O0", "--no-bce",
+                    "-o", str(output), "test_unit_full.k"], check=True)
+    code = output.read_text()
 
 
 def unique(pattern):
@@ -22,7 +22,7 @@ def unique(pattern):
     return matches[0]
 
 
-function = unique(r"^static uint8_t (crypto_const_time_eq_\w+)\([^;\n]+\) \{\n(?:[^\n]*\n)*?^\}")
+function = unique(r"^static uint8_t (kact_crypto_const_time_eq_\w+)\([^;\n]+\) \{\n(?:[^\n]*\n)*?^\}")
 if function[0].count("K_IDX(") != 2:
     raise SystemExit("Expected both checked slice reads")
 parts = [

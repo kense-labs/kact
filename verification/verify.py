@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 
-BASE = "5fcfe40d33a0fcf40f9ac35cde7609fd0a0f0fed"
+BASE = "84eb9e7b7961cccb60ec67404af02893965d7491"
 PIN = "d1006e14b02b3aa8ea2c4e7532eeeb6db1b41ede"
 TOOLS = Path("build/dmoka-skills")
 TLA = TOOLS / "skills/model-check-design/scripts"
