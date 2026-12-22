@@ -144,7 +144,7 @@ fn api_request(ep: const Endpoint&, method: const u8[:], path: const u8[:],
     if sock <= 0 { return -1; }
     defer net::close(sock);
     let host = if ep.is_unix || ep.is_pipe { "localhost" } else { ep.tcp_host[..] };
-    return http::request_on_sock(sock, method, path, host, content_type, extra_headers, body, resp_headers, resp_body);
+    return wire_http::request_on_sock(sock, method, path, host, content_type, extra_headers, body, resp_headers, resp_body);
 }
 
 fn extract_docker_err_msg(body: const u8[:]) -> u8[>..] {
@@ -200,7 +200,7 @@ fn norm_arch(a: const u8[:]) -> const u8[:] {
 // Check if image exists locally (and matches platform if requested).
 fn image_exists(ep: const Endpoint&, image: const u8[:], platform: const u8[:]) -> bool {
     var enc: u8[>..] = [];
-    http::url_encode(image, enc);
+    wire_http::url_encode(image, enc);
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "GET", str("/images/", enc, "/json"), "", "", "", rh, rb);
@@ -267,14 +267,14 @@ fn image_pull(ep: const Endpoint&, image: const u8[:], platform: const u8[:], au
     let from_img, tag = split_image_ref(image);
     var path: u8[>..] = [];
     path.append("/images/create?fromImage=");
-    http::url_encode(from_img, path);
+    wire_http::url_encode(from_img, path);
     if tag.len > 0 {
         path.append("&tag=");
-        http::url_encode(tag, path);
+        wire_http::url_encode(tag, path);
     }
     if platform.len > 0 {
         path.append("&platform=");
-        http::url_encode(platform, path);
+        wire_http::url_encode(platform, path);
     }
     var eff_auth = str(auth_b64);
     if eff_auth.len == 0 {
@@ -311,7 +311,7 @@ fn image_pull(ep: const Endpoint&, image: const u8[:], platform: const u8[:], au
 
 fn image_remove(ep: const Endpoint&, image: const u8[:], force: bool) -> bool {
     var enc: u8[>..] = [];
-    http::url_encode(image, enc);
+    wire_http::url_encode(image, enc);
     var path = str("/images/", enc, if force { "?force=1&noprune=0" } else { "" });
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
@@ -403,14 +403,14 @@ fn image_build(ep: const Endpoint&, tar_context: const u8[:], tag: const u8[:],
     for attempt in 2 {
         var path: u8[>..] = [];
         path.append("/build?rm=1&t=");
-        http::url_encode(tag, path);
+        wire_http::url_encode(tag, path);
         if dockerfile.len > 0 {
             path.append("&dockerfile=");
-            http::url_encode(dockerfile, path);
+            wire_http::url_encode(dockerfile, path);
         }
         if platform.len > 0 {
             path.append("&platform=");
-            http::url_encode(platform, path);
+            wire_http::url_encode(platform, path);
         }
         if do_pull {
             path.append("&pull=1");
@@ -441,7 +441,7 @@ fn network_ensure(ep: const Endpoint&, name: const u8[:]) -> u8[>..] {
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     var enc: u8[>..] = [];
-    http::url_encode(name, enc);
+    wire_http::url_encode(name, enc);
     let code = api_request(ep, "GET", str("/networks/", enc), "", "", "", rh, rb);
     if code == 200 { return str(""); }
 
@@ -463,7 +463,7 @@ fn network_remove_if_empty(ep: const Endpoint&, name: const u8[:]) {
         return;
     }
     var enc: u8[>..] = [];
-    http::url_encode(name, enc);
+    wire_http::url_encode(name, enc);
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "GET", str("/networks/", enc), "", "", "", rh, rb);
@@ -494,7 +494,7 @@ fn volume_create(ep: const Endpoint&, name: const u8[:]) -> u8[>..] {
 
 fn volume_remove(ep: const Endpoint&, name: const u8[:]) {
     var enc: u8[>..] = [];
-    http::url_encode(name, enc);
+    wire_http::url_encode(name, enc);
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let _ = api_request(ep, "DELETE", str("/volumes/", enc, "?force=1"), "", "", "", rh, rb);
@@ -536,12 +536,12 @@ fn container_create(ep: const Endpoint&, name: const u8[:], cfg_json: const u8[:
     var has_q = false;
     if name.len > 0 {
         path.append("?name=");
-        http::url_encode(name, path);
+        wire_http::url_encode(name, path);
         has_q = true;
     }
     if platform.len > 0 {
         path.append(if has_q { "&platform=" } else { "?platform=" });
-        http::url_encode(platform, path);
+        wire_http::url_encode(platform, path);
     }
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
@@ -588,7 +588,7 @@ fn container_logs(ep: const Endpoint&, cid: const u8[:], stdout_out: u8[>..]&, s
     var rb: u8[>..] = [];
     let code = api_request(ep, "GET", str("/containers/", cid, "/logs?stdout=1&stderr=1"), "", "", "", rh, rb);
     if code != 200 { return str("Kiri logs failed (", code, "): ", extract_docker_err_msg(rb)); }
-    http::demux_docker_stream(rb, stdout_out, stderr_out);
+    wire_http::demux_docker_stream(rb, stdout_out, stderr_out);
     return str("");
 }
 
@@ -608,7 +608,7 @@ fn container_remove(ep: const Endpoint&, cid: const u8[:], force: bool = true, r
 fn container_put_archive(ep: const Endpoint&, cid: const u8[:], dest_path: const u8[:], tar_bytes: const u8[:]) -> u8[>..] {
     var path: u8[>..] = [];
     format(path, "/containers/", cid, "/archive?path=");
-    http::url_encode(dest_path, path);
+    wire_http::url_encode(dest_path, path);
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
     let code = api_request(ep, "PUT", path, "application/x-tar", "", tar_bytes, rh, rb);
@@ -619,7 +619,7 @@ fn container_put_archive(ep: const Endpoint&, cid: const u8[:], dest_path: const
 fn container_get_archive(ep: const Endpoint&, cid: const u8[:], src_path: const u8[:], tar_out: u8[>..]&) -> u8[>..] {
     var path: u8[>..] = [];
     format(path, "/containers/", cid, "/archive?path=");
-    http::url_encode(src_path, path);
+    wire_http::url_encode(src_path, path);
     var rh: u8[>..] = [];
     let code = api_request(ep, "GET", path, "", "", "", rh, tar_out);
     if code == 200 { return str(""); }
@@ -627,10 +627,10 @@ fn container_get_archive(ep: const Endpoint&, cid: const u8[:], src_path: const 
 }
 
 // Create a Docker exec instance and open a live streaming connection to `/exec/<id>/start`.
-// Returns (exec_id, sock_handle, err_msg). Caller drains `stream` with `http::read_docker_stream`,
+// Returns (exec_id, sock_handle, err_msg). Caller drains `stream` with `wire_http::read_docker_stream`,
 // closes `sock`, and calls `exec_inspect_exit_code`.
 fn exec_open_stream(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env_arr_val: i64, p: val::Pool&,
-                    workdir: const u8[:], user: const u8[:], stream: http::DockerStream&) -> u8[>..], i64, u8[>..] {
+                    workdir: const u8[:], user: const u8[:], stream: wire_http::DockerStream&) -> u8[>..], i64, u8[>..] {
     let req_obj = val::new_obj(p);
     val::obj_set_bool(p, req_obj, "AttachStdin", false);
     val::obj_set_bool(p, req_obj, "AttachStdout", true);
@@ -659,7 +659,7 @@ fn exec_open_stream(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env
     if sock <= 0 { return eid, -1, str("Kiri exec start failed: cannot connect"); }
     let host = if ep.is_unix || ep.is_pipe { "localhost" } else { ep.tcp_host[..] };
     let target = str("/v1.44/exec/", eid, "/start");
-    let c2 = http::open_docker_stream(sock, "POST", target, host, "application/json", "",
+    let c2 = wire_http::open_docker_stream(sock, "POST", target, host, "application/json", "",
                                       "{\"Detach\":false,\"Tty\":false}", stream);
     if c2 != 200 && c2 != 101 {
         net::close(sock);
@@ -704,12 +704,12 @@ fn exec_kill_process(ep: const Endpoint&, cid: const u8[:], eid: const u8[:]) {
 }
 
 // Open a live `follow=1` container logs stream.
-fn container_open_logs_stream(ep: const Endpoint&, cid: const u8[:], stream: http::DockerStream&) -> i64, u8[>..] {
+fn container_open_logs_stream(ep: const Endpoint&, cid: const u8[:], stream: wire_http::DockerStream&) -> i64, u8[>..] {
     let sock = connect(ep);
     if sock <= 0 { return -1, str("Kiri logs stream failed: cannot connect"); }
     let host = if ep.is_unix || ep.is_pipe { "localhost" } else { ep.tcp_host[..] };
     let target = str("/v1.44/containers/", cid, "/logs?follow=1&stdout=1&stderr=1");
-    let code = http::open_docker_stream(sock, "GET", target, host, "", "", "", stream);
+    let code = wire_http::open_docker_stream(sock, "GET", target, host, "", "", "", stream);
     if code != 200 && code != 101 {
         net::close(sock);
         return -1, str("Kiri logs stream failed (", code, ")");
@@ -753,7 +753,7 @@ fn exec_run(ep: const Endpoint&, cid: const u8[:], cmd_arr_val: i64, env_arr_val
     if c2 != 200 && c2 != 101 {
         return -1, str("Kiri exec start failed (", c2, "): ", extract_docker_err_msg(rb2));
     }
-    http::demux_docker_stream(rb2, stdout_out, stderr_out);
+    wire_http::demux_docker_stream(rb2, stdout_out, stderr_out);
 
     // Inspect exec for exit code
     var rh3: u8[>..] = [];

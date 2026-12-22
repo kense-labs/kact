@@ -19,6 +19,25 @@ curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/instal
 brew install kense-labs/tap/kact
 ```
 
+## Manage KStack environments
+
+Set each platform management token in the indicated environment variable using your secret manager. Configure the management API origin without a path. Use HTTPS with an optional absolute `--ca-file` PEM path for a private CA. HTTP requires the loopback address 127.0.0.1.
+
+```sh
+kact stack context set dev --server http://127.0.0.1:8080 --token-env KSTACK_DEV_TOKEN
+kact stack context set prod --server https://stack.example.org --token-env KSTACK_PROD_TOKEN
+kact stack context use dev
+kact stack context list
+kact stack whoami
+kact stack nodes list --query page=1 --query page_size=10
+kact stack deployments list --context prod
+kact stack api GET networks --context dev
+kact stack networks create --file network.json --context dev --confirm dev
+kact stack --help
+```
+
+The profile stores the origin, variable name and optional CA path under `$KACT_STACK_HOME` or `~/.config/kact/stacks`. A read uses `--context`, then `KACT_STACK_CONTEXT`, then the saved context. Writes require both matching options. Provide JSON files up to 1 MiB. The generic API command accepts paths relative to `/api/v1/`. Treat command output as sensitive. Use `context remove NAME` to forget a local profile and revoke the token separately on KStack.
+
 ## Dev Orchestrator (`kact.kcl` + `./k3s` / Local Stacks + Live Update)
 
 Define your Kubernetes microservices and/or local multi-process dev stack declaratively in `kact.kcl` (zero Starlark, zero C shims, zero external daemon required for local resources):

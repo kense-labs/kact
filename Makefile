@@ -22,7 +22,7 @@ lock:
 audit:
 	$(K) audit
 
-verify:
+verify: verify-stack
 	$(PYTHON) verification/verify.py
 
 verify-dev:
@@ -52,6 +52,10 @@ test-local-build: lock audit build/kact
 	$(K) build --offline --locked tests/test_local_build.k -O2 -o build/test_local_build
 	build/test_local_build
 
+.PHONY: e2e-stack
+e2e-stack: build/kact
+	$(PYTHON) -B tests/stack_platform_e2e.py
+
 e2e-k3s: build/kact
 	bash tests/run_k3s_dev_e2e.sh
 
@@ -73,3 +77,7 @@ integration: test build/test_phase3 build/test_phase4
 	$(PYTHON) tests/e2e_harness.py --suite advanced
 	$(PYTHON) tests/e2e_harness.py --suite events --filter workflow --jobs 3
 	$(PYTHON) tests/e2e_harness.py --suite events --filter matrix --jobs 2
+
+.PHONY: verify-stack
+verify-stack:
+	$(PYTHON) verification/stack/check.py

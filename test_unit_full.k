@@ -191,10 +191,10 @@ fn test_artifacts_v4_protobuf() {
     let s1 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh1: u8[>..] = [];
     var rb1: u8[>..] = [];
-    let c1 = http::request_on_sock(s1, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact",
+    let c1 = wire_http::request_on_sock(s1, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact",
                                    str("127.0.0.1:", srv.port), "application/protobuf", auth_hdr, req1, rh1, rb1);
     net::close(s1);
-    check(c1 == 200 && find(http::header_get(rh1, "Content-Type"), "application/protobuf") >= 0, str("pb CreateArtifact 200 protobuf: ", c1));
+    check(c1 == 200 && find(wire_http::header_get(rh1, "Content-Type"), "application/protobuf") >= 0, str("pb CreateArtifact 200 protobuf: ", c1));
 
     // Decode CreateArtifactResponse (field 1=ok bool, field 2=signed_upload_url string)
     var pos: i64 = 0;
@@ -224,7 +224,7 @@ fn test_artifacts_v4_protobuf() {
     let s2 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh2: u8[>..] = [];
     var rb2: u8[>..] = [];
-    let c2 = http::request_on_sock(s2, "PUT", up_target, str("127.0.0.1:", srv.port), "application/octet-stream", "", "PK_FAKE_ZIP_DATA", rh2, rb2);
+    let c2 = wire_http::request_on_sock(s2, "PUT", up_target, str("127.0.0.1:", srv.port), "application/octet-stream", "", "PK_FAKE_ZIP_DATA", rh2, rb2);
     net::close(s2);
     check(c2 == 201, str("pb UploadArtifact PUT 201: ", c2));
 
@@ -237,7 +237,7 @@ fn test_artifacts_v4_protobuf() {
     let s3 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh3: u8[>..] = [];
     var rb3: u8[>..] = [];
-    let c3 = http::request_on_sock(s3, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact",
+    let c3 = wire_http::request_on_sock(s3, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact",
                                    str("127.0.0.1:", srv.port), "application/protobuf", auth_hdr, req3, rh3, rb3);
     net::close(s3);
     check(c3 == 200 && rb3.len > 2, str("pb FinalizeArtifact 200: ", c3));
@@ -252,7 +252,7 @@ fn test_artifacts_v4_protobuf() {
     let s4 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh4: u8[>..] = [];
     var rb4: u8[>..] = [];
-    let c4 = http::request_on_sock(s4, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts",
+    let c4 = wire_http::request_on_sock(s4, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts",
                                    str("127.0.0.1:", srv.port), "application/protobuf", auth_hdr, req4, rh4, rb4);
     net::close(s4);
     check(c4 == 200 && find(rb4, "pb-artifact") >= 0, "pb ListArtifacts 200 contains pb-artifact");
@@ -265,7 +265,7 @@ fn test_artifacts_v4_protobuf() {
     let s5 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh5: u8[>..] = [];
     var rb5: u8[>..] = [];
-    let c5 = http::request_on_sock(s5, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL",
+    let c5 = wire_http::request_on_sock(s5, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL",
                                    str("127.0.0.1:", srv.port), "application/protobuf", auth_hdr, req5, rh5, rb5);
     net::close(s5);
     var dl_url: u8[>..] = [];
@@ -285,7 +285,7 @@ fn test_artifacts_v4_protobuf() {
     let s6 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh6: u8[>..] = [];
     var rb6: u8[>..] = [];
-    let c6 = http::request_on_sock(s6, "GET", dl_url[dl_idx..], str("127.0.0.1:", srv.port), "", "", "", rh6, rb6);
+    let c6 = wire_http::request_on_sock(s6, "GET", dl_url[dl_idx..], str("127.0.0.1:", srv.port), "", "", "", rh6, rb6);
     net::close(s6);
     check(c6 == 200 && rb6 == "PK_FAKE_ZIP_DATA", "pb DownloadArtifact matches uploaded bytes");
 
@@ -293,7 +293,7 @@ fn test_artifacts_v4_protobuf() {
     let s7 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh7: u8[>..] = [];
     var rb7: u8[>..] = [];
-    let c7 = http::request_on_sock(s7, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/DeleteArtifact",
+    let c7 = wire_http::request_on_sock(s7, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/DeleteArtifact",
                                    str("127.0.0.1:", srv.port), "application/protobuf", auth_hdr, req5, rh7, rb7);
     net::close(s7);
     check(c7 == 200, "pb DeleteArtifact 200");
@@ -322,7 +322,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s1 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh1: u8[>..] = [];
     var rb1: u8[>..] = [];
-    let c1 = http::request_on_sock(s1, "POST", str(pfx, "/caches"), host, "application/json", "",
+    let c1 = wire_http::request_on_sock(s1, "POST", str(pfx, "/caches"), host, "application/json", "",
                                    "{\"key\":\"my-key-1\",\"version\":\"v1\",\"cacheSize\":10}", rh1, rb1);
     net::close(s1);
     check(c1 == 200, "cache reserve 200");
@@ -335,7 +335,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s2 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh2: u8[>..] = [];
     var rb2: u8[>..] = [];
-    let c2 = http::request_on_sock(s2, "PATCH", str(pfx, "/caches/", cid), host, "application/octet-stream",
+    let c2 = wire_http::request_on_sock(s2, "PATCH", str(pfx, "/caches/", cid), host, "application/octet-stream",
                                    "Content-Range: bytes 5-9/*\r\n", "WORLD", rh2, rb2);
     net::close(s2);
     check(c2 == 204, "cache PATCH chunk 2 (5-9) 204");
@@ -343,7 +343,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s3 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh3: u8[>..] = [];
     var rb3: u8[>..] = [];
-    let c3 = http::request_on_sock(s3, "PATCH", str(pfx, "/caches/", cid), host, "application/octet-stream",
+    let c3 = wire_http::request_on_sock(s3, "PATCH", str(pfx, "/caches/", cid), host, "application/octet-stream",
                                    "Content-Range: bytes 0-4/*\r\n", "HELLO", rh3, rb3);
     net::close(s3);
     check(c3 == 204, "cache PATCH chunk 1 (0-4) 204");
@@ -352,7 +352,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s4 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh4: u8[>..] = [];
     var rb4: u8[>..] = [];
-    let c4 = http::request_on_sock(s4, "POST", str(pfx, "/caches/", cid), host, "application/json", "", "{\"size\":10}", rh4, rb4);
+    let c4 = wire_http::request_on_sock(s4, "POST", str(pfx, "/caches/", cid), host, "application/json", "", "{\"size\":10}", rh4, rb4);
     net::close(s4);
     check(c4 == 204, "cache commit 204");
 
@@ -360,7 +360,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s5 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh5: u8[>..] = [];
     var rb5: u8[>..] = [];
-    let c5 = http::request_on_sock(s5, "GET", str(pfx, "/artifacts/", cid), host, "", "Range: bytes=2-6\r\n", "", rh5, rb5);
+    let c5 = wire_http::request_on_sock(s5, "GET", str(pfx, "/artifacts/", cid), host, "", "Range: bytes=2-6\r\n", "", rh5, rb5);
     net::close(s5);
     check(c5 == 206 && rb5 == "LLOWO", str("cache GET Range 206: ", c5, " body=", rb5));
 
@@ -368,7 +368,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s6 = net::connect_tcp("127.0.0.1", srv.port, 5000);
     var rh6: u8[>..] = [];
     var rb6: u8[>..] = [];
-    let c6 = http::request_on_sock(s6, "GET", str(pfx, "/artifacts/", cid), host, "", "", "", rh6, rb6);
+    let c6 = wire_http::request_on_sock(s6, "GET", str(pfx, "/artifacts/", cid), host, "", "", "", rh6, rb6);
     net::close(s6);
     check(c6 == 200 && rb6 == "HELLOWORLD", str("cache GET full assembled: ", rb6));
 
@@ -392,7 +392,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s7 = net::connect_tcp("127.0.0.1", srv2.port, 5000);
     var rh7: u8[>..] = [];
     var rb7: u8[>..] = [];
-    let c7 = http::request_on_sock(s7, "GET", str(pfx2, "/cache?keys=my-key&version=v1"), host2, "", "", "", rh7, rb7);
+    let c7 = wire_http::request_on_sock(s7, "GET", str(pfx2, "/cache?keys=my-key&version=v1"), host2, "", "", "", rh7, rb7);
     net::close(s7);
     check(c7 == 200 && find(rb7, "my-key-1") >= 0, str("cache hit persisted across restart: ", c7, " ", rb7));
 
@@ -400,7 +400,7 @@ fn test_cache_persistence_chunks_range_gc() {
     let s8 = net::connect_tcp("127.0.0.1", srv2.port, 5000);
     var rh8: u8[>..] = [];
     var rb8: u8[>..] = [];
-    let c8 = http::request_on_sock(s8, "POST", str(pfx2, "/clean"), host2, "application/json", "", "", rh8, rb8);
+    let c8 = wire_http::request_on_sock(s8, "POST", str(pfx2, "/clean"), host2, "application/json", "", "", rh8, rb8);
     net::close(s8);
     check(c8 == 204, "cache POST /clean 204");
 

@@ -2023,7 +2023,7 @@ fn exec_in_env_stream(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, cmd_ar
         }
     }
     let cid = str(val::sget(p, ee.container_id));
-    var dst = http::DockerStream { .. };
+    var dst = wire_http::DockerStream { .. };
     let eid, sock, oerr = kiri::exec_open_stream(ee.kiri_ep, cid, cmd_arr, env_arr, p, wd, "", dst);
     if oerr.len > 0 || sock <= 0 {
         return -1, oerr;
@@ -2032,7 +2032,7 @@ fn exec_in_env_stream(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, cmd_ar
     var ec_chunk: u8[>..] = [];
     var abort_reason: u8[>..] = [];
     loop {
-        let st = http::read_docker_stream_poll(dst, oc, ec_chunk, 50);
+        let st = wire_http::read_docker_stream_poll(dst, oc, ec_chunk, 50);
         if st == 1 {
             if oc.len > 0 { commands::feed_stream_lines(p, lg, cstate, out_lbuf, oc); }
             if ec_chunk.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, ec_chunk); }
@@ -2341,7 +2341,7 @@ fn exec_docker_step_container_stream(p: val::Pool&, ms: const model::Store&, cfg
     }
 
     // Stream live container logs while running (poll-based deadline & cancel check)
-    var dst = http::DockerStream { .. };
+    var dst = wire_http::DockerStream { .. };
     let lsock, lerr = kiri::container_open_logs_stream(ep, cid, dst);
     var abort_reason: u8[>..] = [];
     if lerr.len == 0 && lsock > 0 {
@@ -2350,7 +2350,7 @@ fn exec_docker_step_container_stream(p: val::Pool&, ms: const model::Store&, cfg
         var oc: u8[>..] = [];
         var ec_chunk: u8[>..] = [];
         loop {
-            let st = http::read_docker_stream_poll(dst, oc, ec_chunk, 50);
+            let st = wire_http::read_docker_stream_poll(dst, oc, ec_chunk, 50);
             if st == 1 {
                 if oc.len > 0 { commands::feed_stream_lines(p, lg, cstate, out_lbuf, oc); }
                 if ec_chunk.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, ec_chunk); }

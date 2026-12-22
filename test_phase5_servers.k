@@ -14,7 +14,7 @@ fn http_call(port: i32, method: const u8[:], target: const u8[:], hdrs: const u8
     assert(sock > 0);
     let _ = net::set_timeout(sock, 5000, 5000);
     var rh: u8[>..] = [];
-    let code = http::request_on_sock(sock, method, target, str("127.0.0.1:", port), "", hdrs, body, rh, out_body);
+    let code = wire_http::request_on_sock(sock, method, target, str("127.0.0.1:", port), "", hdrs, body, rh, out_body);
     net::close(sock);
     assert(code > 0);
     return code;

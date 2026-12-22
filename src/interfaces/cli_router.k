@@ -30,6 +30,7 @@ import src.application.actions_service;
 import src.application.build_orchestrator;
 import .control_api;
 import .remote_client;
+import .stack_cli;
 import .cloud_deploy_api;
 
 // Shared option structs registered per subcommand scope (no flag leakage across unrelated commands).
@@ -219,6 +220,12 @@ struct DoctorArgs {
 
 @kcli::Command("dump", "Dump full JSON snapshot of session, resources, and logs.")
 struct DumpArgs {
+    @kcli::Skip
+    _unused: bool = false,
+}
+
+@kcli::Command("stack", "Manage KStack environments, compute, deployments and services. See kact stack --help.")
+struct StackArgs {
     @kcli::Skip
     _unused: bool = false,
 }
@@ -442,6 +449,7 @@ fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
     ids.dump = kcli::register_command<DumpArgs>(app);
     kcli::register_fields_of<DevConnFlags>(app, ids.dump, false);
 
+    let _ = kcli::register_command<StackArgs>(app, "", "  kact stack --help");
     ids.runner = kcli::register_command<RunnerArgs>(app, "", "  kact runner connect --server http://127.0.0.1:8090 --org kense --token khb_local_dev_token --labels self-hosted,linux");
     ids.ui = kcli::register_command<UiArgs>(app, "", "  kact ui --port 10350");
     ids.build = kcli::register_command<BuildArgs>(app, "", "  kact build --project kstudio --release-version 0.3.33 --dry-run --wait");
@@ -1138,6 +1146,7 @@ fn handle_vm_passthrough(argv: const u8[:][:]) -> i32 {
 }
 
 fn run_main(argv: const u8[:][:]) -> i32 {
+    if argv.len >= 2 && argv[1] == "stack" { return stack_cli::run(argv[2..]); }
     // 0. Intercept `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
     if argv.len >= 3 && argv[1] == "vm" {
         let pt = handle_vm_passthrough(argv);

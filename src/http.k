@@ -1,4 +1,4 @@
-namespace http;
+namespace wire_http;
 
 import std;
 import net;

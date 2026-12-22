@@ -290,9 +290,9 @@ fn gc_cache(p: val::Pool&, st: CacheStore&, base_dir: const u8[:], now: i64, for
 }
 
 fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: i64) {
-    var req = http::Request { .. };
+    var req = wire_http::Request { .. };
     var body: u8[>..] = [];
-    if !http::read_request(sock, p, req, body) { return; }
+    if !wire_http::read_request(sock, p, req, body) { return; }
 
     let method = val::sget(p, req.method);
     let path = val::sget(p, req.path);
@@ -302,7 +302,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     let api_prefix = str("/", cfg.token[..], "/_apis/artifactcache");
 
     if !starts_with(path, api_prefix) {
-        let _ = http::write_response(sock, 404, "application/json", "", "{\"message\":\"not found\"}");
+        let _ = wire_http::write_response(sock, 404, "application/json", "", "{\"message\":\"not found\"}");
         return;
     }
     let sub = path[api_prefix.len..];
@@ -312,8 +312,8 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     if sub == "/cache" && method == "GET" {
         var keys_q: u8[>..] = [];
         var ver_q: u8[>..] = [];
-        let _ = http::query_get(query, "keys", keys_q);
-        let _ = http::query_get(query, "version", ver_q);
+        let _ = wire_http::query_get(query, "keys", keys_q);
+        let _ = wire_http::query_get(query, "version", ver_q);
         var best_idx: i64 = -1;
         var kpos: i64 = 0;
         while kpos <= keys_q.len {
@@ -343,7 +343,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
             kpos = kend + 1;
         }
         if best_idx < 0 || !file_exists(blob_path(base_dir, st.entries[best_idx].id)) {
-            let _ = http::write_response(sock, 204, "application/json", "", "");
+            let _ = wire_http::write_response(sock, 204, "application/json", "", "");
             return;
         }
         st.entries[best_idx].used_at = now_sec();
@@ -355,7 +355,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
         val::obj_set_str(p, resp, "cacheKey", val::sget(p, hit.key));
         var out: u8[>..] = [];
         val::to_json(p, resp, out, 0, false);
-        let _ = http::write_response(sock, 200, "application/json", "", out);
+        let _ = wire_http::write_response(sock, 200, "application/json", "", out);
         return;
     }
 
@@ -363,7 +363,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     if sub == "/caches" && method == "POST" {
         let jreq, jerr = val::parse_json(p, body);
         if jerr.len > 0 || jreq < 0 {
-            let _ = http::write_response(sock, 400, "application/json", "", "{\"message\":\"bad json\"}");
+            let _ = wire_http::write_response(sock, 400, "application/json", "", "{\"message\":\"bad json\"}");
             return;
         }
         var klow: u8[>..] = [];
@@ -388,7 +388,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
         val::obj_set_int(p, resp, "cacheId", id);
         var out: u8[>..] = [];
         val::to_json(p, resp, out, 0, false);
-        let _ = http::write_response(sock, 200, "application/json", "", out);
+        let _ = wire_http::write_response(sock, 200, "application/json", "", out);
         return;
     }
 
@@ -396,16 +396,16 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     if starts_with(sub, "/caches/") && method == "PATCH" {
         let id, ok = parse_int(sub[8..], 10);
         if !ok || id <= 0 {
-            let _ = http::write_response(sock, 400, "application/json", "", "{\"message\":\"bad id\"}");
+            let _ = wire_http::write_response(sock, 400, "application/json", "", "{\"message\":\"bad id\"}");
             return;
         }
-        let cr = http::header_get(headers, "Content-Range");
+        let cr = wire_http::header_get(headers, "Content-Range");
         let off, has_off = parse_content_range_start(cr);
         let start_off = if has_off { off } else { 0 };
         let tdir = tmp_dir(base_dir, id);
         let _ = val::mkdir_all(tdir);
         let _ = write_file(val::path_join(tdir, str(start_off)), body);
-        let _ = http::write_response(sock, 204, "application/json", "", "");
+        let _ = wire_http::write_response(sock, 204, "application/json", "", "");
         return;
     }
 
@@ -413,7 +413,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     if starts_with(sub, "/caches/") && method == "POST" {
         let id, ok = parse_int(sub[8..], 10);
         if !ok || id <= 0 {
-            let _ = http::write_response(sock, 400, "application/json", "", "{\"message\":\"bad id\"}");
+            let _ = wire_http::write_response(sock, 400, "application/json", "", "{\"message\":\"bad id\"}");
             return;
         }
         var expected_sz: i64 = -1;
@@ -425,7 +425,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
         }
         let written, cerr = commit_chunks(base_dir, id, expected_sz);
         if cerr.len > 0 {
-            let _ = http::write_response(sock, 500, "application/json", "", str("{\"message\":\"", cerr, "\"}"));
+            let _ = wire_http::write_response(sock, 500, "application/json", "", str("{\"message\":\"", cerr, "\"}"));
             return;
         }
         for i in st.entries.len {
@@ -437,7 +437,7 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
             }
         }
         save_index(p, st, base_dir);
-        let _ = http::write_response(sock, 204, "application/json", "", "");
+        let _ = wire_http::write_response(sock, 204, "application/json", "", "");
         return;
     }
 
@@ -445,33 +445,33 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     if starts_with(sub, "/artifacts/") && (method == "GET" || method == "HEAD") {
         let id, ok = parse_int(sub[11..], 10);
         if !ok || id <= 0 {
-            let _ = http::write_response(sock, 400, "text/plain", "", "bad id");
+            let _ = wire_http::write_response(sock, 400, "text/plain", "", "bad id");
             return;
         }
         var data: u8[>..] = [];
         if !read_file(blob_path(base_dir, id), data) {
-            let _ = http::write_response(sock, 404, "text/plain", "", "not found");
+            let _ = wire_http::write_response(sock, 404, "text/plain", "", "not found");
             return;
         }
-        let rng = http::header_get(headers, "Range");
+        let rng = wire_http::header_get(headers, "Range");
         if rng.len > 0 {
             let rs, re, has_r = parse_http_range(rng, data.len);
             if has_r {
                 let slice = data[rs..re + 1];
                 let hdrs = str("Accept-Ranges: bytes\r\nContent-Range: bytes ", rs, "-", re, "/", data.len, "\r\n");
                 if method == "HEAD" {
-                    let _ = http::write_response(sock, 206, "application/octet-stream", hdrs, "");
+                    let _ = wire_http::write_response(sock, 206, "application/octet-stream", hdrs, "");
                 } else {
-                    let _ = http::write_response(sock, 206, "application/octet-stream", hdrs, slice);
+                    let _ = wire_http::write_response(sock, 206, "application/octet-stream", hdrs, slice);
                 }
                 return;
             }
         }
         if method == "HEAD" {
             let hdrs = str("Accept-Ranges: bytes\r\nContent-Length: ", data.len, "\r\n");
-            let _ = http::write_response(sock, 200, "application/octet-stream", hdrs, "");
+            let _ = wire_http::write_response(sock, 200, "application/octet-stream", hdrs, "");
         } else {
-            let _ = http::write_response(sock, 200, "application/octet-stream", "Accept-Ranges: bytes\r\n", data);
+            let _ = wire_http::write_response(sock, 200, "application/octet-stream", "Accept-Ranges: bytes\r\n", data);
         }
         return;
     }
@@ -479,11 +479,11 @@ fn handle_client(cfg: const CacheConfig&, p: val::Pool&, st: CacheStore&, sock: 
     // POST /clean -> force immediate GC
     if sub == "/clean" && method == "POST" {
         let _ = gc_cache(p, st, base_dir, now_sec(), true);
-        let _ = http::write_response(sock, 204, "application/json", "", "");
+        let _ = wire_http::write_response(sock, 204, "application/json", "", "");
         return;
     }
 
-    let _ = http::write_response(sock, 404, "application/json", "", "{\"message\":\"not found\"}");
+    let _ = wire_http::write_response(sock, 404, "application/json", "", "{\"message\":\"not found\"}");
 }
 
 thread_fn cache_worker(cfg: CacheConfig) {

@@ -44,7 +44,7 @@ fn create_auth_token(key: const u8[:], task_id: i64, run_id: i64, job_id: i64) -
 
 // Validate Authorization: Bearer <jwt> header and return (run_id, ok).
 fn validate_bearer(key: const u8[:], headers: const u8[:]) -> i64, bool {
-    let auth = http::header_get(headers, "Authorization");
+    let auth = wire_http::header_get(headers, "Authorization");
     if auth.len == 0 { return 0, false; }
     let sp = find(auth, " ");
     if sp <= 0 { return 0, false; }
@@ -72,7 +72,7 @@ fn is_valid_id(s: const u8[:]) -> bool {
 
 fn has_traversal(raw: const u8[:]) -> bool {
     var dec: u8[>..] = [];
-    http::url_decode_path(raw, dec);
+    wire_http::url_decode_path(raw, dec);
     var norm: u8[>..] = [];
     for c in dec { norm.push(if c == '\\' { '/' } else { c }); }
     var pos: i64 = 0;
@@ -132,11 +132,11 @@ fn build_v4_url(cfg: const ServerConfig&, host: const u8[:], endp: const u8[:], 
     let h = if cfg.app_url.len > 0 { cfg.app_url[..] } else { host };
     var url: u8[>..] = [];
     format(url, "http://", h, V4_BASE, "/", endp, "?sig=");
-    http::url_encode(sig, url);
+    wire_http::url_encode(sig, url);
     url.append("&expires=");
-    http::url_encode(exp, url);
+    wire_http::url_encode(exp, url);
     url.append("&artifactName=");
-    http::url_encode(name, url);
+    wire_http::url_encode(name, url);
     format(url, "&taskID=", run_id);
     return url;
 }
@@ -146,8 +146,8 @@ fn verify_v4_sig(cfg: const ServerConfig&, query: const u8[:], endp: const u8[:]
     var exp: u8[>..] = [];
     var name: u8[>..] = [];
     var tid_s: u8[>..] = [];
-    if !http::query_get(query, "sig", sig) || !http::query_get(query, "expires", exp) ||
-       !http::query_get(query, "artifactName", name) || !http::query_get(query, "taskID", tid_s) {
+    if !wire_http::query_get(query, "sig", sig) || !wire_http::query_get(query, "expires", exp) ||
+       !wire_http::query_get(query, "artifactName", name) || !wire_http::query_get(query, "taskID", tid_s) {
         return 0, str(""), false;
     }
     let tid, tok = parse_int(tid_s, 10);
@@ -345,9 +345,9 @@ fn pb_decode_v4_request(p: val::Pool&, rpc: const u8[:], body: const u8[:]) -> i
 
 fn handle_client(cfg: const ServerConfig&, sock: i64) {
     var p = val::Pool { .. };
-    var req = http::Request { .. };
+    var req = wire_http::Request { .. };
     var body: u8[>..] = [];
-    if !http::read_request(sock, p, req, body) { return; }
+    if !wire_http::read_request(sock, p, req, body) { return; }
 
     let method = val::sget(p, req.method);
     let path = val::sget(p, req.path);
@@ -359,15 +359,15 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
     // Signed URL v4 routes (no Bearer JWT; verified by HMAC query sig)
     if path == str(V4_BASE, "/UploadArtifact") && method == "PUT" {
         let tid, aname, ok = verify_v4_sig(cfg, query, "UploadArtifact");
-        if !ok { let _ = http::write_response(sock, 401, "text/plain", "", "unauthorized"); return; }
-        if !is_valid_id(aname) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
+        if !ok { let _ = wire_http::write_response(sock, 401, "text/plain", "", "unauthorized"); return; }
+        if !is_valid_id(aname) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
         let run_dir = safe_resolve(base_dir, str(tid));
         let art_dir, ok1 = path_under(run_dir, aname);
-        if !ok1 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok1 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         let zip_path, ok2 = path_under(art_dir, str(aname, ".zip"));
-        if !ok2 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok2 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         var comp: u8[>..] = [];
-        let has_comp = http::query_get(query, "comp", comp);
+        let has_comp = wire_http::query_get(query, "comp", comp);
         if !has_comp || comp == "block" || comp == "appendBlock" || comp == "appendblock" {
             let _ = val::mkdir_all(val::path_dir(zip_path));
             if !has_comp {
@@ -375,36 +375,36 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
             } else {
                 let _ = append_file(zip_path, body);
             }
-            let _ = http::write_response(sock, 201, "application/json", "", "\"appended\"");
+            let _ = wire_http::write_response(sock, 201, "application/json", "", "\"appended\"");
         } else {
             // comp=blocklist -> acknowledge
-            let _ = http::write_response(sock, 201, "application/json", "", "\"created\"");
+            let _ = wire_http::write_response(sock, 201, "application/json", "", "\"created\"");
         }
         return;
     }
 
     if path == str(V4_BASE, "/DownloadArtifact") && method == "GET" {
         let tid, aname, ok = verify_v4_sig(cfg, query, "DownloadArtifact");
-        if !ok { let _ = http::write_response(sock, 401, "text/plain", "", "unauthorized"); return; }
-        if !is_valid_id(aname) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
+        if !ok { let _ = wire_http::write_response(sock, 401, "text/plain", "", "unauthorized"); return; }
+        if !is_valid_id(aname) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
         let run_dir = safe_resolve(base_dir, str(tid));
         let art_dir, ok1 = path_under(run_dir, aname);
-        if !ok1 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok1 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         let zip_path, ok2 = path_under(art_dir, str(aname, ".zip"));
-        if !ok2 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok2 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         var fdata: u8[>..] = [];
         if !read_file(zip_path, fdata) {
-            let _ = http::write_response(sock, 404, "text/plain", "", "not found");
+            let _ = wire_http::write_response(sock, 404, "text/plain", "", "not found");
             return;
         }
-        let _ = http::write_response(sock, 200, "application/zip", "", fdata);
+        let _ = wire_http::write_response(sock, 200, "application/zip", "", fdata);
         return;
     }
 
     // All other routes require Bearer JWT!
     let token_run_id, auth_ok = validate_bearer(cfg.auth_key[..], headers);
     if !auth_ok {
-        let _ = http::write_response(sock, 401, "text/plain", "", "unauthorized");
+        let _ = wire_http::write_response(sock, 401, "text/plain", "", "unauthorized");
         return;
     }
     let token_run_str = str(token_run_id);
@@ -412,39 +412,39 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
     // ---- V4 Twirp RPCs (supports both application/json and application/protobuf) ----
     if starts_with(path, str(V4_BASE, "/")) && method == "POST" {
         let rpc = path[V4_BASE.len + 1..];
-        let ctype = http::header_get(headers, "Content-Type");
+        let ctype = wire_http::header_get(headers, "Content-Type");
         let is_pb = find(ctype, "application/protobuf") >= 0 || find(ctype, "application/x-protobuf") >= 0;
         var jreq: i64 = -1;
         if is_pb {
             var perr: u8[>..] = [];
             jreq, perr = pb_decode_v4_request(p, rpc, body);
             if perr.len > 0 || jreq < 0 {
-                let _ = http::write_response(sock, 400, "application/json", "", "{\"error\":\"invalid protobuf\"}");
+                let _ = wire_http::write_response(sock, 400, "application/json", "", "{\"error\":\"invalid protobuf\"}");
                 return;
             }
         } else {
             var jerr: u8[>..] = [];
             jreq, jerr = val::parse_json(p, body);
             if jerr.len > 0 || jreq < 0 {
-                let _ = http::write_response(sock, 400, "application/json", "", "{\"error\":\"invalid json\"}");
+                let _ = wire_http::write_response(sock, 400, "application/json", "", "{\"error\":\"invalid json\"}");
                 return;
             }
         }
         let raw_rid = str(obj_get_str_any(p, jreq, "workflow_run_backend_id", "workflowRunBackendId"));
         if raw_rid != token_run_str {
-            let _ = http::write_response(sock, 401, "text/plain", "", "run id mismatch");
+            let _ = wire_http::write_response(sock, 401, "text/plain", "", "run id mismatch");
             return;
         }
         let raw_jid = str(obj_get_str_any(p, jreq, "workflow_job_run_backend_id", "workflowJobRunBackendId"));
 
         if rpc == "CreateArtifact" {
             let aname = str(val::obj_get_str(p, jreq, "name"));
-            if !is_valid_id(aname) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
+            if !is_valid_id(aname) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
             let run_dir = safe_resolve(base_dir, raw_rid);
             let art_dir, ok1 = path_under(run_dir, aname);
-            if !ok1 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+            if !ok1 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
             let zip_path, ok2 = path_under(art_dir, str(aname, ".zip"));
-            if !ok2 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+            if !ok2 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
             let _ = val::mkdir_all(val::path_dir(zip_path));
             let _ = write_file(zip_path, "");
             let surl = build_v4_url(cfg, host, "UploadArtifact", aname, token_run_id);
@@ -452,7 +452,7 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
                 var out: u8[>..] = [];
                 pb_put_bool(out, 1, true);
                 pb_put_str(out, 2, surl);
-                let _ = http::write_response(sock, 200, "application/protobuf", "", out);
+                let _ = wire_http::write_response(sock, 200, "application/protobuf", "", out);
                 return;
             }
             let resp = val::new_obj(p);
@@ -460,7 +460,7 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
             val::obj_set_str(p, resp, "signedUploadUrl", surl);
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
             return;
         }
         if rpc == "FinalizeArtifact" {
@@ -470,7 +470,7 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
                 var out: u8[>..] = [];
                 pb_put_bool(out, 1, true);
                 pb_put_i64(out, 2, aid);
-                let _ = http::write_response(sock, 200, "application/protobuf", "", out);
+                let _ = wire_http::write_response(sock, 200, "application/protobuf", "", out);
                 return;
             }
             let resp = val::new_obj(p);
@@ -478,7 +478,7 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
             val::obj_set_str(p, resp, "artifactId", str(aid));
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
             return;
         }
         if rpc == "ListArtifacts" {
@@ -532,46 +532,46 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
                 }
             }
             if is_pb {
-                let _ = http::write_response(sock, 200, "application/protobuf", "", pb_out);
+                let _ = wire_http::write_response(sock, 200, "application/protobuf", "", pb_out);
                 return;
             }
             let resp = val::new_obj(p);
             val::obj_set(p, resp, "artifacts", arr);
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
             return;
         }
         if rpc == "GetSignedArtifactURL" {
             let aname = str(val::obj_get_str(p, jreq, "name"));
-            if !is_valid_id(aname) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
+            if !is_valid_id(aname) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
             let surl = build_v4_url(cfg, host, "DownloadArtifact", aname, token_run_id);
             if is_pb {
                 var out: u8[>..] = [];
                 pb_put_str(out, 1, surl);
-                let _ = http::write_response(sock, 200, "application/protobuf", "", out);
+                let _ = wire_http::write_response(sock, 200, "application/protobuf", "", out);
                 return;
             }
             let resp = val::new_obj(p);
             val::obj_set_str(p, resp, "signedUrl", surl);
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
             return;
         }
         if rpc == "DeleteArtifact" {
             let aname = str(val::obj_get_str(p, jreq, "name"));
-            if !is_valid_id(aname) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
+            if !is_valid_id(aname) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid name"); return; }
             let run_dir = safe_resolve(base_dir, raw_rid);
             let art_dir, ok1 = path_under(run_dir, aname);
-            if !ok1 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+            if !ok1 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
             let _ = val::remove_all(art_dir);
             let aid = fnv1a_32(aname);
             if is_pb {
                 var out: u8[>..] = [];
                 pb_put_bool(out, 1, true);
                 pb_put_i64(out, 2, aid);
-                let _ = http::write_response(sock, 200, "application/protobuf", "", out);
+                let _ = wire_http::write_response(sock, 200, "application/protobuf", "", out);
                 return;
             }
             let resp = val::new_obj(p);
@@ -579,10 +579,10 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
             val::obj_set_str(p, resp, "artifactId", str(aid));
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json;charset=utf-8", "", out);
             return;
         }
-        let _ = http::write_response(sock, 404, "text/plain", "", "unknown rpc");
+        let _ = wire_http::write_response(sock, 404, "text/plain", "", "unknown rpc");
         return;
     }
 
@@ -592,23 +592,23 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
         let rest = path[v3_wf_prefix.len..];
         let sl = find(rest, "/");
         if sl <= 0 || rest[sl + 1..] != "artifacts" {
-            let _ = http::write_response(sock, 404, "text/plain", "", "not found");
+            let _ = wire_http::write_response(sock, 404, "text/plain", "", "not found");
             return;
         }
         let run_id = rest[..sl];
-        if !is_valid_id(run_id) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
-        if run_id != token_run_str { let _ = http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
+        if !is_valid_id(run_id) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
+        if run_id != token_run_str { let _ = wire_http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
 
         if method == "POST" {
             let resp = val::new_obj(p);
             val::obj_set_str(p, resp, "fileContainerResourceUrl", str("http://", host, "/upload/", run_id));
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json", "", out);
             return;
         }
         if method == "PATCH" {
-            let _ = http::write_response(sock, 200, "application/json", "", "{\"message\":\"success\"}");
+            let _ = wire_http::write_response(sock, 200, "application/json", "", "{\"message\":\"success\"}");
             return;
         }
         if method == "GET" {
@@ -634,43 +634,43 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
             val::obj_set(p, resp, "value", arr);
             var out: u8[>..] = [];
             val::to_json(p, resp, out, 0, false);
-            let _ = http::write_response(sock, 200, "application/json", "", out);
+            let _ = wire_http::write_response(sock, 200, "application/json", "", out);
             return;
         }
     }
 
     if starts_with(path, "/upload/") && method == "PUT" {
         let run_id = path[8..];
-        if !is_valid_id(run_id) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
-        if run_id != token_run_str { let _ = http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
+        if !is_valid_id(run_id) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
+        if run_id != token_run_str { let _ = wire_http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
         var item_path: u8[>..] = [];
-        let _ = http::query_get(query, "itemPath", item_path);
-        if val::eq_fold(http::header_get(headers, "Content-Encoding"), "gzip") {
+        let _ = wire_http::query_get(query, "itemPath", item_path);
+        if val::eq_fold(wire_http::header_get(headers, "Content-Encoding"), "gzip") {
             item_path.append(GZIP_EXT);
         }
         let run_dir = safe_resolve(base_dir, run_id);
         let safe_p, ok = path_under(run_dir, item_path);
-        if !ok { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         let _ = val::mkdir_all(val::path_dir(safe_p));
-        let cr = http::header_get(headers, "Content-Range");
+        let cr = wire_http::header_get(headers, "Content-Range");
         if cr.len > 0 && !starts_with(cr, "bytes 0-") {
             let _ = append_file(safe_p, body);
         } else {
             let _ = write_file(safe_p, body);
         }
-        let _ = http::write_response(sock, 200, "application/json", "", "{\"message\":\"success\"}");
+        let _ = wire_http::write_response(sock, 200, "application/json", "", "{\"message\":\"success\"}");
         return;
     }
 
     if starts_with(path, "/download/") && method == "GET" {
         let run_id = path[10..];
-        if !is_valid_id(run_id) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
-        if run_id != token_run_str { let _ = http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
+        if !is_valid_id(run_id) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
+        if run_id != token_run_str { let _ = wire_http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
         var item_path: u8[>..] = [];
-        let _ = http::query_get(query, "itemPath", item_path);
+        let _ = wire_http::query_get(query, "itemPath", item_path);
         let run_dir = safe_resolve(base_dir, run_id);
         let safe_p, ok = path_under(run_dir, item_path);
-        if !ok { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
 
         let arr = val::new_arr(p);
         // Walk safe_p iteratively
@@ -727,38 +727,38 @@ fn handle_client(cfg: const ServerConfig&, sock: i64) {
         val::obj_set(p, resp, "value", arr);
         var out: u8[>..] = [];
         val::to_json(p, resp, out, 0, false);
-        let _ = http::write_response(sock, 200, "application/json", "", out);
+        let _ = wire_http::write_response(sock, 200, "application/json", "", out);
         return;
     }
 
     if starts_with(path, "/artifact/") && method == "GET" {
         let raw = path[10..];
-        if has_traversal(raw) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if has_traversal(raw) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         let sl = find(raw, "/");
-        if sl <= 0 { let _ = http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
+        if sl <= 0 { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
         let run_id = raw[..sl];
         let rest_raw = raw[sl + 1..];
         var rest: u8[>..] = [];
-        http::url_decode_path(rest_raw, rest);
-        if !is_valid_id(run_id) { let _ = http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
-        if run_id != token_run_str { let _ = http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
+        wire_http::url_decode_path(rest_raw, rest);
+        if !is_valid_id(run_id) { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid run id"); return; }
+        if run_id != token_run_str { let _ = wire_http::write_response(sock, 401, "text/plain", "", "run id mismatch"); return; }
         let run_dir = safe_resolve(base_dir, run_id);
         let safe_p, ok = path_under(run_dir, rest);
-        if !ok { let _ = http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
+        if !ok { let _ = wire_http::write_response(sock, 400, "text/plain", "", "invalid path"); return; }
         var fdata: u8[>..] = [];
         if read_file(safe_p, fdata) {
-            let _ = http::write_response(sock, 200, "application/octet-stream", "", fdata);
+            let _ = wire_http::write_response(sock, 200, "application/octet-stream", "", fdata);
             return;
         }
         if read_file(str(safe_p, GZIP_EXT), fdata) {
-            let _ = http::write_response(sock, 200, "application/octet-stream", "Content-Encoding: gzip\r\n", fdata);
+            let _ = wire_http::write_response(sock, 200, "application/octet-stream", "Content-Encoding: gzip\r\n", fdata);
             return;
         }
-        let _ = http::write_response(sock, 404, "text/plain", "", "not found");
+        let _ = wire_http::write_response(sock, 404, "text/plain", "", "not found");
         return;
     }
 
-    let _ = http::write_response(sock, 404, "text/plain", "", "not found");
+    let _ = wire_http::write_response(sock, 404, "text/plain", "", "not found");
 }
 
 thread_fn server_worker(cfg: ServerConfig) {

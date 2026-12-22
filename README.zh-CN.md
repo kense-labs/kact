@@ -18,6 +18,25 @@ curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/instal
 brew install kense-labs/tap/kact
 ```
 
+## 管理多个 KStack 环境
+
+通过密钥管理工具将各环境的管理 API 令牌注入对应环境变量。服务地址仅填写协议、主机和端口。使用私有 CA 时，可为 HTTPS 地址添加 `--ca-file` 和 PEM 文件绝对路径。HTTP 仅允许 127.0.0.1。
+
+```sh
+kact stack context set dev --server http://127.0.0.1:8080 --token-env KSTACK_DEV_TOKEN
+kact stack context set prod --server https://stack.example.org --token-env KSTACK_PROD_TOKEN
+kact stack context use dev
+kact stack context list
+kact stack whoami
+kact stack nodes list --query page=1 --query page_size=10
+kact stack deployments list --context prod
+kact stack api GET networks --context dev
+kact stack networks create --file network.json --context dev --confirm dev
+kact stack --help
+```
+
+配置目录默认为 `~/.config/kact/stacks`，可通过 `KACT_STACK_HOME` 修改。配置文件仅保存服务地址、令牌变量名和可选 CA 路径。查询依次使用 `--context`、`KACT_STACK_CONTEXT` 和已保存的环境。写操作必须显式指定同名环境和确认参数。请求文件须为不超过 1 MiB 的 JSON。通用 API 命令使用相对于 `/api/v1/` 的路径。输出可能含敏感信息。执行 `context remove NAME` 只会移除本地配置，令牌需在 KStack 中另行撤销。
+
 ## 本地与 Kubernetes 开发编排模式（`kact.kcl` + `./k3s` / 本地多服务栈 + 热更新）
 
 在项目根目录创建 `kact.kcl`（可同时编排 K8s 微服务与纯本地常驻进程，纯本地项目无需 K8s 或 Docker 即可直接 `kact up` / `kact down`）：
