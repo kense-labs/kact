@@ -10,6 +10,8 @@ dependencies {
     kcli = { git = "kense-labs/kcli" ref = "main" }
 }
 
+build { entry = "kact.k" output = "build" }
+
 test {
     directory = "tests"
 }

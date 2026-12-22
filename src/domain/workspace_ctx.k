@@ -125,22 +125,22 @@ fn replace_workspace(dst: DevWorkspace&, src: const DevWorkspace&) {
     dst.kubeconfig = src.kubeconfig;
     dst.default_registry = src.default_registry;
     dst.allow_k8s_contexts.clear();
-    for i in src.allow_k8s_contexts.len { dst.allow_k8s_contexts.push(src.allow_k8s_contexts[i]); }
+    dst.allow_k8s_contexts.append(src.allow_k8s_contexts[..]);
     dst.ignores.clear();
-    for i in src.ignores.len { dst.ignores.push(src.ignores[i]); }
+    dst.ignores.append(src.ignores[..]);
     dst.includes.clear();
-    for i in src.includes.len { dst.includes.push(src.includes[i]); }
+    dst.includes.append(src.includes[..]);
     dst.watch_files.clear();
-    for i in src.watch_files.len { dst.watch_files.push(src.watch_files[i]); }
+    dst.watch_files.append(src.watch_files[..]);
     dst.settings = src.settings;
     dst.arg_defs.clear();
-    for i in src.arg_defs.len { dst.arg_defs.push(src.arg_defs[i]); }
+    dst.arg_defs.append(src.arg_defs[..]);
     dst.images.clear();
-    for i in src.images.len { dst.images.push(src.images[i]); }
+    dst.images.append(src.images[..]);
     dst.k8s_sources.clear();
-    for i in src.k8s_sources.len { dst.k8s_sources.push(src.k8s_sources[i]); }
+    dst.k8s_sources.append(src.k8s_sources[..]);
     dst.resources.clear();
-    for i in src.resources.len { dst.resources.push(src.resources[i]); }
+    dst.resources.append(src.resources[..]);
 }
 
 fn is_valid_name(s: const u8[:]) -> bool {
