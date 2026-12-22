@@ -568,7 +568,7 @@ fn vm_box_export_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: 
 
     var qraw: u8[>..] = [];
     let _ = read_file(flat_qcow[..], qraw);
-    let sha = crypto::sha256_hex(qraw[..]);
+    let sha = kact_crypto::sha256_hex(qraw[..]);
     let _ = write_file(str(stage[..], "/SHA256SUMS")[..], str(sha[..], "  template.qcow2\n")[..]);
 
     var target_box: u8[>..] = [];
@@ -632,7 +632,7 @@ fn vm_box_import_json(box_file: const u8[:], vm_root: const u8[:], db: const kbo
         out.append("{\"ok\":false,\"error\":\"incomplete kbox archive (missing metadata/SHA256SUMS/template)\"}");
         return 400;
     }
-    let actual_sha = crypto::sha256_hex(qraw[..]);
+    let actual_sha = kact_crypto::sha256_hex(qraw[..]);
     if find(sraw[..], actual_sha[..]) < 0 {
         out.append("{\"ok\":false,\"error\":\"SHA-256 verification failed on imported template.qcow2\"}");
         return 400;

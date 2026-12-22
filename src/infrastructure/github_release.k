@@ -25,8 +25,8 @@ fn sha256_file_hex(path: const u8[:], hex_out: u8[>..]&) -> bool {
     hex_out.clear();
     var data: u8[>..] = [];
     if !file_exists(path) || !read_file(path, data) { return false; }
-    let dig = crypto::sha256(data[..]);
-    crypto::hex_encode(dig[..], hex_out);
+    let dig = kact_crypto::sha256(data[..]);
+    kact_crypto::hex_encode(dig[..], hex_out);
     return hex_out.len == 64;
 }
 

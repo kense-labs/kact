@@ -39,7 +39,7 @@ fn create_auth_token(key: const u8[:], task_id: i64, run_id: i64, job_id: i64) -
     val::obj_set_str(p, obj, "ac", "[{\"Scope\":\"\",\"Permission\":2}]");
     var j: u8[>..] = [];
     val::to_json(p, obj, j, 0, false);
-    return crypto::jwt_sign_hs256(j, key);
+    return kact_crypto::jwt_sign_hs256(j, key);
 }
 
 // Validate Authorization: Bearer <jwt> header and return (run_id, ok).
@@ -52,7 +52,7 @@ fn validate_bearer(key: const u8[:], headers: const u8[:]) -> i64, bool {
     let tok = trim(auth[sp + 1..]);
     if tok.len == 0 { return 0, false; }
     var payload: u8[>..] = [];
-    if !crypto::jwt_verify_hs256(tok, key, payload) { return 0, false; }
+    if !kact_crypto::jwt_verify_hs256(tok, key, payload) { return 0, false; }
     var p = val::Pool { .. };
     let root, err = val::parse_json(p, payload);
     if err.len > 0 || root < 0 { return 0, false; }
@@ -120,9 +120,9 @@ fn sign_v4_url(sign_key: const u8[:], endp: const u8[:], expires: const u8[:], n
     format(msg, expires.len, "\0", expires);
     format(msg, name.len, "\0", name);
     format(msg, tid_s.len, "\0", tid_s);
-    let mac = crypto::hmac_sha256(sign_key, msg);
+    let mac = kact_crypto::hmac_sha256(sign_key, msg);
     var b64: u8[>..] = [];
-    crypto::b64url_encode(mac[..], b64);
+    kact_crypto::b64url_encode(mac[..], b64);
     return b64;
 }
 
@@ -155,7 +155,7 @@ fn verify_v4_sig(cfg: const ServerConfig&, query: const u8[:], endp: const u8[:]
     if !tok || !eok { return 0, str(""), false; }
     if (time_ns() / 1000000000) > exp_n { return 0, str(""), false; }
     let expected = sign_v4_url(cfg.sign_key[..], endp, exp, name, tid);
-    if !crypto::const_time_eq(sig, expected) { return 0, str(""), false; }
+    if !kact_crypto::const_time_eq(sig, expected) { return 0, str(""), false; }
     return tid, name, true;
 }
 

@@ -705,16 +705,16 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
                     compare(m_rel_buf[m_rel_off[a]..m_rel_off[a] + m_rel_len[a]],
                             m_rel_buf[m_rel_off[b]..m_rel_off[b] + m_rel_len[b]]) < 0
                 };
-                var chasher = crypto::sha256_init();
+                var chasher = kact_crypto::sha256_init();
                 for oi in ord {
                     let e = entries[m_idx[oi]];
                     let fbytes = archive[e.data_off..e.data_off + e.data_len];
-                    let fh = crypto::sha256(fbytes);
-                    crypto::sha256_update(chasher, fh[..]);
+                    let fh = kact_crypto::sha256(fbytes);
+                    kact_crypto::sha256_update(chasher, fh[..]);
                 }
-                let fin = crypto::sha256_final(chasher);
+                let fin = kact_crypto::sha256_final(chasher);
                 var hex_out: u8[>..] = [];
-                crypto::hex_encode(fin[..], hex_out);
+                kact_crypto::hex_encode(fin[..], hex_out);
                 return val::new_str(p, hex_out);
             }
         }
@@ -775,7 +775,7 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
                 match_buf[match_off[b]..match_off[b] + match_len[b]]) < 0
     };
 
-    var hasher = crypto::sha256_init();
+    var hasher = kact_crypto::sha256_init();
     for idx in order {
         let rel = match_buf[match_off[idx]..match_off[idx] + match_len[idx]];
         let full = val::path_join(workdir, rel);
@@ -783,13 +783,13 @@ fn fn_hash_files(p: val::Pool&, ctx: EvalContext&, arg_ids: i64[:]) -> i64 {
         if read_file(full, fdata) {
             // Note: GitHub Actions hashFiles hashes SHA-256 of each file then hashes those digests;
             // act's runner uses hashfiles/index.js in container which hashes each file's digest into outer sha256.
-            let fh = crypto::sha256(fdata);
-            crypto::sha256_update(hasher, fh[..]);
+            let fh = kact_crypto::sha256(fdata);
+            kact_crypto::sha256_update(hasher, fh[..]);
         }
     }
-    let final_hash = crypto::sha256_final(hasher);
+    let final_hash = kact_crypto::sha256_final(hasher);
     var hex_out: u8[>..] = [];
-    crypto::hex_encode(final_hash[..], hex_out);
+    kact_crypto::hex_encode(final_hash[..], hex_out);
     return val::new_str(p, hex_out);
 }
 

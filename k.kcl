@@ -5,9 +5,9 @@ package {
 }
 
 dependencies {
-    kboot_ddd = { path = "vendor/kboot-ddd" }
-    kboot_orm = { path = "vendor/kboot-orm" }
-    kcli = { path = "vendor/kcli" }
+    kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
+    kboot_orm = { git = "kense-labs/kboot-orm" ref = "main" }
+    kcli = { git = "kense-labs/kcli" ref = "main" }
 }
 
 test {

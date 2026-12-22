@@ -48,7 +48,7 @@ fn strip_image_tag(ref_s: const u8[:]) -> const u8[:] {
 // Compute short 12-hex content hash tag for deterministic K8s image rollout
 fn compute_image_tag(img: const workspace_ctx::ImageSpec&, tar_bytes: const u8[:], registry: const u8[:], tag_out: u8[>..]&) {
     tag_out.clear();
-    let full_hex = crypto::sha256_hex(tar_bytes);
+    let full_hex = kact_crypto::sha256_hex(tar_bytes);
     let hex = if full_hex.len >= 12 { full_hex[..12] } else { full_hex[..] };
     let base_ref = strip_image_tag(img.ref[..]);
     if registry.len > 0 && find(base_ref, "/") < 0 {

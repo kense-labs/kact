@@ -254,7 +254,7 @@ fn is_valid_cached_action(dest: const u8[:]) -> bool {
 fn fetch_remote_action(cache_dir: const u8[:], clone_url: const u8[:], ref_name: const u8[:],
                        token: const u8[:], offline_mode: bool) -> u8[>..], u8[>..] {
     let key = str(clone_url, "@", ref_name);
-    let h = crypto::sha256_hex(key);
+    let h = kact_crypto::sha256_hex(key);
     let dest = val::path_join(cache_dir, str("act-", h[..16]));
 
     if is_valid_cached_action(dest) {

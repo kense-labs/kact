@@ -27,22 +27,22 @@ fn test_val_and_json() {
 }
 
 fn test_crypto() {
-    assert(crypto::sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-    assert(crypto::sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    assert(crypto::sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+    assert(kact_crypto::sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert(kact_crypto::sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert(kact_crypto::sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
     // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
-    let mac = crypto::hmac_sha256("Jefe", "what do ya want for nothing?");
+    let mac = kact_crypto::hmac_sha256("Jefe", "what do ya want for nothing?");
     var mhex: u8[>..] = [];
-    crypto::hex_encode(mac[..], mhex);
+    kact_crypto::hex_encode(mac[..], mhex);
     assert(mhex == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
 
-    let tok = crypto::jwt_sign_hs256("{\"sub\":\"act\",\"exp\":9999999999}", "super-secret-key-32-bytes-long!!");
+    let tok = kact_crypto::jwt_sign_hs256("{\"sub\":\"act\",\"exp\":9999999999}", "super-secret-key-32-bytes-long!!");
     var pay: u8[>..] = [];
-    assert(crypto::jwt_verify_hs256(tok, "super-secret-key-32-bytes-long!!", pay));
+    assert(kact_crypto::jwt_verify_hs256(tok, "super-secret-key-32-bytes-long!!", pay));
     assert(pay == "{\"sub\":\"act\",\"exp\":9999999999}");
     var bad: u8[>..] = [];
-    assert(!crypto::jwt_verify_hs256(tok, "wrong-key", bad));
+    assert(!kact_crypto::jwt_verify_hs256(tok, "wrong-key", bad));
     print("  [ok] crypto (sha256, hmac-sha256, jwt hs256)");
 }
 

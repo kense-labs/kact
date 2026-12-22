@@ -532,7 +532,7 @@ fn start(base_dir: const u8[:], bind_addr: const u8[:], port: i32, custom_ext_ur
     var rbytes: u8[16] = [0; 16];
     let _ = random_bytes(rbytes[..]);
     var tok: u8[>..] = [];
-    crypto::hex_encode(rbytes[..], tok);
+    kact_crypto::hex_encode(rbytes[..], tok);
 
     let ext_url = if custom_ext_url.len > 0 {
         str(custom_ext_url, "/", tok)

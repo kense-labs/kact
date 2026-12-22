@@ -1932,7 +1932,7 @@ fn encode_worker_task(p: val::Pool&, ms: const model::Store&, cfg: const runner_
     val::obj_set_str(p, co, "artifact_server_url", cfg.artifact_server_url);
     val::obj_set_bool(p, co, "has_artifact_server", cfg.has_artifact_server);
     var akey_hex: u8[>..] = [];
-    crypto::hex_encode(cfg.artifact_auth_key[..], akey_hex);
+    kact_crypto::hex_encode(cfg.artifact_auth_key[..], akey_hex);
     val::obj_set_str(p, co, "artifact_auth_key_hex", akey_hex);
     val::obj_set_str(p, co, "cache_server_url", cfg.cache_server_url);
     val::obj_set_str(p, co, "replace_ghe_token", cfg.replace_ghe_token);

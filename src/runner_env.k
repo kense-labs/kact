@@ -218,9 +218,9 @@ fn safe_alnum_dash(s: const u8[:]) -> u8[>..] {
 fn create_container_name(p1: const u8[:], p2: const u8[:]) -> u8[>..] {
     let joined = if p2.len > 0 { str(p1, "-", p2) } else { str(p1) };
     let clean = safe_alnum_dash(joined);
-    let dig = crypto::sha256(clean);
+    let dig = kact_crypto::sha256(clean);
     var hex: u8[>..] = [];
-    crypto::hex_encode(dig[..], hex);
+    kact_crypto::hex_encode(dig[..], hex);
     var end = if clean.len > 63 { 63 } else { clean.len };
     var start: i64 = 0;
     while start < end && clean[start] == '-' { start += 1; }
@@ -343,9 +343,9 @@ fn rc_job_container_name(p: const val::Pool&, ms: const model::Store&, cfg: cons
         format(scope, "/", val::sget(p, rc.name));
         id = rc.caller_ctx;
     }
-    let digest = crypto::sha256(scope);
+    let digest = kact_crypto::sha256(scope);
     var hex: u8[>..] = [];
-    crypto::hex_encode(digest[..], hex);
+    kact_crypto::hex_encode(digest[..], hex);
     return create_container_name("act", str(rc_full_string(p, ms, rs, owner), "-", hex[..24]));
 }
 
@@ -1313,7 +1313,7 @@ fn encode_registry_auth(u: const u8[:], pw: const u8[:]) -> u8[>..] {
     var j: u8[>..] = [];
     val::to_json(p, obj, j, 0, false);
     var b64: u8[>..] = [];
-    crypto::b64url_encode(j, b64);
+    kact_crypto::b64url_encode(j, b64);
     return b64;
 }
 
@@ -1338,7 +1338,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
         var rb: u8[8] = [0; 8];
         let _ = random_bytes(rb[..]);
         var rhex: u8[>..] = [];
-        crypto::hex_encode(rb[..], rhex);
+        kact_crypto::hex_encode(rb[..], rhex);
         let misc = val::path_join(cache_dir, rhex);
         let act_p = val::path_join(misc, "act");
         let tmp_p = val::path_join(misc, "tmp");

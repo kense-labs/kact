@@ -443,13 +443,13 @@ fn compute_workspace_fingerprint(workdir: const u8[:], use_gitignore: bool) -> u
         compare(rec_buf[rec_off[a]..rec_off[a] + rec_len[a]],
                 rec_buf[rec_off[b]..rec_off[b] + rec_len[b]]) < 0
     };
-    var hasher = crypto::sha256_init();
+    var hasher = kact_crypto::sha256_init();
     for idx in ord {
-        crypto::sha256_update(hasher, rec_buf[rec_off[idx]..rec_off[idx] + rec_len[idx]]);
+        kact_crypto::sha256_update(hasher, rec_buf[rec_off[idx]..rec_off[idx] + rec_len[idx]]);
     }
-    let dig = crypto::sha256_final(hasher);
+    let dig = kact_crypto::sha256_final(hasher);
     var hex: u8[>..] = [];
-    crypto::hex_encode(dig[..], hex);
+    kact_crypto::hex_encode(dig[..], hex);
     return hex;
 }
 

@@ -76,7 +76,7 @@ fn compute_spec_hashes(base_dir: const u8[:], spec: vm_spec_ctx::VmSpec&,
         if file_exists(up[..]) && read_file(up[..], ucontent) {
             vm_spec_ctx::validate_git_hygiene(ucontent[..], hygiene);
             l0_buf.append("unattend_sha=");
-            l0_buf.append(crypto::sha256_hex(ucontent[..])[..]);
+            l0_buf.append(kact_crypto::sha256_hex(ucontent[..])[..]);
             l0_buf.push('\n');
         }
     }
@@ -89,7 +89,7 @@ fn compute_spec_hashes(base_dir: const u8[:], spec: vm_spec_ctx::VmSpec&,
             var sc: u8[>..] = [];
             if file_exists(sp[..]) && read_file(sp[..], sc) {
                 vm_spec_ctx::validate_git_hygiene(sc[..], hygiene);
-                s_hash.append(crypto::sha256_hex(sc[..])[..]);
+                s_hash.append(kact_crypto::sha256_hex(sc[..])[..]);
             } else {
                 s_hash.append("missing");
             }
@@ -101,7 +101,7 @@ fn compute_spec_hashes(base_dir: const u8[:], spec: vm_spec_ctx::VmSpec&,
         }
     }
 
-    let h0 = crypto::sha256_hex(l0_buf[..]);
+    let h0 = kact_crypto::sha256_hex(l0_buf[..]);
     spec.os_layer_hash = kboot_ddd::clip(h0[..], 64);
 
     var l1_buf: u8[>..] = [];
@@ -111,7 +111,7 @@ fn compute_spec_hashes(base_dir: const u8[:], spec: vm_spec_ctx::VmSpec&,
            "\ncache_volume=", spec.cache_volume[..], "\ncache_mount=", spec.cache_mount[..],
            "\nverify=", verify_csv, "\n");
     l1_buf.append(l1_steps[..]);
-    let h1 = crypto::sha256_hex(l1_buf[..]);
+    let h1 = kact_crypto::sha256_hex(l1_buf[..]);
     spec.tools_layer_hash = kboot_ddd::clip(h1[..], 64);
     spec.spec_hash = kboot_ddd::clip(h1[..], 64);
 }

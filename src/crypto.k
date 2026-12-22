@@ -1,4 +1,4 @@
-namespace crypto;
+namespace kact_crypto;
 
 import std;
 import base64;
