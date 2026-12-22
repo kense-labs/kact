@@ -765,32 +765,39 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         if sc != 200 { return 1; }
         if a.wait {
             install_cancel_handlers();
-            var db, derr = build_store::open_build_db();
-            if !kboot_ddd::is_err(derr) {
-                defer kboot_orm::db_close(db);
-                var runs: build_store::BuildRunRecord[>..] = [];
-                build_store::list_build_runs(db, 1, runs);
-                let target_id = if a.retry_id > 0 { a.retry_id } else if runs.len > 0 { runs[0].id } else { 0 };
-                if target_id > 0 {
-                    // Poll up to 2 hours (28800 * 250ms) so real multi-arch builds don't exit prematurely at 60s.
-                    for _ in 28800 {
-                        if is_cancelled() {
-                            write_stderr("kact build: interrupted while waiting for build run\n");
-                            return 130;
-                        }
-                        var rec = build_store::BuildRunRecord { .. };
-                        if build_store::find_build_run(db, target_id, rec) && rec.status[..] != "running" && rec.status[..] != "queued" {
-                            var djson: u8[>..] = [];
-                            let _ = build_orchestrator::query_run_detail_json(target_id, 0, djson);
-                            write_stdout(djson[..]); write_stdout("\n");
-                            return if rec.status[..] == "succeeded" { 0 } else { 1 };
-                        }
-                        sleep_ms(250);
-                    }
-                    write_stderr("kact build: timed out waiting for build run completion\n");
-                    return 124;
-                }
+            // Concurrent submissions can change the newest row between POST and wait.
+            let target_id = build_orchestrator::submitted_run_id(out[..]);
+            if target_id <= 0 {
+                write_stderr("kact build: missing submitted run id\n");
+                return 1;
             }
+            var db, derr = build_store::open_build_db();
+            if kboot_ddd::is_err(derr) {
+                write_stderr("kact build: cannot open build store to wait\n");
+                return 1;
+            }
+            defer kboot_orm::db_close(db);
+            // Poll for up to two hours.
+            for _ in 28800 {
+                if is_cancelled() {
+                    write_stderr("kact build: interrupted while waiting for build run\n");
+                    return 130;
+                }
+                var rec = build_store::BuildRunRecord { .. };
+                if !build_store::find_build_run(db, target_id, rec) {
+                    write_stderr("kact build: cannot read submitted run\n");
+                    return 1;
+                }
+                if build_orchestrator::run_is_terminal(rec.status[..]) {
+                    var djson: u8[>..] = [];
+                    let code = build_orchestrator::query_run_detail_json(target_id, 0, djson);
+                    write_stdout(djson[..]); write_stdout("\n");
+                    return if code == 200 && rec.status[..] == "succeeded" { 0 } else { 1 };
+                }
+                sleep_ms(250);
+            }
+            write_stderr("kact build: timed out waiting for build run completion\n");
+            return 124;
         }
         return 0;
     }

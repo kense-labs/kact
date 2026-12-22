@@ -17,10 +17,10 @@ bundle-k3s:
 bundle: build/kact bundle-k3s
 
 lock:
-	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+lock([[:space:]]|$$)'; then "$(K)" lock; fi
+	$(K) lock --offline --locked
 
 audit:
-	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+audit([[:space:]]|$$)'; then "$(K)" audit; fi
+	$(K) audit
 
 verify:
 	$(PYTHON) verification/verify.py
@@ -35,18 +35,18 @@ verify-local-build:
 build:
 	mkdir -p build
 
-build/%: %.k $(SOURCES) | build
-	$(K) build $< -O2 -o $@
+build/%: %.k $(SOURCES) k.kcl k.lock | build
+	$(K) build --offline --locked $< -O2 -o $@
 
 test-dev: lock audit build/kact
-	$(K) build tests/test_kcl_domain.k -o build/test_kcl_domain
+	$(K) build --offline --locked tests/test_kcl_domain.k -o build/test_kcl_domain
 	build/test_kcl_domain
-	$(K) build tests/test_dev_engine.k -o build/test_dev_engine
+	$(K) build --offline --locked tests/test_dev_engine.k -o build/test_dev_engine
 	build/test_dev_engine
 
 test-local-build: lock audit build/kact
-	$(K) build tests/test_local_build.k -O2 -o build/test_local_build
-	@TMP_DB=$$(mktemp -u /tmp/kact-lb-unit-XXXXXX.db); KACT_BUILD_DB="$$TMP_DB" build/test_local_build; rc=$$?; rm -f "$$TMP_DB" "$$TMP_DB-wal" "$$TMP_DB-shm"; exit $$rc
+	$(K) build --offline --locked tests/test_local_build.k -O2 -o build/test_local_build
+	build/test_local_build
 
 e2e-k3s: build/kact
 	bash tests/run_k3s_dev_e2e.sh

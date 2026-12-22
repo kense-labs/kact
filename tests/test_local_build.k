@@ -214,9 +214,11 @@ fn test_release_policy_domain() {
 
 fn test_store_infra_and_live_api() {
     var tmp_dir: u8[>..] = [];
-    format(tmp_dir, "/tmp/kact_lb_test_", kboot_ddd::now_ms());
-    let _ = make_dir(tmp_dir[..]);
+    assert_true(create_temp_dir("kact-lb-", tmp_dir), "create isolated build console directory");
+    defer assert_true(remove_dir_all(tmp_dir[..]), "remove console files");
     let db_path = str(tmp_dir[..], "/build.db");
+    // The HTTP handlers open their own connections, including when invoked by k test.
+    assert_true(setenv("KACT_BUILD_DB", db_path[..]), "isolate all HTTP build store writes");
 
     // 1. Secret redaction + persistent store + crash recovery
     var red: u8[>..] = [];
@@ -362,6 +364,9 @@ fn test_store_infra_and_live_api() {
         "{\"project\":\"kstudio\",\"version\":\"0.3.33\",\"gitRef\":\"main\",\"mode\":\"candidate\",\"targets\":\"darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64\",\"concurrency\":2,\"dryRun\":true}", body);
     assert_true(sc_start == 200 && find(body[..], "\"ok\":true") >= 0 && find(body[..], "\"jobsPlanned\":9") >= 0, "POST /api/build/start plans 9 cross-compile DAG jobs for 6 targets");
 
+    let submitted = build_orchestrator::submitted_run_id(body[..]);
+    assert_true(submitted > orphan_id, "the submitted run has its own id");
+
     // Poll until background dry-run finishes
     var done = false;
     for _ in 60 {
@@ -374,9 +379,26 @@ fn test_store_infra_and_live_api() {
     }
     assert_true(done, "6-arch cross-compile DAG dry-run completes with status=succeeded");
 
-    // Verify live SSE stream endpoint returns standard text/event-stream frames
-    let sc_sse = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/build/stream?id=1&after=0", "", body);
-    assert_true(sc_sse == 200 && find(body[..], "event: snapshot") >= 0 && find(body[..], "event: done") >= 0, "GET /api/build/stream serves SSE frames");
+    // A recovered run must stop reconnecting, and a nested job cannot close an active stream.
+    let stream = str("/api/build/stream?id=", submitted, "&after=0");
+    let sc_sse = remote_client::http_call("127.0.0.1", 19358, "GET", stream[..], "", body);
+    assert_true(sc_sse == 200 && find(body[..], "event: snapshot") >= 0 && find(body[..], "event: done") >= 0 &&
+                find(body[..], "\"status\":\"succeeded\"") >= 0, "GET /api/build/stream serves SSE frames");
+    let recovered = str("/api/build/stream?id=", orphan_id, "&after=0");
+    let interrupted = remote_client::http_call("127.0.0.1", 19358, "GET", recovered[..], "", body);
+    assert_true(interrupted == 200 && find(body[..], "\"status\":\"interrupted\"") >= 0 &&
+                find(body[..], "event: done") >= 0, "orphaned run terminates the SSE stream");
+    var db2, err2 = build_store::open_build_db_at(db_path[..]);
+    assert_true(!kboot_ddd::is_err(err2), "open build fixture");
+    let active_id = build_store::create_build_run(db2, orec);
+    let child = build_store::BuildJobRecord { run_id: active_id, job_key: "early", status: "succeeded", .. };
+    assert_true(active_id > submitted && build_store::create_build_job(db2, child) > 0, "insert completed child");
+    kboot_orm::db_close(db2);
+    let active_path = str("/api/build/stream?id=", active_id, "&after=0");
+    let active = remote_client::http_call("127.0.0.1", 19358, "GET", active_path[..], "", body);
+    assert_true(active == 200 && find(body[..], "\"status\":\"running\"") >= 0 &&
+                find(body[..], "\"status\":\"succeeded\"") >= 0 && find(body[..], "event: done") < 0,
+                "a finished child cannot terminate the running parent stream");
 
     // Verify CSRF rejection over raw TCP on /api/build/start
     let cfd = net::connect_tcp("127.0.0.1", 19358, 2000);
@@ -441,9 +463,10 @@ fn test_vm_as_code() {
     assert_true(d_sync.action == vm_spec_ctx::DIFF_IN_SYNC && !d_sync.lock_drifted, "all match -> in_sync");
 
     // 4. Real 3-layer qcow2 CoW chain, detached cache, seed.iso, <100ms reset + 409 guard, Linux .kbox export/import + Win 403
-    let tmp = str("/tmp/kact-iac-unit-", kboot_ddd::now_ms());
+    var tmp: u8[>..] = [];
+    assert_true(create_temp_dir("kact-iac-unit-", tmp), "create private VM directory");
+    defer assert_true(remove_dir_all(tmp[..]), "remove private VM files");
     let vm_root = str(tmp[..], "/vm-store");
-    let _ = make_dir(tmp[..]);
     let _ = make_dir(str(tmp[..], "/.kact")[..]);
     let _ = make_dir(str(tmp[..], "/.kact/provision")[..]);
     let _ = write_file(str(tmp[..], "/.kact/provision/base.sh")[..], "#!/bin/sh\necho base-v1\n");
@@ -535,9 +558,10 @@ fn test_v06_optimizations() {
 
     // 3. P0 #1 + P1 #3: Decoupled runtime config fingerprint, real file:// cloudimg download/verify/convert,
     //    auto SSH keypair + seed.iso injection, vm logs, vm gc, and vm rm (--purge & lease guard)
-    let tmp = str("/tmp/kact-opt6-", kboot_ddd::now_ms());
+    var tmp: u8[>..] = [];
+    assert_true(create_temp_dir("kact-opt6-", tmp), "create private VM directory");
+    defer assert_true(remove_dir_all(tmp[..]), "remove private VM files");
     let vm_root = str(tmp[..], "/vm-store");
-    let _ = make_dir(tmp[..]);
     let _ = make_dir(str(tmp[..], "/.kact")[..]);
     let _ = make_dir(str(tmp[..], "/.kact/provision")[..]);
     let _ = write_file(str(tmp[..], "/.kact/provision/tools.sh")[..], "#!/bin/sh\necho ok\n");

@@ -757,13 +757,13 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
         var rid: i64 = 0; var aseq: i64 = 0;
         if query_param(qs, "id", id_s) { let v, ok = parse_int(id_s[..]); if ok { rid = v; } }
         if query_param(qs, "after", af_s) { let v, ok = parse_int(af_s[..]); if ok { aseq = v; } }
-        let st = build_orchestrator::query_run_detail_json(rid, aseq, bout);
+        var terminal = false;
+        let st = build_orchestrator::query_run_snapshot_json(rid, aseq, bout, terminal);
         var sse: u8[>..] = [];
         sse.append("retry: 1000\nevent: snapshot\ndata: ");
         sse.append(bout[..]);
         sse.append("\n\n");
-        if st != 200 || find(bout[..], "\"status\":\"succeeded\"") >= 0 ||
-           find(bout[..], "\"status\":\"failed\"") >= 0 || find(bout[..], "\"status\":\"cancelled\"") >= 0 {
+        if st != 200 || terminal {
             sse.append("event: done\ndata: {\"done\":true}\n\n");
         }
         send_http(fd, 200, "text/event-stream; charset=utf-8", sse[..]);

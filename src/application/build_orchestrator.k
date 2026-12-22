@@ -544,7 +544,27 @@ fn query_build_overview_json(out: u8[>..]&) -> i32 {
     return 200;
 }
 
+fn submitted_run_id(response: const u8[:]) -> i64 {
+    var nodes: json::Node[>..] = [];
+    var buf: u8[>..] = [];
+    let root, err = json::parse(response, nodes, buf);
+    if err.len != 0 { return 0; }
+    let rid, valid = json::as_i64(json::member(root, "id"));
+    if !valid || rid <= 0 { return 0; }
+    return rid;
+}
+
+fn run_is_terminal(status: const u8[:]) -> bool {
+    return status == "succeeded" || status == "failed" || status == "cancelled" || status == "interrupted";
+}
+
 fn query_run_detail_json(run_id: i64, after_seq: i64, out: u8[>..]&) -> i32 {
+    var terminal = false;
+    return query_run_snapshot_json(run_id, after_seq, out, terminal);
+}
+
+fn query_run_snapshot_json(run_id: i64, after_seq: i64, out: u8[>..]&, terminal: bool&) -> i32 {
+    terminal = false;
     out.clear();
     if run_id <= 0 {
         out.append("{\"ok\":false,\"error\":\"invalid run id\"}");
@@ -562,6 +582,7 @@ fn query_run_detail_json(run_id: i64, after_seq: i64, out: u8[>..]&) -> i32 {
         out.append("{\"ok\":false,\"error\":\"run not found\"}");
         return 404;
     }
+    terminal = run_is_terminal(run.status[..]);
     var jobs: build_store::BuildJobRecord[>..] = [];
     build_store::list_build_jobs(db, run_id, jobs);
     var logs: build_store::BuildLogRecord[>..] = [];
