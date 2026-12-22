@@ -31,7 +31,9 @@ def prepare():
         raise SystemExit("Unexpected dmoka/skills version")
     run("git", "-C", TOOLS, "diff", "--exit-code", PIN, "--", "skills")
     run("git", "diff", "--exit-code", BASE, "--", "src/runner.k", "src/crypto.k")
-    os.environ.setdefault("TLA2TOOLS_JAR", str(Path("build/tla2tools.jar").resolve()))
+    # The pinned setup script replaces mismatched jars. Keep its 1.7.4
+    # installation private so it cannot overwrite a caller's TLC toolchain.
+    os.environ["TLA2TOOLS_JAR"] = str(Path("build/tla2tools-1.7.4.jar").resolve())
     if Path("/opt/homebrew/opt/openjdk@21/bin/java").exists():
         os.environ.setdefault("JAVA", "/opt/homebrew/opt/openjdk@21/bin/java")
     bundled = Path.home() / ".kani/kani-0.68.0/bin"
