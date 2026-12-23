@@ -248,7 +248,7 @@ fn probe_xwin_cache(warnings: u8[..255][>..]&) -> ToolProbe {
 
 fn probe_host_toolchains(out: ToolProbe[>..]&) {
     out.clear();
-    out.push(probe_one("K / Klang", "k", "--version", ">=0.8.3", "k v"));
+    out.push(probe_one("K / Klang", "k", "--version", ">=0.9.3", "k v"));
     out.push(probe_one("QEMU aarch64", "qemu-system-aarch64", "--version", ">=11.0", "QEMU emulator"));
     out.push(probe_one("QEMU x86_64", "qemu-system-x86_64", "--version", ">=11.0", "QEMU emulator"));
     out.push(probe_one("qemu-img", "qemu-img", "--version", ">=11.0", "qemu-img version"));

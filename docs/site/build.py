@@ -551,7 +551,7 @@ def render_footer(lang: str, root: str) -> str:
       </div>
     </div>
     <div class="k-footer-legal">
-      <span>© KAct {VERSION} · Kense Labs · Pure K (klang ≥ 0.8.3)</span>
+      <span>© KAct {VERSION} · Kense Labs · Pure K (klang ≥ 0.9.3)</span>
       <a href="{RELEASES_URL}/tag/{VERSION}" target="_blank" rel="noreferrer">{'发布说明 ' + VERSION if is_zh else 'Release ' + VERSION}</a>
     </div>
   </div>

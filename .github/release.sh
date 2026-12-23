@@ -3,14 +3,14 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 case "$PLATFORM" in
-  macos-arm64) target=macos-arm64-core; digest=08dde9e040447171f2d3bdc4cbd449c7f700de3eaab607868d45339b2facbe70 ;;
-  linux-x64) target=linux-x64; digest=c6d5d76d29825e7ca891de51f9d54642af82e2db91834b616f6d365ef9b86b89 ;;
-  linux-arm64) target=linux-arm64-cloud; digest=9c3e82ac8bd9d13e5c307d71e917065f9352668b4fa956312037172def90b275 ;;
+  macos-arm64) target=macos-arm64-core; digest=a5f6520a0a7b632710cbf24269aa861618ad2ee3dd96ff7da4af0e20e16a1ded ;;
+  linux-x64) target=linux-x64; digest=24896a7236b79b36f4057c403b727989a39152d675a0a26289f5a1866cb8e264 ;;
+  linux-arm64) target=linux-arm64-cloud; digest=b22d88987ba652363268f08ac37eca05b755223fa61106c260dd3b473ee80fd1 ;;
   *) exit 1 ;;
 esac
 K3S_VERSION="${K3S_VERSION:-v1.37.7}"
-compiler=klang-v0.8.5-$target
-curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.8.5/$compiler.tar.gz" -o "$work/k.tar.gz"
+compiler=klang-v0.9.3-$target
+curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.9.3/$compiler.tar.gz" -o "$work/k.tar.gz"
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -
 tar xzf "$work/k.tar.gz" -C "$work"
 mkdir -p build dist

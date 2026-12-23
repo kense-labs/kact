@@ -192,7 +192,7 @@ On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HO
 
 ## Build
 
-Use a K compiler (`>= 0.8.3`, tested with K v0.8.3), a C toolchain and Make. Shared K dependencies are declared declaratively in `k.kcl` and locked in `k.lock` (`make lock audit`). Local shell jobs and `local_resource` dev stacks run without any external container daemon.
+Use a K compiler (`>= 0.9.3`, tested with K v0.9.3), a C toolchain and Make. Shared K dependencies are declared declaratively in `k.kcl` and locked in `k.lock` (`make lock audit`). Local shell jobs and `local_resource` dev stacks run without any external container daemon.
 
 ```sh
 make

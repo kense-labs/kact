@@ -191,7 +191,7 @@ Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$
 
 ## 构建
 
-准备好 K 编译器（`>= 0.8.3`）、C 工具链和 Make。共享 K 依赖通过 `k.kcl` 与 `k.lock` 声明式管理（`make lock audit`）。在 kact 仓库根目录执行以下命令：
+准备好 K 编译器（`>= 0.9.3`）、C 工具链和 Make。共享 K 依赖通过 `k.kcl` 与 `k.lock` 声明式管理（`make lock audit`）。在 kact 仓库根目录执行以下命令：
 
 ```sh
 make
