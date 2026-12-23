@@ -2,7 +2,7 @@
 # One-line checksum-verified installer for kact (macOS arm64, Linux x64/arm64).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/install.sh | sh
-#   KACT_VERSION=v0.6.0 KACT_INSTALL_DIR=$HOME/.local/bin sh install.sh
+#   KACT_VERSION=v0.7.0 KACT_INSTALL_DIR=$HOME/.local/bin sh install.sh
 
 set -eu
 

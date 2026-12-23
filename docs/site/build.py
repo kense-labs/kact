@@ -19,7 +19,7 @@ from urllib.parse import urldefrag
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_SRC = Path(__file__).resolve().parent
-VERSION = "v0.6.0"
+VERSION = "v0.7.0"
 GITHUB_URL = "https://github.com/kense-labs/kact"
 RELEASES_URL = "https://github.com/kense-labs/kact/releases"
 

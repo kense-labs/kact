@@ -1,5 +1,5 @@
 KLOCK	1
-project	kact	.	0.6.0	9e626669730e57e0b6607b4a1f8f865f1707ac7ca7c568b531d6a6189ea91ddb
+project	kact	.	0.7.0	22801fa6746960c90d404b7a8d09b3845013921cf0b089199b4a0df7cb16b780
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	ffbb7dc980ec9860e6a557982aaf6b71cf8d0a92	dfab692ac2bca402da45f3a569a557f329a472b49cd10b6f6889668da6175703	main
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe	00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb	main
@@ -9,4 +9,4 @@ edge	0	2	run	main
 edge	0	3	run	main
 edge	0	4	run	06cee15f6fc797f11fc2784aef84ee355fcef717
 edge	2	1	run	main
-checksum	279ea0e08810d13e17bc1d5b3c3c787bfce2294a76f26cca705fa5578519496d
+checksum	bb44f318dde1ad46b2e3e3b65d9b731dadc5c184eb4e7183aec7e801efd53528
