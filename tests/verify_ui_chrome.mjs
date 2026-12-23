@@ -162,17 +162,23 @@ try {
   assert.ok(initCheck.hasShell, 'Missing #build-console-shell');
   assert.ok(initCheck.markW >= 18, `KenseMark not rendered: ${JSON.stringify(initCheck)}`);
   assert.ok(initCheck.headerH >= 40 && initCheck.headerH <= 52, `Unexpected .app-header height: ${initCheck.headerH}`);
-  assert.equal(initCheck.tabs, 12, `Expected 12 sidebar nav tabs, got ${initCheck.tabs}`);
+  assert.equal(initCheck.tabs, 14, `Expected 14 sidebar nav tabs, got ${initCheck.tabs}`);
   assert.ok(initCheck.overflow <= 1, `Horizontal overflow on initial load: ${initCheck.overflow}px`);
 
-  // Traverse all 12 views, check zero horizontal overflow, capture screenshots of hero views
-  const views = ['overview', 'projects', 'workflows', 'builds', 'detail', 'runners', 'vms', 'envs', 'artifacts', 'releases', 'cache', 'settings'];
+  // Traverse all 14 views (including unified Dev Workspace + DiffCode Changes), check zero horizontal overflow
+  const views = ['dev', 'changes', 'overview', 'projects', 'workflows', 'builds', 'detail', 'runners', 'vms', 'envs', 'artifacts', 'releases', 'cache', 'settings'];
   for (const v of views) {
     await clickTab(v);
     const ovf = await evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
     assert.ok(ovf <= 1, `Horizontal overflow on view ${v}: ${ovf}px`);
 
-    if (v === 'builds') {
+    if (v === 'dev') {
+      const hasDev = await evalJs(`!!document.querySelector('#dev-shell')`);
+      assert.ok(hasDev, 'Dev Workspace view did not render #dev-shell');
+    } else if (v === 'changes') {
+      const hasDiff = await evalJs(`!!document.querySelector('.diff-workspace')`);
+      assert.ok(hasDiff, 'Changes (DiffCode) view did not render .diff-workspace');
+    } else if (v === 'builds') {
       const cardCount = await evalJs(`document.querySelectorAll('[data-target-card]').length`);
       assert.equal(cardCount, 6, `Expected 6 target cards on Build Center, got ${cardCount}`);
       await snap('01-builds-light-zh.png');
@@ -308,7 +314,7 @@ try {
   await snap('05-dashboard-dark-en.png');
 
   assert.equal(errors.length, 0, `Chrome reported runtime errors:\n${errors.join('\n')}`);
-  console.log('[OK] verify_ui_chrome.mjs: Real Headless Chrome 1440x900 verified @kense/ui Zeron Build Console across 12/12 views, 6 target cards, SVG Bezier DAG, 9-step VM Wizard, Cmd+K, Light/Dark & ZH/EN (0 console errors, 0 overflow)');
+  console.log('[OK] verify_ui_chrome.mjs: Real Headless Chrome 1440x900 verified Unified @kense/ui Zeron Workbench across 14/14 views (Dev + DiffCode + Build Console), 6 target cards, SVG Bezier DAG, 9-step VM Wizard, Cmd+K, Light/Dark & ZH/EN (0 console errors, 0 overflow)');
 } finally {
   ws.close();
   cleanup();

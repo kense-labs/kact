@@ -601,11 +601,12 @@ interface ProjectsViewProps {
   projects: ProjectInfo[];
   onRefresh: () => void;
   onBuildProject: (name: string) => void;
+  onInspectDiff: (name: string) => void;
   toast: (msg: string, tone?: "ok" | "warn") => void;
   t: (zh: string, en: string) => string;
 }
 
-export function ProjectsView({ projects, onRefresh, onBuildProject, toast, t }: ProjectsViewProps) {
+export function ProjectsView({ projects, onRefresh, onBuildProject, onInspectDiff, toast, t }: ProjectsViewProps) {
   const [cfgModal, setCfgModal] = useState<{ project: string; data: unknown } | null>(null);
   const [discovering, setDiscovering] = useState(false);
 
@@ -671,6 +672,9 @@ export function ProjectsView({ projects, onRefresh, onBuildProject, toast, t }: 
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1.5">
+                    <Button variant="tertiary" size="xs" leadingIcon={KenseIcons.gitPr} onClick={() => onInspectDiff(p.name)}>
+                      {t("变更", "Diff")}
+                    </Button>
                     <Button variant="tertiary" size="xs" leadingIcon={KenseIcons.file} onClick={() => void inspectConfig(p.name)}>
                       {t("配置", "Inspect KCL")}
                     </Button>

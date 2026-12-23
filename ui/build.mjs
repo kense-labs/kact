@@ -1,5 +1,7 @@
-// Build KAct Web Dashboard & Cross-Platform Build Console via shared @kense/ui
-// (React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Zeron Design System).
+// Build Unified KAct Web Workbench (Dev Workspace + DiffCode + Cross-Platform Build Console)
+// via shared @kense/ui (React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Zeron Design System).
+// Emits ONE single embedded bundle (`src/interfaces/web_build_console.k`) shared across
+// `kact up`, `kact ui`, and `kact diff` (`src/interfaces/web_dashboard.k` delegates to it).
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -50,37 +52,17 @@ function emitKHtmlFile(outPath, ns, html) {
   writeFileSync(outPath, lines.join("\n") + "\n");
 }
 
-const args = new Set(process.argv.slice(2));
-const onlyConsole = args.has("--console");
-const onlyDashboard = args.has("--dashboard");
-const buildDashboard = !onlyConsole || onlyDashboard;
-const buildConsole = !onlyDashboard || onlyConsole;
-
-if (buildDashboard) {
-  const html = await buildSingleHtml({
-    root: here,
-    entry: resolve(here, "src/App.tsx"),
-    tempDir: resolve(here, "dist-dashboard"),
-    globalName: "KActDashboard",
-    title: "KAct · kact dev dashboard",
-    kenseRoot,
-  });
-  emitKHtmlFile(resolve(repoRoot, "src/interfaces/web_dashboard.k"), "web_dashboard", html);
-  console.log(`Built KAct Dashboard UI (${Math.round(html.length / 1024)} KB)`);
-}
-
 const kenseFavicon = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23111111'/%3E%3Cpath fill='%23ffffff' d='M33.8 14.6V46.7L47.0 35.8L52.2 41.3L38.0 54.0H57.4L85.8 86.4H57.3L34.0 61.2V72.5L17.6 86.8H14.2V34.0Z'/%3E%3C/svg%3E">`;
 
-if (buildConsole) {
-  const html = await buildSingleHtml({
-    root: here,
-    entry: resolve(here, "src/BuildConsoleApp.tsx"),
-    tempDir: resolve(here, "dist-console"),
-    globalName: "KActBuildConsole",
-    title: "KAct · Local Cross-Platform Build Console",
-    headExtra: kenseFavicon,
-    kenseRoot,
-  });
-  emitKHtmlFile(resolve(repoRoot, "src/interfaces/web_build_console.k"), "web_build_console", html);
-  console.log(`Built KAct Build Console UI (${Math.round(html.length / 1024)} KB)`);
-}
+// Keep --console / --dashboard flags accepted as aliases for backward compatibility with Makefile/CI.
+const html = await buildSingleHtml({
+  root: here,
+  entry: resolve(here, "src/BuildConsoleApp.tsx"),
+  tempDir: resolve(here, "dist-console"),
+  globalName: "KActWorkbench",
+  title: "KAct · Local Cross-Platform Build Console · kact dev dashboard",
+  headExtra: kenseFavicon,
+  kenseRoot,
+});
+emitKHtmlFile(resolve(repoRoot, "src/interfaces/web_build_console.k"), "web_build_console", html);
+console.log(`Built Unified KAct Workbench UI (${Math.round(html.length / 1024)} KB)`);

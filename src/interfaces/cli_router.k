@@ -22,6 +22,7 @@ import src.infrastructure.qemu_manager;
 import src.infrastructure.vm_iac;
 import src.infrastructure.env_manager;
 import src.infrastructure.github_release;
+import src.infrastructure.git_diff;
 import src.infrastructure.executor;
 import src.infrastructure.kiri_builder;
 import src.infrastructure.k8s_adapter;
@@ -377,6 +378,12 @@ struct ReleaseArgs {
     stage_dir: u8[..255] = "/tmp/kact-release-stage",
 }
 
+@kcli::Command("diff", "Inspect local Git project changes (DiffCode-style viewer & CLI summary). See kact diff --help.")
+struct DiffArgs {
+    @kcli::Skip
+    _unused: bool = false,
+}
+
 struct DevCommandIds {
     up: i64 = -1,
     ci: i64 = -1,
@@ -399,6 +406,7 @@ struct DevCommandIds {
     vm: i64 = -1,
     env_cmd: i64 = -1,
     release: i64 = -1,
+    diff: i64 = -1,
 }
 
 fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
@@ -465,6 +473,7 @@ fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "cli-cmd", kind: kcli::KIND_TEXT, value_name: "CMD", summary: "Optional Wine CLI/ACP command for `vm verify-win-pe`", .. });
     ids.env_cmd = kcli::register_command<EnvArgs>(app, "", "  kact env probe");
     ids.release = kcli::register_command<ReleaseArgs>(app, "", "  kact release probe --repo kense-labs/kstudio --tag v0.3.32");
+    ids.diff = kcli::register_command<DiffArgs>(app, "", "  kact diff . --stat  |  kact diff /path/to/repo --port 10350");
 }
 
 fn is_kcli_routed_first_arg(s: const u8[:]) -> bool {
@@ -473,7 +482,7 @@ fn is_kcli_routed_first_arg(s: const u8[:]) -> bool {
            s == "disable" || s == "wait" || s == "shell" || s == "args" ||
            s == "docker-prune" || s == "doctor" || s == "dump" || s == "runner" ||
            s == "ui" || s == "build" || s == "vm" || s == "env" || s == "release" ||
-           s == "completion" || s == "help" || s == "__complete";
+           s == "diff" || s == "completion" || s == "help" || s == "__complete";
 }
 
 fn build_opts(ws_f: const DevWorkspaceFlags&, mode: const u8[:], stream: bool,
@@ -925,6 +934,10 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         write_stdout(out[..]); write_stdout("\n");
         return if sc == 200 { 0 } else { 1 };
     }
+    if cmd == ids.diff {
+        let empty: const u8[:][0] = [];
+        return run_diff_cli(empty[..]);
+    }
     return kcli::EXIT_USAGE;
 }
 
@@ -1145,8 +1158,153 @@ fn handle_vm_passthrough(argv: const u8[:][:]) -> i32 {
     return -1;
 }
 
+fn run_diff_cli(args: const u8[:][:]) -> i32 {
+    var path: u8[>..] = [];
+    path.append(".");
+    var host: u8[>..] = [];
+    var env_host: u8[>..] = [];
+    if env("KACT_HOST", env_host) && env_host.len > 0 { host.append(env_host[..]); }
+    else { host.append("127.0.0.1"); }
+    var port: i32 = 10350;
+    var env_port: u8[>..] = [];
+    if env("KACT_PORT", env_port) && env_port.len > 0 {
+        let pv, pok = parse_int(env_port[..]);
+        if pok && pv > 0 && pv <= 65535 { port = pv as! i32; }
+    }
+    var stat_mode = false;
+    var as_json = false;
+    var show_log = false;
+    var limit: i32 = 15;
+    var has_path = false;
+
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if a == "-h" || a == "--help" {
+            write_stdout("Inspect local Git project changes (DiffCode-style viewer & CLI summary).\n\n");
+            write_stdout("Usage:\n  kact diff [OPTIONS] [PATH]\n\n");
+            write_stdout("Options:\n");
+            write_stdout("      --host HOST  Web UI bind host [env: KACT_HOST] [default: 127.0.0.1]\n");
+            write_stdout("      --port PORT  Web UI bind port [env: KACT_PORT] [default: 10350]\n");
+            write_stdout("      --stat       Print read-only working tree change summary to stdout and exit\n");
+            write_stdout("      --json       Print machine-readable JSON status to stdout and exit\n");
+            write_stdout("      --log        Include recent commit history (with --stat or --json)\n");
+            write_stdout("      --limit N    Recent commit count when --log is set (1-100) [default: 15]\n");
+            write_stdout("  -h, --help       Show this help message\n\n");
+            write_stdout("Examples:\n  kact diff . --stat  |  kact diff /path/to/repo --port 10350\n");
+            return 0;
+        }
+        if a == "--host" && i + 1 < args.len {
+            host.clear(); host.append(args[i + 1]);
+            i += 2;
+            continue;
+        }
+        if starts_with(a, "--host=") {
+            host.clear(); host.append(a[7..]);
+            i += 1;
+            continue;
+        }
+        if a == "--port" && i + 1 < args.len {
+            let pv, pok = parse_int(args[i + 1]);
+            if !pok || pv <= 0 || pv > 65535 {
+                write_stderr(str("kact diff: invalid --port value: ", args[i + 1], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            port = pv as! i32;
+            i += 2;
+            continue;
+        }
+        if starts_with(a, "--port=") {
+            let pv, pok = parse_int(a[7..]);
+            if !pok || pv <= 0 || pv > 65535 {
+                write_stderr(str("kact diff: invalid --port value: ", a[7..], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            port = pv as! i32;
+            i += 1;
+            continue;
+        }
+        if a == "--stat" { stat_mode = true; i += 1; continue; }
+        if a == "--json" { as_json = true; i += 1; continue; }
+        if a == "--log" { show_log = true; i += 1; continue; }
+        if a == "--limit" && i + 1 < args.len {
+            let lv, lok = parse_int(args[i + 1]);
+            if !lok || lv < 1 || lv > 200 {
+                write_stderr(str("kact diff: invalid --limit value: ", args[i + 1], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            limit = lv as! i32;
+            i += 2;
+            continue;
+        }
+        if starts_with(a, "--limit=") {
+            let lv, lok = parse_int(a[8..]);
+            if !lok || lv < 1 || lv > 200 {
+                write_stderr(str("kact diff: invalid --limit value: ", a[8..], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            limit = lv as! i32;
+            i += 1;
+            continue;
+        }
+        if starts_with(a, "-") {
+            write_stderr(str("kact diff: unknown option: ", a, "\n"));
+            return kcli::EXIT_USAGE;
+        }
+        if !has_path {
+            path.clear(); path.append(a);
+            has_path = true;
+        }
+        i += 1;
+    }
+
+    if as_json || stat_mode {
+        var db, derr = build_store::open_build_db();
+        if kboot_ddd::is_err(derr) {
+            write_stderr("kact diff: failed opening build.db\n");
+            return 1;
+        }
+        defer kboot_orm::db_close(db);
+        var out: u8[>..] = [];
+        if as_json {
+            let sc = git_diff::query_diff_status_json(db, "", path[..], ".", out);
+            if show_log && sc == 200 {
+                var log_out: u8[>..] = [];
+                let _ = git_diff::query_diff_log_json(db, "", path[..], ".", limit, "", "", log_out);
+                write_stdout("{\"status\":");
+                write_stdout(out[..]);
+                write_stdout(",\"log\":");
+                write_stdout(log_out[..]);
+                write_stdout("}\n");
+            } else {
+                write_stdout(out[..]);
+                write_stdout("\n");
+            }
+            return if sc == 200 { 0 } else { 1 };
+        }
+        let rc = git_diff::format_cli_stat(db, path[..], show_log, limit, out);
+        write_stdout(out[..]);
+        return rc;
+    }
+
+    install_cancel_handlers();
+    var api_srv = control_api::RunningControlApi { .. };
+    if !control_api::start_diff_console(host[..], port, path[..], api_srv) {
+        write_stderr(str("kact diff: failed binding http://", host[..], ":", port, "\n"));
+        return 1;
+    }
+    defer control_api::stop(api_srv);
+    write_stdout(str("kact diff viewer listening on http://", host[..], ":", port, "/ (repo: ", path[..], ")\n"));
+    flush_stdout();
+    while !is_cancelled() {
+        sleep_ms(100);
+    }
+    return 0;
+}
+
 fn run_main(argv: const u8[:][:]) -> i32 {
     if argv.len >= 2 && argv[1] == "stack" { return stack_cli::run(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "diff" { return run_diff_cli(argv[2..]); }
     // 0. Intercept `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
     if argv.len >= 3 && argv[1] == "vm" {
         let pt = handle_vm_passthrough(argv);

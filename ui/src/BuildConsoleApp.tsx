@@ -21,9 +21,12 @@ import {
   type KenseNavGroup,
 } from "@kense/ui";
 import { BuildDetailView } from "./build/BuildDetailView";
+import { DiffView } from "./build/DiffView";
 import { VmDialogs, type VmDialogMode } from "./build/VmDialogs";
 import { BuildCenterView, DashboardView, ProjectsView, WorkflowsView } from "./build/ViewsPrimary";
 import { ArtifactsView, CacheView, EnvsView, ReleasesView, RunnersView, SettingsView, VmsView } from "./build/ViewsInfra";
+import { DevWorkspaceView } from "./dev/DevWorkspaceView";
+import { inSidebar, resState, type LogEntry, type ViewSnapshot } from "./utils";
 import {
   apiGet,
   type ArtifactInfo,
@@ -40,6 +43,38 @@ import {
   type WorkflowInfo,
 } from "./build/types";
 
+const VALID_VIEWS: ViewId[] = [
+  "dev",
+  "overview",
+  "changes",
+  "projects",
+  "workflows",
+  "builds",
+  "detail",
+  "runners",
+  "vms",
+  "envs",
+  "artifacts",
+  "releases",
+  "cache",
+  "settings",
+];
+
+function resolveInitialView(): ViewId {
+  try {
+    const sp = new URLSearchParams(location.search);
+    const qv = sp.get("view");
+    if (qv === "diff") return "changes";
+    if (qv && VALID_VIEWS.includes(qv as ViewId)) return qv as ViewId;
+    if (location.pathname === "/diff") return "changes";
+    if (location.pathname === "/dev") return "dev";
+    if (location.pathname === "/build" || location.pathname === "/ui") return "overview";
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="kact-init-mode"]')?.content;
+    if (meta && VALID_VIEWS.includes(meta as ViewId)) return meta as ViewId;
+  } catch {}
+  return "overview";
+}
+
 function BuildConsoleApp() {
   const { theme, toggleTheme } = useKenseTheme("kense.theme");
   const { locale, toggleLocale } = useKenseLocale("kact-lang", "zh");
@@ -47,11 +82,32 @@ function BuildConsoleApp() {
   const en = locale === "en";
   const t = useCallback((zh: string, english: string) => (en ? english : zh), [en]);
 
-  const [view, setView] = useState<ViewId>("overview");
+  const [view, setView] = useState<ViewId>(resolveInitialView);
   const [online, setOnline] = useState(true);
   const [activeRunId, setActiveRunId] = useState<number | null>(null);
   const [prefillProject, setPrefillProject] = useState<string | undefined>(undefined);
   const [prefillTargets, setPrefillTargets] = useState<string[] | undefined>(undefined);
+  const [diffProject, setDiffProject] = useState<string | undefined>(() => {
+    try {
+      return new URLSearchParams(location.search).get("project") || undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [diffDir, setDiffDir] = useState<string | undefined>(() => {
+    try {
+      return new URLSearchParams(location.search).get("dir") || undefined;
+    } catch {
+      return undefined;
+    }
+  });
+
+  // Unified Dev Workspace (`kact up`) live session + log buffer preserved across view switches
+  const [devSnap, setDevSnap] = useState<ViewSnapshot>({});
+  const [devLogs, setDevLogs] = useState<LogEntry[]>([]);
+  const [devOnline, setDevOnline] = useState(true);
+  const devLastSeq = useRef(0);
+  const [diffChangeCount, setDiffChangeCount] = useState(0);
 
   // Live API states
   const [host, setHost] = useState<HostTelemetry | null>(null);
@@ -169,14 +225,73 @@ function BuildConsoleApp() {
     }
   }, []);
 
+  const refreshDev = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/v1alpha1/view?after=${devLastSeq.current}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = (await res.json()) as ViewSnapshot;
+      setDevOnline(true);
+      setDevSnap(d);
+      if (d.logs && d.logs.length > 0) {
+        const nextSeq = d.logs[d.logs.length - 1].seq;
+        if (nextSeq > devLastSeq.current) {
+          devLastSeq.current = nextSeq;
+          setDevLogs((prev) => {
+            const seen = new Set(prev.map((x) => x.seq));
+            const fresh = d.logs!.filter((x) => !seen.has(x.seq));
+            if (fresh.length === 0) return prev;
+            const merged = prev.concat(fresh);
+            return merged.length > 5000 ? merged.slice(-5000) : merged;
+          });
+        }
+      }
+    } catch {
+      setDevOnline(false);
+    }
+  }, []);
+
+  const refreshDiffBadge = useCallback(async () => {
+    try {
+      const qs = diffProject
+        ? `?project=${encodeURIComponent(diffProject)}`
+        : diffDir
+          ? `?dir=${encodeURIComponent(diffDir)}`
+          : "";
+      const res = await apiGet<{ isGitRepo?: boolean; summary?: { totalFiles?: number } }>(`/api/diff/status${qs}`);
+      setDiffChangeCount(res.isGitRepo ? res.summary?.totalFiles || 0 : 0);
+    } catch {}
+  }, [diffProject, diffDir]);
+
+  const clearDevLogs = useCallback(() => {
+    setDevLogs([]);
+  }, []);
+
   useEffect(() => {
     void refreshCore();
     void refreshProjects();
-    const timer = window.setInterval(() => {
+    void refreshDev();
+    void refreshDiffBadge();
+    const coreTimer = window.setInterval(() => {
       if (!document.hidden) void refreshCore();
     }, 3000);
+    const diffTimer = window.setInterval(() => {
+      if (!document.hidden) void refreshDiffBadge();
+    }, 6000);
+    return () => {
+      window.clearInterval(coreTimer);
+      window.clearInterval(diffTimer);
+    };
+  }, [refreshCore, refreshProjects, refreshDev, refreshDiffBadge]);
+
+  const devResourceCount = (devSnap.resources || []).length;
+  useEffect(() => {
+    if (view !== "dev" && devResourceCount === 0) return;
+    if (view === "dev") void refreshDev();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshDev();
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [refreshCore, refreshProjects]);
+  }, [view, devResourceCount, refreshDev]);
 
   useEffect(() => {
     if (view === "projects") void refreshProjects();
@@ -186,7 +301,8 @@ function BuildConsoleApp() {
     else if (view === "envs") void refreshEnvs();
     else if (view === "artifacts") void refreshArtifacts();
     else if (view === "cache" && !cache) void refreshCache(false);
-  }, [view, cache, refreshProjects, refreshWorkflows, refreshRunners, refreshIac, refreshEnvs, refreshArtifacts, refreshCache]);
+    else if (view === "changes") void refreshDiffBadge();
+  }, [view, cache, refreshProjects, refreshWorkflows, refreshRunners, refreshIac, refreshEnvs, refreshArtifacts, refreshCache, refreshDiffBadge]);
 
   // Global keyboard shortcuts (Cmd+K, ?, Escape)
   useEffect(() => {
@@ -209,9 +325,38 @@ function BuildConsoleApp() {
 
   const runningCount = overview?.stats.running || 0;
   const activeVmCount = vms.filter((v) => v.state === "ready" || v.state === "busy" || v.state === "starting").length;
+  const devSidebarResources = useMemo(() => (devSnap.resources || []).filter(inSidebar), [devSnap.resources]);
+  const devOkCount = useMemo(() => devSidebarResources.filter((r) => resState(r) === "ok").length, [devSidebarResources]);
+  const devErrCount = useMemo(() => devSidebarResources.filter((r) => resState(r) === "error").length, [devSidebarResources]);
 
   const navGroups: KenseNavGroup[] = useMemo(
     () => [
+      {
+        id: "develop",
+        label: t("开发与审阅", "Develop & Review"),
+        items: [
+          {
+            key: "dev",
+            label: t("开发运行", "Dev Workspace"),
+            icon: <KenseIcons.terminal size={16} />,
+            dataTab: "dev",
+            badge:
+              devSidebarResources.length > 0 ? (
+                <Badge variant="solid" size="sm" status={devErrCount > 0 ? "danger" : devOkCount === devSidebarResources.length ? "success" : "warning"}>
+                  {devOkCount}/{devSidebarResources.length}
+                </Badge>
+              ) : undefined,
+          },
+          {
+            key: "changes",
+            label: t("代码变更", "Changes"),
+            icon: <KenseIcons.gitPr size={16} />,
+            dataTab: "changes",
+            badge: diffChangeCount > 0 ? <Badge variant="solid" size="sm" color="gray">{diffChangeCount}</Badge> : undefined,
+          },
+          { key: "projects", label: t("项目", "Projects"), icon: <KenseIcons.folder size={16} />, dataTab: "projects" },
+        ],
+      },
       {
         id: "workspace",
         label: t("构建与编排", "Build & Orchestrate"),
@@ -225,7 +370,6 @@ function BuildConsoleApp() {
             badge: runningCount > 0 ? <Badge variant="solid" size="sm" status="warning">{runningCount}</Badge> : undefined,
           },
           { key: "detail", label: t("任务详情", "Task Detail"), icon: <KenseIcons.gitBranch size={16} />, dataTab: "detail" },
-          { key: "projects", label: t("项目", "Projects"), icon: <KenseIcons.folder size={16} />, dataTab: "projects" },
           { key: "workflows", label: t("工作流", "Workflows"), icon: <KenseIcons.workflow size={16} />, dataTab: "workflows" },
         ],
       },
@@ -241,7 +385,7 @@ function BuildConsoleApp() {
             dataTab: "vms",
             badge: vms.length > 0 ? <Badge variant="solid" size="sm" color="gray">{activeVmCount}/{vms.length}</Badge> : undefined,
           },
-          { key: "envs", label: t("构建环境", "Environments"), icon: <KenseIcons.terminal size={16} />, dataTab: "envs" },
+          { key: "envs", label: t("构建环境", "Environments"), icon: <KenseIcons.activity size={16} />, dataTab: "envs" },
         ],
       },
       {
@@ -255,11 +399,13 @@ function BuildConsoleApp() {
         ],
       },
     ],
-    [t, runningCount, vms.length, activeVmCount],
+    [t, runningCount, vms.length, activeVmCount, devSidebarResources.length, devOkCount, devErrCount, diffChangeCount],
   );
 
   const cmdkItems = useMemo(() => {
     const base: Array<{ id: string; label: string; hint: string; action: () => void }> = [
+      { id: "v-dev", label: t("跳转到：开发运行 Dev Workspace (kact up)", "Go to: Dev Workspace (kact up)"), hint: "dev", action: () => setView("dev") },
+      { id: "v-changes", label: t("跳转到：代码变更 DiffCode", "Go to: Code Changes (Diff)"), hint: "diff", action: () => setView("changes") },
       { id: "v-overview", label: t("跳转到：概览 Dashboard", "Go to: Dashboard"), hint: "view", action: () => setView("overview") },
       { id: "v-builds", label: t("跳转到：跨平台构建中心 (6 架构)", "Go to: Cross-Platform Build Center"), hint: "view", action: () => setView("builds") },
       { id: "v-detail", label: t("跳转到：构建任务详情 & DAG", "Go to: Build Task Detail & DAG"), hint: "view", action: () => setView("detail") },
@@ -288,7 +434,6 @@ function BuildConsoleApp() {
   const ramPct = host && host.totalRamMb > 0 ? Math.min(100, Math.round((host.usedRamMb * 100) / host.totalRamMb)) : 0;
   const pressureLvl = host?.vmPressureLevel || 1;
   const pressureTag = pressureLvl >= 4 ? "CRIT" : pressureLvl === 2 ? "WARN" : "OK";
-  const onBuildSubpath = location.pathname === "/build" || location.pathname === "/ui";
 
   return (
     <div id="build-console-shell">
@@ -301,11 +446,15 @@ function BuildConsoleApp() {
         onSelectNav={(k) => setView(k as ViewId)}
         collapseLabel={t("收起菜单", "Collapse")}
         expandLabel={t("展开菜单", "Expand")}
-        navAriaLabel={t("跨平台构建导航", "Build Console Navigation")}
+        navAriaLabel={t("KAct 统一工作台导航", "KAct Unified Workbench Navigation")}
         headerStart={
           <div className="flex items-center gap-2">
             <Badge variant="solid" size="sm" color="gray">
-              {t("跨平台构建平台", "Build Console")}
+              {view === "dev"
+                ? t("本地开发工作台", "Dev Workspace")
+                : view === "changes"
+                  ? t("代码变更审阅", "DiffCode")
+                  : t("跨平台构建平台", "Build Console")}
             </Badge>
             <div
               className="ready-pill"
@@ -330,11 +479,6 @@ function BuildConsoleApp() {
         }
         headerActions={
           <div className="flex items-center gap-1.5">
-            {onBuildSubpath && (
-              <Button variant="ghost" size="sm" onClick={() => { location.href = "/"; }}>
-                {t("开发面板", "Dev Workspace")}
-              </Button>
-            )}
             <Button
               variant="tertiary"
               size="sm"
@@ -376,6 +520,19 @@ function BuildConsoleApp() {
           </div>
         )}
 
+        {view === "dev" && (
+          <DevWorkspaceView
+            snap={devSnap}
+            logs={devLogs}
+            online={devOnline}
+            onRefresh={() => void refreshDev()}
+            onClearLogs={clearDevLogs}
+            onNavigate={setView}
+            toast={toast}
+            t={t}
+          />
+        )}
+
         {view === "overview" && (
           <DashboardView
             overview={overview}
@@ -390,6 +547,17 @@ function BuildConsoleApp() {
               setView("vms");
               setVmDialog({ type: "create" });
             }}
+            t={t}
+          />
+        )}
+
+        {view === "changes" && (
+          <DiffView
+            projects={projects}
+            initialProject={diffProject}
+            initialDir={diffDir}
+            en={en}
+            toast={toast}
             t={t}
           />
         )}
@@ -435,6 +603,11 @@ function BuildConsoleApp() {
               setPrefillProject(name);
               setPrefillTargets(undefined);
               setView("builds");
+            }}
+            onInspectDiff={(name) => {
+              setDiffProject(name);
+              setDiffDir(undefined);
+              setView("changes");
             }}
             toast={toast}
             t={t}
@@ -605,6 +778,26 @@ function BuildConsoleApp() {
             <div className="flex items-center justify-between py-1.5 border-b border-border-subtle">
               <span>{t("查看快捷键帮助", "Show Keyboard Shortcuts")}</span>
               <span className="kbd">?</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-border-subtle">
+              <span>{t("代码变更：上 / 下一个 Hunk", "Changes: Previous / Next Hunk")}</span>
+              <span className="kbd">[ / ] · ⇧F7 / F7</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-border-subtle">
+              <span>{t("代码变更：文件内查找 / 全文搜索", "Changes: Find in File / Global Search")}</span>
+              <span className="kbd">⌘F · ⌘⇧F</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-border-subtle">
+              <span>{t("代码变更：切换分栏 / 统一视图", "Changes: Toggle Split / Unified")}</span>
+              <span className="kbd">⌥V</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-border-subtle">
+              <span>{t("代码变更：上 / 下一个文件", "Changes: Previous / Next File")}</span>
+              <span className="kbd">Alt+↑ / ↓</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-border-subtle">
+              <span>{t("代码变更：提交已暂存更改（提交框内）", "Changes: Commit Staged (in message box)")}</span>
+              <span className="kbd">⌘↵</span>
             </div>
             <div className="flex items-center justify-between py-1.5">
               <span>{t("关闭当前弹窗", "Close Active Dialog")}</span>

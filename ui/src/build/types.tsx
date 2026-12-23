@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 
 export type ViewId =
+  | "dev"
   | "overview"
+  | "changes"
   | "projects"
   | "workflows"
   | "builds"
@@ -197,6 +199,221 @@ export interface WorkflowInfo {
   path: string;
   standardGha: boolean;
   crossBuild: boolean;
+}
+
+export interface DiffStatusFile {
+  path: string;
+  oldPath: string;
+  xy: string;
+  stagedStatus: string;
+  unstagedStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflict: boolean;
+  additions: number;
+  deletions: number;
+  stagedAdditions: number;
+  stagedDeletions: number;
+  binary: boolean;
+}
+
+export interface DiffStatusResponse {
+  ok?: boolean;
+  isGitRepo: boolean;
+  readOnly?: boolean;
+  repoRoot: string;
+  repoName?: string;
+  branch?: string;
+  headSha?: string;
+  lastCommitMessage?: string;
+  ahead?: number;
+  behind?: number;
+  fingerprint?: string;
+  error?: string;
+  summary?: {
+    staged: number;
+    unstaged: number;
+    untracked: number;
+    conflicts: number;
+    totalFiles: number;
+    additions: number;
+    deletions: number;
+  };
+  files: DiffStatusFile[];
+}
+
+export interface DiffFileResponse {
+  ok?: boolean;
+  repoRoot: string;
+  path: string;
+  scope: string;
+  commit: string;
+  ignoreWs: boolean;
+  context: number;
+  fullContext: boolean;
+  binary: boolean;
+  truncated: boolean;
+  additions: number;
+  deletions: number;
+  diff: string;
+  error?: string;
+}
+
+export interface DiffLogEntry {
+  sha: string;
+  shortSha: string;
+  parents?: string[];
+  author: string;
+  timestamp: number;
+  refs: string;
+  subject: string;
+}
+
+export interface DiffLogResponse {
+  ok?: boolean;
+  repoRoot: string;
+  commits: DiffLogEntry[];
+  error?: string;
+}
+
+export interface DiffCommitFile {
+  status: string;
+  path: string;
+  oldPath: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface DiffCommitDetailResponse {
+  ok?: boolean;
+  repoRoot: string;
+  commit: {
+    sha: string;
+    shortSha: string;
+    author: string;
+    email: string;
+    timestamp: number;
+    refs: string;
+    subject: string;
+    body: string;
+  };
+  summary: {
+    totalFiles: number;
+    additions: number;
+    deletions: number;
+  };
+  files: DiffCommitFile[];
+}
+
+export interface DiffBranchItem {
+  name: string;
+  current?: boolean;
+  sha: string;
+  upstream?: string;
+  timestamp: number;
+  subject: string;
+}
+
+export interface DiffRefsResponse {
+  ok?: boolean;
+  repoRoot: string;
+  branches: DiffBranchItem[];
+  remotes: DiffBranchItem[];
+  tags: DiffBranchItem[];
+  error?: string;
+}
+
+export interface DiffCompareResponse {
+  ok?: boolean;
+  repoRoot: string;
+  base: string;
+  mergeBase: string;
+  summary: {
+    totalFiles: number;
+    additions: number;
+    deletions: number;
+  };
+  files: DiffCommitFile[];
+  error?: string;
+}
+
+export interface DiffBlameLine {
+  line: number;
+  sha: string;
+  shortSha: string;
+  author: string;
+  timestamp: number;
+  summary: string;
+  text: string;
+}
+
+export interface DiffBlameResponse {
+  ok?: boolean;
+  repoRoot: string;
+  path: string;
+  truncated: boolean;
+  totalLines: number;
+  lines: DiffBlameLine[];
+  error?: string;
+}
+
+export interface DiffStashEntry {
+  ref: string;
+  sha: string;
+  shortSha: string;
+  timestamp: number;
+  message: string;
+}
+
+export interface DiffStashesResponse {
+  ok?: boolean;
+  repoRoot: string;
+  stashes: DiffStashEntry[];
+  error?: string;
+}
+
+export interface DiffStashShowResponse {
+  ok?: boolean;
+  repoRoot: string;
+  ref: string;
+  path: string;
+  additions?: number;
+  deletions?: number;
+  binary?: boolean;
+  files: DiffCommitFile[];
+  diff: string;
+  error?: string;
+}
+
+export interface DiffBlobResponse {
+  ok?: boolean;
+  exists: boolean;
+  path: string;
+  rev: string;
+  mime: string;
+  encoding: "base64" | "utf8" | "none" | string;
+  binary?: boolean;
+  bytes: number;
+  truncated?: boolean;
+  data: string;
+  error?: string;
+}
+
+export interface DiffSearchMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface DiffSearchResponse {
+  ok?: boolean;
+  repoRoot: string;
+  query: string;
+  scope: string;
+  matches: DiffSearchMatch[];
+  error?: string;
 }
 
 export interface RunnerInfo {
@@ -598,8 +815,14 @@ export class ApiError extends Error {
   }
 }
 
+function resolveApiPath(path: string): string {
+  if (typeof location === "undefined") return path;
+  const base = location.pathname.startsWith("/kact/") || location.pathname === "/kact" ? "/kact" : "";
+  return base && path.startsWith("/") && !path.startsWith(`${base}/`) ? `${base}${path}` : path;
+}
+
 export async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(path, { cache: "no-store" });
+  const res = await fetch(resolveApiPath(path), { cache: "no-store" });
   const data = await res.json();
   if (!res.ok && data && typeof data === "object" && "error" in data) {
     throw new ApiError(String((data as { error: unknown }).error), res.status, data as Record<string, unknown>);
@@ -609,7 +832,7 @@ export async function apiGet<T>(path: string): Promise<T> {
 }
 
 export async function apiPost<T>(path: string, body: Record<string, unknown> = {}): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiPath(path), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

@@ -51,6 +51,8 @@ test-dev: lock audit build/kact
 test-local-build: lock audit build/kact
 	$(K) build --offline --locked tests/test_local_build.k -O2 -o build/test_local_build
 	build/test_local_build
+	$(K) build --offline --locked tests/test_git_diff.k -O2 -o build/test_git_diff
+	build/test_git_diff
 
 .PHONY: e2e-stack
 e2e-stack: build/kact

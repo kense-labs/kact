@@ -34,8 +34,12 @@ import src.infrastructure.k3s_admin;
 import src.infrastructure.ci_scheduler;
 import src.infrastructure.ssh_runners;
 import src.application.build_orchestrator;
-import .web_dashboard;
 import .web_build_console;
+import .diff_api;
+
+const UI_MODE_DEV: i32 = 0;
+const UI_MODE_CONSOLE: i32 = 1;
+const UI_MODE_DIFF: i32 = 2;
 
 struct ControlServerCfg {
     host: u8[..63] = "127.0.0.1",
@@ -43,6 +47,7 @@ struct ControlServerCfg {
     db_path: u8[..255] = "",
     cancel_slot: i64 = -1,
     build_ui_default: bool = false,
+    default_ui_mode: i32 = 0,
     k3s_target: k3s_admin::K3sTarget = k3s_admin::K3sTarget { .. },
 }
 
@@ -246,28 +251,52 @@ fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
     }
 }
 
+fn serve_unified_html(fd: i64, init_mode: const u8[:]) {
+    var html: u8[>..] = [];
+    web_build_console::render_html(html);
+    let head_idx = find(html[..], "</head>");
+    if head_idx >= 0 {
+        var out: u8[>..] = [];
+        out.append(html[..head_idx]);
+        format(out, "<meta name=\"kact-init-mode\" content=\"", init_mode, "\">");
+        out.append(html[head_idx..]);
+        send_http(fd, 200, "text/html; charset=utf-8", out[..]);
+        return;
+    }
+    send_http(fd, 200, "text/html; charset=utf-8", html[..]);
+}
+
 fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_block: const u8[:],
                   method: const u8[:], full_target: const u8[:], body: const u8[:], fd: i64) {
     let qidx = find(full_target, "?");
     let path = if qidx >= 0 { full_target[..qidx] } else { full_target };
     let qs = if qidx >= 0 { full_target[qidx + 1..] } else { "" };
 
-    // 1. Embedded Single-File Web Dashboard (`/` opens Dev Workspace in `kact up`, or Build Console in `kact ui`)
+    // 1. Unified Single-File KAct Workbench (`/` selects Dev / Build Console / DiffCode by launch mode)
     if method == "GET" && (path == "/" || path == "/index.html") {
-        var html: u8[>..] = [];
-        if cfg.build_ui_default {
-            web_build_console::render_html(html);
+        let mode = if cfg.default_ui_mode == UI_MODE_DIFF {
+            "changes"
+        } else if cfg.build_ui_default || cfg.default_ui_mode == UI_MODE_CONSOLE {
+            "overview"
         } else {
-            web_dashboard::render_html(html);
-        }
-        send_http(fd, 200, "text/html; charset=utf-8", html[..]);
+            "dev"
+        };
+        serve_unified_html(fd, mode);
+        return;
+    }
+
+    if method == "GET" && path == "/dev" {
+        serve_unified_html(fd, "dev");
         return;
     }
 
     if method == "GET" && (path == "/build" || path == "/ui") {
-        var html: u8[>..] = [];
-        web_build_console::render_html(html);
-        send_http(fd, 200, "text/html; charset=utf-8", html[..]);
+        serve_unified_html(fd, "overview");
+        return;
+    }
+
+    if method == "GET" && path == "/diff" {
+        serve_unified_html(fd, "changes");
         return;
     }
 
@@ -717,10 +746,10 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         return;
     }
 
-    // 12. Cross-Platform Build Control Plane Mutations (`POST /api/build/*`, `/api/vms/*`, `/api/projects/*`, `/api/artifacts/*`, `/api/releases/*`, CSRF protected)
+    // 12. Cross-Platform Build Control Plane Mutations (`POST /api/build/*`, `/api/vms/*`, `/api/projects/*`, `/api/artifacts/*`, `/api/releases/*`, `/api/diff/*`, CSRF protected)
     if method == "POST" && (starts_with(path, "/api/build/") || starts_with(path, "/api/vms/") ||
                             starts_with(path, "/api/projects/") || starts_with(path, "/api/artifacts/") ||
-                            starts_with(path, "/api/releases/")) {
+                            starts_with(path, "/api/releases/") || starts_with(path, "/api/diff/")) {
         handle_build_post(cfg, path, hdr_block, body, fd);
         return;
     }
@@ -942,6 +971,13 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
         let st = build_workspace::query_cache_json(dp[..] == "1" || dp[..] == "true", bout);
         send_http(fd, st, "application/json", bout[..]);
         return true;
+    }
+    if starts_with(path, "/api/diff/") {
+        let st = diff_api::handle_get(cfg.k3s_target.base_dir[..], path, qs, bout);
+        if st > 0 {
+            send_http(fd, st, "application/json", bout[..]);
+            return true;
+        }
     }
     return false;
 }
@@ -1180,6 +1216,13 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
+    if starts_with(path, "/api/diff/") {
+        let st = diff_api::handle_post(bdb, cfg.k3s_target.base_dir[..], path, root, bout);
+        if st > 0 {
+            send_http(fd, st, "application/json", bout[..]);
+            return;
+        }
+    }
     send_http(fd, 404, "application/json", "{\"error\":\"not found\"}");
 }
 
@@ -1407,7 +1450,7 @@ fn start(host: const u8[:], port: i32, db_path: const u8[:], srv: RunningControl
     return start_with_k3s(host, port, db_path, "", "", "", srv);
 }
 
-fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv: RunningControlApi&) -> bool {
+fn start_console_mode(host: const u8[:], port: i32, base_dir: const u8[:], ui_mode: i32, srv: RunningControlApi&) -> bool {
     let eff_h = if host.len > 0 { host } else { "127.0.0.1" };
     let lfd = net::listen_tcp(eff_h, port);
     if lfd <= 0 { return false; }
@@ -1434,7 +1477,8 @@ fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv:
         port: port,
         db_path: ":memory:",
         cancel_slot: cslot,
-        build_ui_default: true,
+        build_ui_default: ui_mode != UI_MODE_DEV,
+        default_ui_mode: ui_mode,
         k3s_target: k3s_admin::K3sTarget {
             base_dir: kboot_ddd::clip(base_dir, 255),
             ..
@@ -1448,6 +1492,14 @@ fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv:
     srv.thread_id = tid;
     srv.active = true;
     return true;
+}
+
+fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv: RunningControlApi&) -> bool {
+    return start_console_mode(host, port, base_dir, UI_MODE_CONSOLE, srv);
+}
+
+fn start_diff_console(host: const u8[:], port: i32, base_dir: const u8[:], srv: RunningControlApi&) -> bool {
+    return start_console_mode(host, port, base_dir, UI_MODE_DIFF, srv);
 }
 
 fn stop(srv: RunningControlApi&) {

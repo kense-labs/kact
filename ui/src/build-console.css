@@ -1,6 +1,9 @@
 @import "@kense/ui/zeron-base.css";
 @source ".";
 @source "./build";
+@source "./dev";
+@import "./build/diff.css";
+@import "./dev/dev-workspace.css";
 
 /* KAct Local Cross-Platform Build Console — 100% @kense/ui Zeron tokens */
 
