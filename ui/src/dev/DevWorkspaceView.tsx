@@ -103,7 +103,7 @@ export function DevWorkspaceView({
   const [statusF, setStatusF] = useState<StatusFilter>("all");
   const [groupBy, setGroupBy] = useState<"stage" | "label">("stage");
   const [labelF, setLabelF] = useState("");
-  const [folded, setFolded] = useState<Set<string>>(() => new Set(["tasks"]));
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
 
   const [logFilter, setLogFilter] = useState("");
   const [useRegex, setUseRegex] = useState(false);
@@ -294,6 +294,14 @@ export function DevWorkspaceView({
     navigator.clipboard?.writeText(txt).then(() => toast(t("已复制", "Copied")));
   };
 
+  useEffect(() => {
+    const previous = document.title;
+    const active = resources.filter((r) => !r.disabled);
+    const ready = active.filter((r) => resState(r) === "ok").length;
+    document.title = `KAct · ${ready}/${active.length}${online ? "" : " · Offline"}`;
+    return () => { document.title = previous; };
+  }, [resources, online]);
+
   if (!hasActiveSession) {
     return (
       <div id="dev-shell" className="flex flex-col gap-4">
@@ -332,7 +340,11 @@ export function DevWorkspaceView({
 
   return (
     <div id="dev-shell" className="dev-ws-shell">
-      {/* Compact Dev Session Bar */}
+      {!online && (
+        <div role="alert" className="p-2 text-sm">
+          {t("控制面连接已断开，正在重连…", "Control API disconnected. Reconnecting…")}
+        </div>
+      )}
       <div className="dev-ws-bar">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="solid" size="sm" color="gray">{session.workspace || "kact"}</Badge>
@@ -398,7 +410,8 @@ export function DevWorkspaceView({
             value={resFilter}
             onChange={(e) => setResFilter(e.target.value)}
           />
-          <div className="flex items-center gap-1 flex-wrap">
+          <Tabs variant="underline" color="brand" value={statusF} onValueChange={(value) => setStatusF(value as StatusFilter)}>
+            <TabsList aria-label={t("资源状态", "Resource status")}>
             {(
               [
                 ["all", t("全部", "All"), sidebarResources.length],
@@ -407,11 +420,10 @@ export function DevWorkspaceView({
                 ["error", t("异常", "Err"), summary.err],
               ] as Array<[StatusFilter, string, number]>
             ).map(([k, lbl, cnt]) => (
-              <button key={k} type="button" className={`diff-chip${statusF === k ? " active" : ""}`} onClick={() => setStatusF(k)}>
-                {lbl} <span className="font-mono opacity-75">{cnt}</span>
-              </button>
+              <TabItem key={k} value={k} label={`${lbl} ${cnt}`} />
             ))}
-          </div>
+            </TabsList>
+          </Tabs>
           {allLabels.length > 0 && (
             <div className="flex items-center gap-1.5">
               <Select size="sm" value={groupBy} onValueChange={(v) => setGroupBy(v as "stage" | "label")}>
@@ -437,7 +449,7 @@ export function DevWorkspaceView({
             </div>
           )}
 
-          <div className="dev-sb-list">
+          <div id="resources" className="dev-sb-list">
             <div className={`rcard${sel === "" ? " active" : ""}`} onClick={() => setSel("")}>
               <span className="r-main">
                 <KenseIcons.layers size={14} />
@@ -451,6 +463,7 @@ export function DevWorkspaceView({
                 <div key={g.key} className="stage-sec">
                   <button
                     type="button"
+                    aria-expanded={!isFolded}
                     className={`stage-btn${g.hasErr ? " err" : ""}`}
                     onClick={() =>
                       setFolded((prev) => {
@@ -469,7 +482,7 @@ export function DevWorkspaceView({
                     g.items.map((r) => {
                       const st = resState(r);
                       return (
-                        <div key={r.name} className={`rcard${sel === r.name ? " active" : ""}${r.disabled ? " disabled" : ""}`}>
+                        <div key={r.name} data-res={r.name} className={`rcard${sel === r.name ? " active" : ""}${r.disabled ? " disabled" : ""}`}>
                           <button type="button" className="r-main" onClick={() => setSel(r.name)}>
                             <span className={`sdot ${r.disabled ? "disabled" : st}`} />
                             <span className="r-name font-mono">{r.name}</span>

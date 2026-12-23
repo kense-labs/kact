@@ -30,7 +30,6 @@ let JSDOM = null;
 for (const candidate of [
   "jsdom",
   resolve(repoRoot, "../kstack/ui/node_modules/jsdom"),
-  resolve(repoRoot, "../kense/projects/kstack/ui/node_modules/jsdom"),
 ]) {
   try {
     ({ JSDOM } = require(candidate));

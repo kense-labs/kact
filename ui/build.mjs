@@ -18,7 +18,7 @@ function locateKenseRoot() {
   ].filter(Boolean);
   for (const dir of candidates) {
     if (existsSync(resolve(dir, "packages/kense-ui/vite-helper.mjs")) &&
-        existsSync(resolve(dir, "projects/kstack/ui/node_modules"))) {
+        existsSync(resolve(dir, "../kstack/ui/node_modules"))) {
       return dir;
     }
   }

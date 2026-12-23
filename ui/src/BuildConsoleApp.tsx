@@ -227,9 +227,7 @@ function BuildConsoleApp() {
 
   const refreshDev = useCallback(async () => {
     try {
-      const res = await fetch(`/api/v1alpha1/view?after=${devLastSeq.current}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = (await res.json()) as ViewSnapshot;
+      const d = await apiGet<ViewSnapshot>(`/api/v1alpha1/view?after=${devLastSeq.current}`);
       setDevOnline(true);
       setDevSnap(d);
       if (d.logs && d.logs.length > 0) {
