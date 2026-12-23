@@ -9,10 +9,10 @@ import net;
 import json;
 import kboot_ddd;
 import kcli;
-import src.kiri;
+import src.krun_rt;
 import src.infrastructure.kcl_loader;
 import src.infrastructure.k8s_adapter;
-import src.infrastructure.kiri_builder;
+import src.infrastructure.krun_builder;
 import src.domain.workspace_ctx;
 import src.domain.scheduler_ctx;
 
@@ -274,14 +274,14 @@ fn cmd_dump(host: const u8[:], port: i32) -> i32 {
     return 0;
 }
 
-fn cmd_docker_prune(kiri_socket: const u8[:]) -> i32 {
-    var ep = kiri::Endpoint { .. };
-    if !kiri_builder::detect_dev_endpoint(kiri_socket, ep) {
-        write_stderr("kact docker-prune: Kiri/Docker socket unavailable\n");
+fn cmd_docker_prune(krun_socket: const u8[:]) -> i32 {
+    var ep = krun_rt::Endpoint { .. };
+    if !krun_builder::detect_dev_endpoint(krun_socket, ep) {
+        write_stderr("kact docker-prune: KRun CRI v1 socket unavailable\n");
         return 1;
     }
     var out: u8[>..] = [];
-    let err = kiri_builder::prune_dangling_images(ep, out);
+    let err = krun_builder::prune_dangling_images(ep, out);
     if kboot_ddd::is_err(err) {
         write_stderr(str("kact docker-prune: ", err.message[..], "\n"));
         return 1;
@@ -291,7 +291,7 @@ fn cmd_docker_prune(kiri_socket: const u8[:]) -> i32 {
     return 0;
 }
 
-fn cmd_shell(host: const u8[:], port: i32, res_name: const u8[:], cmd_str: const u8[:], kiri_socket: const u8[:]) -> i32 {
+fn cmd_shell(host: const u8[:], port: i32, res_name: const u8[:], cmd_str: const u8[:], krun_socket: const u8[:]) -> i32 {
     if res_name.len == 0 {
         write_stderr("kact shell: resource name is required\n");
         return 2;
@@ -306,13 +306,13 @@ fn cmd_shell(host: const u8[:], port: i32, res_name: const u8[:], cmd_str: const
     let root, _ = json::parse(body[..], nodes, jbuf);
     let cid_raw, _ = json::as_string(json::member(root, "containerId"));
     if cid_raw.len == 0 {
-        write_stderr(str("kact shell: no live Kiri container ID for '", res_name, "'\n"));
+        write_stderr(str("kact shell: no live KRun container ID for '", res_name, "'\n"));
         return 1;
     }
     let cid_copy = kboot_ddd::clip(cid_raw, 127);
-    var ep = kiri::Endpoint { .. };
-    if !kiri_builder::detect_dev_endpoint(kiri_socket, ep) {
-        write_stderr("kact shell: Kiri socket unavailable\n");
+    var ep = krun_rt::Endpoint { .. };
+    if !krun_builder::detect_dev_endpoint(krun_socket, ep) {
+        write_stderr("kact shell: KRun CRI v1 socket unavailable\n");
         return 1;
     }
     var img = workspace_ctx::ImageSpec { .. };
@@ -321,7 +321,7 @@ fn cmd_shell(host: const u8[:], port: i32, res_name: const u8[:], cmd_str: const
     var dec = scheduler_ctx::UpdateDecision { .. };
     dec.triggered_run_indices.push(0);
     var out: u8[>..] = [];
-    let err = kiri_builder::live_update_container(ep, ".", img, dec, cid_copy[..], out);
+    let err = krun_builder::live_update_container(ep, ".", img, dec, cid_copy[..], out);
     write_stdout(out[..]);
     if kboot_ddd::is_err(err) {
         write_stderr(str("kact shell: ", err.message[..], "\n"));

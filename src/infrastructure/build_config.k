@@ -187,6 +187,7 @@ fn map_job_key_to_gha_alias(job_key: const u8[:]) -> const u8[:] {
     if job_key == "build-darwin-arm64" { return "macos-arm64"; }
     if job_key == "build-darwin-x64" { return "macos-x64"; }
     if job_key == "build-linux-arm64" { return "linux-arm64"; }
+    if job_key == "package-linux-arm64" { return "linux-arm64-verify"; }
     if job_key == "cross-linux-x64" { return "linux-x64-cross"; }
     if job_key == "package-linux-x64" { return "linux-x64-verify"; }
     if job_key == "cross-win32-arm64" { return "win-arm64-cross"; }

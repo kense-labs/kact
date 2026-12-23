@@ -10,7 +10,7 @@ import .glob;
 import .model;
 import .planner;
 import .schema;
-import .kiri;
+import .krun_rt;
 import .docker_auth;
 import .logger;
 import .artifacts;
@@ -142,7 +142,7 @@ fn read_actrc_file(p: val::Pool&, path: const u8[:], expand_env: bool, out_arr: 
         } else {
             expanded.append(line);
         }
-        let words = kiri::split_shell_words(p, expanded);
+        let words = krun_rt::split_shell_words(p, expanded);
         let n = val::arr_len(p, words);
         for i in n {
             val::arr_push(p, out_arr, val::arr_get(p, words, i));
@@ -269,7 +269,7 @@ fn read_untrusted_project_actrc(p: val::Pool&, path: const u8[:], out_arr: i64) 
         var line = trim(data[pos..nl]);
         pos = nl + 1;
         if line.len == 0 || line[0] == '#' { continue; }
-        let words = kiri::split_shell_words(p, line);
+        let words = krun_rt::split_shell_words(p, line);
         let wn = val::arr_len(p, words);
         if wn == 0 || wn > 2 { continue; }
         let w0 = str(val::as_str(p, val::arr_get(p, words, 0)));
@@ -514,7 +514,7 @@ fn add_act_flag(app: kcli::AppSpec&, short_ch: u8, name: const u8[:], kind: i64,
 
 fn register_actions_root(app: kcli::AppSpec&) {
     kcli::app_init(app, "kact", VERSION,
-                   "Pure-K Dev Orchestrator (kact.kcl + K3s/Kiri Live Update) & Local GitHub Actions Runner.");
+                   "Pure-K Dev Orchestrator (kact.kcl + K3s/KRun Live Update) & Local GitHub Actions Runner.");
     app.commands[0].min_args = 0;
     app.commands[0].max_args = -1;
     app.commands[0].arguments = "[EVENT]";
@@ -544,8 +544,8 @@ fn register_actions_root(app: kcli::AppSpec&) {
     add_act_flag(app, 0,   "container-architecture",                   T, "ARCH",   "",                     false, "Image platform such as linux/amd64");
     add_act_flag(app, 0,   "container-cap-add",                        T, "CAP",    "",                     false, "Add a container capability");
     add_act_flag(app, 0,   "container-cap-drop",                       T, "CAP",    "",                     false, "Drop a container capability");
-    add_act_flag(app, 0,   "container-daemon-socket",                  T, "PATH",   "",                     false, "Kiri socket path or - to disable mounting");
-    add_act_flag(app, 0,   "container-options",                        T, "OPTS",   "",                     false, "Extra Kiri container options");
+    add_act_flag(app, 0,   "container-daemon-socket",                  T, "PATH",   "",                     false, "KRun CRI socket path or - to disable mounting");
+    add_act_flag(app, 0,   "container-options",                        T, "OPTS",   "",                     false, "Extra KRun container options");
     add_act_flag(app, 0,   "container-options-policy",                 T, "POLICY", "auto",                 true,  "Workflow container policy (auto, restrict, allow)");
     add_act_flag(app, 0,   "defaultbranch",                            T, "BRANCH", "",                     false, "Default Git branch");
     add_act_flag(app, 0,   "detect-event",                             S, "",       "false",                true,  "Select the first available workflow event");
@@ -567,7 +567,7 @@ fn register_actions_root(app: kcli::AppSpec&) {
     add_act_flag(app, 0,   "log-prefix-job-id",                        S, "",       "false",                true,  "Prefix logs with the job ID");
     add_act_flag(app, 0,   "man-page",                                 S, "",       "false",                true,  "Print a generated manual page to stdout");
     add_act_flag(app, 0,   "matrix",                                   T, "KV",     "",                     false, "Select matrix entries (KEY:VALUE)");
-    add_act_flag(app, 0,   "network",                                  T, "NET",    "host",                 true,  "Sets a Kiri network name");
+    add_act_flag(app, 0,   "network",                                  T, "NET",    "host",                 true,  "Sets a KRun PodSandbox network name");
     add_act_flag(app, 0,   "no-cache-server",                          S, "",       "false",                true,  "Disable cache server");
     add_act_flag(app, 0,   "no-recurse",                               S, "",       "false",                true,  "Disable recursive workflow discovery");
     add_act_flag(app, 0,   "no-skip-checkout",                         S, "",       "false",                true,  "Use actions/checkout instead of local copy");
@@ -676,7 +676,7 @@ fn print_man_page(app: const kcli::AppSpec&, ctx: kcli::Context&) {
     m.append(".SH DESCRIPTION\nRun GitHub Actions locally by specifying an event name (e.g. \\fBpush\\fR) or job filter (\\fB\\-j\\fR), or manage a KCL dev stack with subcommands like \\fBup\\fR, \\fBci\\fR, \\fBdown\\fR, \\fBget\\fR, and \\fBdoctor\\fR.\n");
     m.append(".SH OPTIONS\n");
     render_schema_options(app, m, "man");
-    m.append(".SH SEE ALSO\n.BR kiri (1), git (1)\n");
+    m.append(".SH SEE ALSO\n.BR krun (1), git (1)\n");
     kcli::ctx_write_out(ctx, m[..]);
     kcli::ctx_flush(ctx);
 }
@@ -696,21 +696,22 @@ fn print_bug_report(p: val::Pool&, override_uri: const u8[:]) {
     host_arch(harch);
     var out: u8[>..] = [];
     format(out, "kact version: ", VERSION, "\nHost: ", hos, "/", harch, "\n");
-    let ep, ok = kiri::detect_endpoint(override_uri);
+    let ep, ok = krun_rt::detect_endpoint(override_uri);
     if ok {
-        format(out, "Kiri endpoint: ", ep.raw_uri[..], "\n");
-        let version, err = kiri::engine_version(ep);
+        format(out, "KRun endpoint: ", ep.raw_uri[..], "\n");
+        let _ = krun_rt::ensure_ready(ep);
+        let version, err = krun_rt::engine_version(ep);
         if err.len > 0 {
-            format(out, "Kiri error: ", err, "\n");
+            format(out, "KRun error: ", err, "\n");
         } else {
-            format(out, "Kiri version: ", version, "\n");
-            let info = kiri::info(ep, p);
+            format(out, "KRun version: ", version, "\n");
+            let info = krun_rt::info(ep, p);
             if info >= 0 {
                 format(out, "Guest: ", val::obj_get_str(p, info, "OSType"), "/", val::obj_get_str(p, info, "Architecture"), "\n");
             }
         }
     } else {
-        out.append("Invalid Kiri endpoint. Check KIRI_SOCKET or --container-daemon-socket.\n");
+        out.append("Invalid KRun endpoint. Check KRUN_SOCKET or --container-daemon-socket.\n");
     }
     write_stdout(out);
 }
@@ -1253,8 +1254,8 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
     if cfg.artifact_server_path.len > 0 && !cfg.dryrun {
         var hos: u8[>..] = [];
         host_os(hos);
-        var bind_addr = if art_addr_explicit { str(cfg.artifact_server_addr) } else if hos == "darwin" { str("0.0.0.0") } else { str("127.0.0.1") };
-        var container_host = if art_addr_explicit { str(cfg.artifact_server_addr) } else if hos == "darwin" { str("host.kiri.internal") } else { str("127.0.0.1") };
+        var bind_addr = if art_addr_explicit { str(cfg.artifact_server_addr) } else { str("127.0.0.1") };
+        var container_host = if art_addr_explicit { str(cfg.artifact_server_addr) } else { str("127.0.0.1") };
         art_srv = artifacts::start(cfg.artifact_server_path, bind_addr, art_port_i, "");
         if !art_srv.active {
             write_stderr("Error: failed to start artifact server\n");
@@ -1273,12 +1274,12 @@ fn run_once(raw_args: u8[:][:], watch: WatchState&) -> i32 {
         let cdir = if cache_path.len > 0 { str(cache_path) } else { val::path_join(runner_env::resolve_action_cache_dir(cfg), "actcache") };
         var hos: u8[>..] = [];
         host_os(hos);
-        var cbind = if cache_addr.len > 0 { str(cache_addr) } else if hos == "darwin" { str("0.0.0.0") } else { str("") };
+        var cbind = if cache_addr.len > 0 { str(cache_addr) } else { str("127.0.0.1") };
         cache_srv = artifactcache::start(cdir, cbind, cache_port, cache_ext_url);
         if cache_srv.active {
             var ext = str(cache_srv.external_url[..]);
-            if hos == "darwin" && cache_ext_url.len == 0 && starts_with(ext, "http://0.0.0.0:") {
-                let fixed_ext = str("http://host.kiri.internal:", ext[15..]);
+            if cache_ext_url.len == 0 && starts_with(ext, "http://0.0.0.0:") {
+                let fixed_ext = str("http://127.0.0.1:", ext[15..]);
                 ext.clear();
                 ext.append(fixed_ext);
             }

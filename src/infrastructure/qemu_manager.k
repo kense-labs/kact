@@ -206,6 +206,23 @@ fn default_vm_ssh_user(v: const build_store::QemuVmRecord&, user_override: const
                 return;
             }
         }
+        // Parse cloud-init `user-data` (`- name: <user>`) for imported VMs before falling back to "kact".
+        let ud = str(v.vm_dir[..], "/user-data");
+        raw.clear();
+        if file_exists(ud[..]) && read_file(ud[..], raw) {
+            let key_pos = find(raw[..], "name:");
+            if key_pos >= 0 {
+                var p: i64 = key_pos + 5;
+                while p < raw.len && (raw[p] == ' ' || raw[p] == '\t' || raw[p] == '"' || raw[p] == '\'') { p += 1; }
+                let start = p;
+                while p < raw.len && ((raw[p] >= 'a' && raw[p] <= 'z') || (raw[p] >= 'A' && raw[p] <= 'Z') ||
+                                      (raw[p] >= '0' && raw[p] <= '9') || raw[p] == '_' || raw[p] == '-') { p += 1; }
+                if p > start && (p - start) <= 31 {
+                    out.append(raw[start..p]);
+                    return;
+                }
+            }
+        }
         if file_exists(str(v.vm_dir[..], "/seed.iso")[..]) {
             out.append("kact");
         }
@@ -285,6 +302,38 @@ fn wait_vm_ssh_and_cloud_init(v: const build_store::QemuVmRecord&, timeout_sec: 
         }
         sleep_ms(1000);
     }
+    return false;
+}
+
+fn is_valid_mac_addr(s: const u8[:]) -> bool {
+    if s.len != 17 { return false; }
+    for i in 17 {
+        let c = s[i];
+        if (i % 3) == 2 {
+            if c != ':' { return false; }
+        } else {
+            let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if !hex { return false; }
+        }
+    }
+    return true;
+}
+
+fn resolve_linux_vm_mac(v: const build_store::QemuVmRecord&, out: u8[>..]&) -> bool {
+    out.clear();
+    if v.vm_dir.len > 0 {
+        let mf = str(v.vm_dir[..], "/mac");
+        var raw: u8[>..] = [];
+        if file_exists(mf[..]) && read_file(mf[..], raw) {
+            let m = trim(raw[..]);
+            if is_valid_mac_addr(m) {
+                out.append(m);
+                return true;
+            }
+        }
+    }
+    if v.name[..] == "krun-arm64" { out.append("52:54:00:ac:64:01"); return true; }
+    if v.name[..] == "krun-amd64" { out.append("52:54:00:ac:64:02"); return true; }
     return false;
 }
 
@@ -461,7 +510,14 @@ fn start_vm_opts(db: const kboot_orm::Db&, name: const u8[:], ram_override_mb: i
         }
         var fwd: u8[>..] = []; format(fwd, "user,id=net0,hostfwd=tcp:127.0.0.1:", v.ssh_port, "-:22");
         k3s_admin::push_arg(qargs, "-netdev"); k3s_admin::push_arg(qargs, fwd[..]);
-        k3s_admin::push_arg(qargs, "-device"); k3s_admin::push_arg(qargs, "virtio-net-pci,netdev=net0");
+        var nic: u8[>..] = [];
+        nic.append("virtio-net-pci,netdev=net0");
+        var mac_addr: u8[>..] = [];
+        if resolve_linux_vm_mac(v, mac_addr) {
+            nic.append(",mac=");
+            nic.append(mac_addr[..]);
+        }
+        k3s_admin::push_arg(qargs, "-device"); k3s_admin::push_arg(qargs, nic[..]);
     }
 
     var so: u8[>..] = []; var se: u8[>..] = [];

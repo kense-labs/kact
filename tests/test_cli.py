@@ -59,14 +59,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
         return result.stdout if success else result.stderr
 
-    def test_kiri_socket_selection(self):
-        self.env.update(KIRI_SOCKET="/missing/kiri.sock", DOCKER_HOST="unix:///other/runtime.sock")
+    def test_krun_socket_selection(self):
+        self.env.update(KRUN_SOCKET="/missing/krun.sock", DOCKER_HOST="unix:///other/runtime.sock", KIRI_SOCKET="/other/kiri.sock")
         report = self.invoke("--bug-report")
-        self.assertIn("Kiri endpoint: unix:///missing/kiri.sock", report)
+        self.assertIn("KRun endpoint: unix:///missing/krun.sock", report)
         self.assertNotIn("other/runtime", report)
-        report = self.invoke("--bug-report", "--container-daemon-socket=/explicit/kiri.sock")
-        self.assertIn("Kiri endpoint: unix:///explicit/kiri.sock", report)
-        self.assertIn("/missing/kiri.sock", self.invoke("--bug-report", "--container-daemon-socket=-"))
+        self.assertNotIn("other/kiri", report)
+        report = self.invoke("--bug-report", "--container-daemon-socket=/explicit/krun.sock")
+        self.assertIn("KRun endpoint: unix:///explicit/krun.sock", report)
+        self.assertIn("/missing/krun.sock", self.invoke("--bug-report", "--container-daemon-socket=-"))
         self.assertIn("ready", self.invoke())  # A shell job needs no engine.
 
     def test_reject_other_engine_before_job_setup(self):
@@ -74,14 +75,13 @@ class CliTests(unittest.TestCase):
 
         class Engine(socketserver.StreamRequestHandler):
             def handle(self):
-                calls.append(self.rfile.readline())
-                while self.rfile.readline().strip():
-                    pass
+                # Read HTTP/2 preface or HTTP/1.1 bytes and reply with non-KRun HTTP/1.1 response
+                calls.append(self.rfile.read(24))
                 body = b'{"Version":"27.5.1"}'
                 self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
 
         with socketserver.UnixStreamServer(str(self.root / "k.sock"), Engine) as server:
-            self.env["KIRI_SOCKET"] = server.server_address
+            self.env["KRUN_SOCKET"] = server.server_address
             thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
@@ -89,8 +89,8 @@ class CliTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
-        self.assertIn("missing KiriVersion", err)
-        self.assertEqual([line.split()[1] for line in calls], [b"/version"])
+        self.assertIn("KRun CRI v1", err)
+        self.assertTrue(len(calls) >= 1 and calls[0].startswith(b"PRI * HTTP/2.0"))
 
     def test_default_identity(self):
         self.write_job("echo identity=$GITHUB_ACTOR,$GITHUB_REPOSITORY")

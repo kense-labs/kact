@@ -1,5 +1,5 @@
 // Application Layer (CQRS): Tilt-Equivalent Dev Engine Reconciler (`up`, `ci`, `down`, `doctor`)
-// Coordinates: KCL loader -> FileWatcher -> LiveUpdate / FullRebuild via Kiri -> ./k3s & kubectl Deploy ->
+// Coordinates: KCL loader -> FileWatcher -> LiveUpdate / FullRebuild via KRun -> ./k3s & kubectl Deploy ->
 // Pure-K TCP Port-Forward -> LocalProcess -> SQLite WAL State Store (shared with :10350 Control API & Web UI).
 
 namespace dev_engine_service;
@@ -8,14 +8,14 @@ import std;
 import os;
 import kboot_ddd;
 import kboot_orm;
-import src.kiri;
+import src.krun_rt;
 import src.domain.workspace_ctx;
 import src.domain.session_ctx;
 import src.domain.scheduler_ctx;
 import src.infrastructure.kcl_loader;
 import src.infrastructure.state_store;
 import src.infrastructure.file_watcher;
-import src.infrastructure.kiri_builder;
+import src.infrastructure.krun_builder;
 import src.infrastructure.k8s_adapter;
 import src.infrastructure.local_process;
 import src.infrastructure.process_guard;
@@ -24,7 +24,7 @@ struct EngineOptions {
     self_exe: u8[..255] = "",
     kcl_file: u8[..255] = "",
     work_dir: u8[..255] = ".",
-    kiri_socket: u8[..255] = "",
+    krun_socket: u8[..255] = "",
     db_path: u8[..255] = "",
     host: u8[..63] = "127.0.0.1",
     port: i32 = 10350,
@@ -213,7 +213,7 @@ fn stop_resource_proc(res_name: const u8[:], procs: local_process::RunningProc[>
 fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
                            ws: const workspace_ctx::DevWorkspace&, base_dir: const u8[:],
                            kubectl_bin: const u8[:], kubeconfig: const u8[:],
-                           has_kiri: bool, kiri_ep: const kiri::Endpoint&,
+                           has_krun: bool, krun_ep: const krun_rt::Endpoint&,
                            idx: i32, states: session_ctx::ResourceState[>..]&,
                            pending: PendingChanges[>..]&,
                            built_tags: u8[..255][>..]&,
@@ -277,7 +277,7 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
         return;
     }
 
-    // ---- Case B: Kubernetes Resource (LiveUpdate fast path OR Full Kiri Build + ./k3s Apply) ----
+    // ---- Case B: Kubernetes Resource (LiveUpdate fast path OR Full KRun Build + ./k3s Apply) ----
     var did_live_update = false;
     var ok = true;
     var err_msg: u8[>..] = [];
@@ -289,10 +289,10 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
         scheduler_ctx::classify_image_changes(ws, img, pending[idx].paths[..], pod_running,
                                               states[idx].has_initialized, states[idx].force_full_rebuild, dec);
 
-        if dec.mode == scheduler_ctx::DECISION_LIVE_UPDATE && has_kiri {
+        if dec.mode == scheduler_ctx::DECISION_LIVE_UPDATE && has_krun {
             emit_log(db, stream, r.name[..], "live", str("Live Update -> container ", states[idx].last_container_id[..])[..]);
             var lu_log: u8[>..] = [];
-            let lu_err = kiri_builder::live_update_container(kiri_ep, base_dir, img, dec, states[idx].last_container_id[..], lu_log);
+            let lu_err = krun_builder::live_update_container(krun_ep, base_dir, img, dec, states[idx].last_container_id[..], lu_log);
             emit_multiline_logs(db, stream, r.name[..], "live", lu_log[..]);
             if !kboot_ddd::is_err(lu_err) {
                 did_live_update = true;
@@ -303,14 +303,14 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
         }
 
         if !did_live_update {
-            if !has_kiri && img.custom_cmd.len == 0 {
+            if !has_krun && img.custom_cmd.len == 0 {
                 ok = false;
-                err_msg.append("Kiri/Docker runtime socket unavailable for image build");
+                err_msg.append("KRun CRI v1 runtime socket unavailable for image build");
             } else {
                 emit_log(db, stream, r.name[..], "info", str("building image '", img.ref[..], "' (", dec.reason[..], ")")[..]);
                 var new_tag: u8[>..] = [];
                 var b_log: u8[>..] = [];
-                let berr = kiri_builder::build_image(kiri_ep, ws, base_dir, img, new_tag, b_log);
+                let berr = krun_builder::build_image(krun_ep, ws, base_dir, img, new_tag, b_log);
                 if kboot_ddd::is_err(berr) {
                     ok = false;
                     err_msg.append(berr.message[..]);
@@ -362,11 +362,11 @@ fn execute_resource_update(db: const kboot_orm::Db&, stream: bool, budget: i32,
     let _ = state_store::upsert_resource(db, states[idx]);
 }
 
-// Refresh live Pod phase, Pod IP, Kiri container ID, and pure-K TCP Port-Forwards for all enabled K8s resources
+// Refresh live Pod phase, Pod IP, KRun container ID, and pure-K TCP Port-Forwards for all enabled K8s resources
 fn poll_runtime_status(db: const kboot_orm::Db&, stream: bool,
                        ws: const workspace_ctx::DevWorkspace&,
                        kubectl_bin: const u8[:], kubeconfig: const u8[:],
-                       has_kiri: bool, kiri_ep: const kiri::Endpoint&,
+                       has_krun: bool, krun_ep: const krun_rt::Endpoint&,
                        states: session_ctx::ResourceState[>..]&,
                        forwards: k8s_adapter::RunningForward[>..]&,
                        procs: local_process::RunningProc[>..]&) {
@@ -426,8 +426,8 @@ fn poll_runtime_status(db: const kboot_orm::Db&, stream: bool,
                     emit_log(db, stream, r.name[..], "ok", str("Pod ", pname[..], " Ready (IP=", pip[..], ")")[..]);
                 }
             }
-            if new_rt == session_ctx::RT_OK && has_kiri {
-                if kiri_builder::find_k3s_container(kiri_ep, r.ns[..], pname[..], cid) {
+            if new_rt == session_ctx::RT_OK && has_krun {
+                if krun_builder::find_k3s_container(krun_ep, r.ns[..], pname[..], cid) {
                     if states[i].last_container_id[..] != cid[..] {
                         states[i].last_container_id = kboot_ddd::clip(cid[..], 127);
                         changed = true;
@@ -501,7 +501,7 @@ fn run_down(opts: const EngineOptions&) -> i32 {
     return 0;
 }
 
-// Run `kact doctor` (preflight check for kact.kcl, Kiri socket, kubectl, and ./k3s connectivity)
+// Run `kact doctor` (preflight check for kact.kcl, KRun CRI socket, kubectl, and ./k3s connectivity)
 fn run_doctor(opts: const EngineOptions&) -> i32 {
     write_stdout("kact doctor — Pure-K Dev & Actions Engine (KBoot 4-Layer DDD)\n");
     var kcl_path: u8[>..] = [];
@@ -519,16 +519,16 @@ fn run_doctor(opts: const EngineOptions&) -> i32 {
         write_stdout("  [INFO] kact.kcl: not found in current directory\n");
     }
 
-    var ep = kiri::Endpoint { .. };
-    if kiri_builder::detect_dev_endpoint(opts.kiri_socket[..], ep) {
-        let kv, kerr = kiri::engine_version(ep);
+    var ep = krun_rt::Endpoint { .. };
+    if krun_builder::detect_dev_endpoint(opts.krun_socket[..], ep) {
+        let kv, kerr = krun_rt::engine_version(ep);
         if kerr.len == 0 && kv.len > 0 {
-            write_stdout(str("  [OK]   kiri/container socket: ", ep.raw_uri[..], " (kiri=", kv[..], ")\n"));
+            write_stdout(str("  [OK]   krun CRI v1 socket: ", ep.raw_uri[..], " (krun=", kv[..], ")\n"));
         } else {
-            write_stdout(str("  [OK]   kiri/container socket: ", ep.raw_uri[..], " (Docker-compatible Engine API)\n"));
+            write_stdout(str("  [OK]   krun CRI v1 socket: ", ep.raw_uri[..], "\n"));
         }
     } else {
-        write_stdout("  [WARN] kiri/container socket: not reachable\n");
+        write_stdout("  [WARN] krun CRI v1 socket: not reachable\n");
     }
 
     var kubectl_bin: u8[>..] = [];
@@ -553,7 +553,7 @@ fn run_doctor(opts: const EngineOptions&) -> i32 {
 fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                 ws_init: workspace_ctx::DevWorkspace&, kcl_path: const u8[:], base_dir: const u8[:],
                 kubectl_bin: const u8[:], kubeconfig: const u8[:],
-                has_kiri: bool, kiri_ep: const kiri::Endpoint&) -> i32 {
+                has_krun: bool, krun_ep: const krun_rt::Endpoint&) -> i32 {
     var ws = ws_init;
     var ad_buf: u8[>..] = [];
     session_ctx::format_arg_defs_json(ws, ad_buf);
@@ -781,8 +781,8 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
             }
         }
 
-        // 3. Poll live runtime status (./k3s Pods, Kiri container IDs, TCP Port-Forwards, Local Procs)
-        poll_runtime_status(db, opts.stream, ws, kubectl_bin, kubeconfig, has_kiri, kiri_ep, states, forwards, procs);
+        // 3. Poll live runtime status (./k3s Pods, KRun container IDs, TCP Port-Forwards, Local Procs)
+        poll_runtime_status(db, opts.stream, ws, kubectl_bin, kubeconfig, has_krun, krun_ep, states, forwards, procs);
 
         // 4. Launch eligible pending resources in topological DAG order
         var hold: u8[>..] = [];
@@ -792,7 +792,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
                 let budget = session_ctx::local_budget_ms(ci_mode, kboot_ddd::now_ms() - sess.started_at_ms, timeout_ms, ws.resources[ri].cmd_timeout_sec);
                 if budget == 0 { break; }
                 execute_resource_update(db, opts.stream, budget, ws, base_dir, kubectl_bin, kubeconfig,
-                                        has_kiri, kiri_ep, ri as! i32, states, pending, built_tags, forwards, procs, sg);
+                                        has_krun, krun_ep, ri as! i32, states, pending, built_tags, forwards, procs, sg);
             } else if hold.len > 0 && states[ri].hold_reason[..] != hold[..] {
                 states[ri].hold_reason = kboot_ddd::clip(hold[..], 127);
                 let _ = state_store::upsert_resource(db, states[ri]);

@@ -969,19 +969,14 @@ def run_advanced_features_suite():
         )
         results.append((name, ok, dt, "" if ok else f"rc=({rc1},{rc2},{rc3}) out2={out2[-120:]} out3={out3[:80]}"))
 
-    # A nested client must reach the same Kiri engine, or no socket with "-".
-    with tempfile.TemporaryDirectory(prefix="kact_kiri_") as td:
+    # A nested client must see the KRun CRI socket at /run/krun-cri.sock, or no socket with "-".
+    with tempfile.TemporaryDirectory(prefix="kact_krun_") as td:
         wd = Path(td)
         wf = wd / "probe.yml"
         args = build_workflow_args(wd, wf.name, "push", DEFAULT_PLATFORMS, secrets={"GITHUB_TOKEN": ""})
         for mounted in (True, False):
-            name = "advanced/kiri-socket-" + ("mounted" if mounted else "disabled")
-            command = (
-                """node -e 'require("http").get({socketPath:"/var/run/docker.sock",path:"/version"},r=>{
-                  let body=""; r.on("data",b=>body+=b);
-                  r.on("end",()=>{if(!JSON.parse(body).KiriVersion) process.exit(1)})})'"""
-                if mounted else "test ! -S /var/run/docker.sock"
-            )
+            name = "advanced/krun-socket-" + ("mounted" if mounted else "disabled")
+            command = "test -S /run/krun-cri.sock" if mounted else "test ! -S /run/krun-cri.sock"
             wf.write_text("on: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n"
                           "      - run: |\n          " + command.replace("\n", "\n          ") + "\n")
             extra = [] if mounted else ["--container-daemon-socket=-"]
@@ -1033,7 +1028,7 @@ def main():
                 print(f"[{status}] {r[0]} ({r[2]:.2f}s)" + (f" -> {r[3]}" if not r[1] else ""), flush=True)
 
     if args.suite in ("all", "events"):
-        print("\n=== KIRI RUNNER EVENTS SUITE ===", flush=True)
+        print("\n=== KRUN RUNNER EVENTS SUITE ===", flush=True)
         cases = get_run_event_cases()
         if args.filter:
             cases = [c for c in cases if args.filter in c[0]]

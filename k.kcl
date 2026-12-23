@@ -8,6 +8,7 @@ dependencies {
     kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_orm = { git = "kense-labs/kboot-orm" ref = "main" }
     kcli = { git = "kense-labs/kcli" ref = "main" }
+    krun_client = { git = "kense-labs/krun" ref = "06cee15f6fc797f11fc2784aef84ee355fcef717" }
 }
 
 build { entry = "kact.k" output = "build" }

@@ -9,7 +9,7 @@ import .crypto;
 import .tar;
 import .model;
 import .expr;
-import .kiri;
+import .krun_rt;
 import .docker_policy;
 import .http;
 import .git_repo;
@@ -82,8 +82,8 @@ root struct Config {
 struct ExecEnv {
     active: bool = false,
     is_host: bool = false,
-    kiri_ep: kiri::Endpoint = kiri::Endpoint { .. },
-    kiri_ready: bool = false,
+    krun_ep: krun_rt::Endpoint = krun_rt::Endpoint { .. },
+    krun_ready: bool = false,
     container_id: val::Str = val::Str { .. },
     container_name: val::Str = val::Str { .. },
     network_name: val::Str = val::Str { .. },
@@ -262,14 +262,14 @@ fn merge_obj_into(p: val::Pool&, dst: i64, src: i64) {
     }
 }
 
-fn ensure_kiri_ep(cfg: const Config&, ee: ExecEnv&) -> u8[>..] {
-    if ee.kiri_ready { return str(""); }
-    let ep, ok = kiri::detect_endpoint(cfg.container_daemon_socket);
-    if !ok { return str("invalid Kiri endpoint. Check KIRI_SOCKET or --container-daemon-socket"); }
-    let _, err = kiri::engine_version(ep);
+fn ensure_krun_ep(cfg: const Config&, ee: ExecEnv&) -> u8[>..] {
+    if ee.krun_ready { return str(""); }
+    let ep, ok = krun_rt::detect_endpoint(cfg.container_daemon_socket);
+    if !ok { return str("invalid KRun endpoint. Check KRUN_SOCKET or --container-daemon-socket"); }
+    let err = krun_rt::ensure_ready(ep);
     if err.len > 0 { return err; }
-    ee.kiri_ep = ep;
-    ee.kiri_ready = true;
+    ee.krun_ep = ep;
+    ee.krun_ready = true;
     return str("");
 }
 
@@ -281,14 +281,14 @@ fn map_arch_to_runner(raw: const u8[:]) -> const u8[:] {
     return "X64";
 }
 
-fn detect_container_runner_arch(cfg: const Config&, ep: const kiri::Endpoint&) -> const u8[:] {
+fn detect_container_runner_arch(cfg: const Config&, ep: const krun_rt::Endpoint&) -> const u8[:] {
     if cfg.container_arch.len > 0 {
         let sl = find(cfg.container_arch, "/");
         let a = if sl >= 0 { cfg.container_arch[sl + 1..] } else { cfg.container_arch[..] };
         return map_arch_to_runner(a);
     }
     var p = val::Pool { .. };
-    let info_obj = kiri::info(ep, p);
+    let info_obj = krun_rt::info(ep, p);
     if info_obj >= 0 {
         let a = val::obj_get_str(p, info_obj, "Architecture");
         if a.len > 0 { return map_arch_to_runner(a); }
@@ -945,13 +945,13 @@ fn build_eval_ctx_base(p: val::Pool&, ms: const model::Store&, cfg: const Config
 
     var d_cid = val::Str { .. };
     var d_node = val::Str { .. };
-    var d_ep = kiri::Endpoint { .. };
+    var d_ep = krun_rt::Endpoint { .. };
     if rc.env_id >= 0 && rc.env_id < rs.envs.len {
         let ee = rs.envs[rc.env_id];
         if !ee.is_host && ee.active && ee.container_id.len > 0 {
             d_cid = ee.container_id;
             d_node = ee.node_path;
-            d_ep = ee.kiri_ep;
+            d_ep = ee.krun_ep;
         }
     }
 
@@ -965,7 +965,7 @@ fn build_eval_ctx_base(p: val::Pool&, ms: const model::Store&, cfg: const Config
         workdir: val::intern(p, cfg.workdir),
         container_id: d_cid,
         container_node: d_node,
-        kiri_ep: d_ep,
+        krun_ep: d_ep,
         ..
     };
 }
@@ -1110,11 +1110,12 @@ fn add_binds_and_mounts(p: val::Pool&, ms: const model::Store&, cfg: const Confi
     let rc = rs.ctxs[ctx_id];
     let cname = rc_job_container_name(p, ms, cfg, rs, ctx_id);
 
-    // Kiri relays its socket into the guest at the path expected by actions.
+    // KRun binds its CRI Unix socket into the container at /run/krun-cri.sock unless disabled with "-".
     if cfg.container_daemon_socket != "-" {
-        let endpoint = rs.envs[rc.env_id].kiri_ep;
-        let dpath = if endpoint.is_unix { endpoint.unix_path[..] } else { "/var/run/docker.sock" };
-        val::arr_push(p, binds_arr, val::new_str(p, str(dpath, ":/var/run/docker.sock")));
+        let endpoint = rs.envs[rc.env_id].krun_ep;
+        if endpoint.socket_path.len > 0 {
+            val::arr_push(p, binds_arr, val::new_str(p, str(endpoint.socket_path[..], ":/run/krun-cri.sock")));
+        }
     }
 
     if rc.env_id >= 0 && rc.env_id < rs.envs.len && rs.envs[rc.env_id].is_host {
@@ -1175,7 +1176,7 @@ fn add_binds_and_mounts(p: val::Pool&, ms: const model::Store&, cfg: const Confi
     }
 }
 
-// Copy a single file into either Host act_path/dir or Kiri container dir.
+// Copy a single file into either Host act_path/dir or KRun container dir.
 fn copy_file_to_env(p: const val::Pool&, ee: const ExecEnv&, dir: const u8[:], rel_name: const u8[:], mode: i32, content: const u8[:]) -> u8[>..] {
     if ee.is_host {
         let full = val::path_join(dir, rel_name);
@@ -1195,7 +1196,7 @@ fn copy_file_to_env(p: const val::Pool&, ee: const ExecEnv&, dir: const u8[:], r
     tar::append_file_bytes(archive, rel_name, mode, content);
     tar::finish(archive);
     let cid = val::sget(p, ee.container_id);
-    let err = kiri::container_put_archive(ee.kiri_ep, cid, dir, archive);
+    let err = krun_rt::container_put_archive(ee.krun_ep, cid, dir, archive);
     if err.len > 0 && find(err, "read-only") >= 0 {
         // Fallback for --read-only containers writing into a writable mounted volume (e.g. /var/run/act)
         let full_dst = val::path_join(dir, rel_name);
@@ -1214,7 +1215,7 @@ fn copy_file_to_env(p: const val::Pool&, ee: const ExecEnv&, dir: const u8[:], r
         val::arr_push(tp, cmd, val::new_str(tp, script));
         var so: u8[>..] = [];
         var se: u8[>..] = [];
-        let ec, xerr = kiri::exec_run(ee.kiri_ep, cid, cmd, -1, tp, "", "0", so, se);
+        let ec, xerr = krun_rt::exec_run(ee.krun_ep, cid, cmd, -1, tp, "", "0", so, se);
         if xerr.len == 0 && ec == 0 { return str(""); }
     }
     return err;
@@ -1247,7 +1248,7 @@ fn copy_workflow_cmd_files(p: const val::Pool&, ee: const ExecEnv&) -> u8[>..] {
     }
     tar::finish(archive);
     let cid = val::sget(p, ee.container_id);
-    let err = kiri::container_put_archive(ee.kiri_ep, cid, ap, archive);
+    let err = krun_rt::container_put_archive(ee.krun_ep, cid, ap, archive);
     if err.len > 0 && find(err, "read-only") >= 0 {
         var tp = val::Pool { .. };
         let cmd = val::new_arr(tp);
@@ -1257,7 +1258,7 @@ fn copy_workflow_cmd_files(p: const val::Pool&, ee: const ExecEnv&) -> u8[>..] {
         val::arr_push(tp, cmd, val::new_str(tp, sc));
         var so: u8[>..] = [];
         var se: u8[>..] = [];
-        let ec, xerr = kiri::exec_run(ee.kiri_ep, cid, cmd, -1, tp, "", "0", so, se);
+        let ec, xerr = krun_rt::exec_run(ee.krun_ep, cid, cmd, -1, tp, "", "0", so, se);
         if xerr.len == 0 && ec == 0 { return str(""); }
     }
     return err;
@@ -1267,7 +1268,7 @@ fn read_file_from_env(p: const val::Pool&, ee: const ExecEnv&, full_path: const 
     if ee.is_host {
         return read_file(full_path, out);
     }
-    return kiri::read_file_from_container(ee.kiri_ep, val::sget(p, ee.container_id), full_path, out);
+    return krun_rt::read_file_from_container(ee.krun_ep, val::sget(p, ee.container_id), full_path, out);
 }
 
 fn copy_dir_to_env(p: const val::Pool&, ee: const ExecEnv&, host_src_dir: const u8[:], dest_dir: const u8[:], use_gitignore: bool) -> u8[>..] {
@@ -1295,13 +1296,13 @@ fn copy_dir_to_env(p: const val::Pool&, ee: const ExecEnv&, host_src_dir: const 
     val::arr_push(tp, cmd, val::new_str(tp, dest_dir));
     var so: u8[>..] = [];
     var se: u8[>..] = [];
-    let _, _ = kiri::exec_run(ee.kiri_ep, cid, cmd, -1, tp, "", "0", so, se);
+    let _, _ = krun_rt::exec_run(ee.krun_ep, cid, cmd, -1, tp, "", "0", so, se);
 
     var archive: u8[>..] = [];
     if !tar::pack_dir(host_src_dir, "", use_gitignore, false, archive) {
         return str("failed to pack directory: ", host_src_dir);
     }
-    return kiri::container_put_archive(ee.kiri_ep, cid, dest_dir, archive);
+    return krun_rt::container_put_archive(ee.krun_ep, cid, dest_dir, archive);
 }
 
 fn encode_registry_auth(u: const u8[:], pw: const u8[:]) -> u8[>..] {
@@ -1317,7 +1318,7 @@ fn encode_registry_auth(u: const u8[:], pw: const u8[:]) -> u8[>..] {
     return b64;
 }
 
-// Start either HostEnvironment or Kiri job container + service containers.
+// Start either HostEnvironment or KRun job container + service containers.
 fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: logger::Logger&, rs: RunnerState&, ctx_id: i64) -> u8[>..] {
     let is_host = is_job_host_env(p, ms, cfg, rs, ctx_id);
     let env_id = rs.envs.len;
@@ -1393,9 +1394,9 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
         return str("");
     }
 
-    // ---- Kiri container mode ----
+    // ---- KRun container mode ----
     {
-        let derr = ensure_kiri_ep(cfg, rs.envs[env_id]);
+        let derr = ensure_krun_ep(cfg, rs.envs[env_id]);
         if derr.len > 0 { return str(derr); }
     }
 
@@ -1419,7 +1420,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
     rs.envs[env_id].act_path = val::intern(p, LINUX_ACT_PATH);
     rs.envs[env_id].workspace_path = val::intern(p, cfg.workdir);
     rs.envs[env_id].runner_os = val::intern(p, "Linux");
-    let rarch = detect_container_runner_arch(cfg, rs.envs[env_id].kiri_ep);
+    let rarch = detect_container_runner_arch(cfg, rs.envs[env_id].krun_ep);
     rs.envs[env_id].runner_arch = val::intern(p, rarch);
     rs.envs[env_id].job_env_vol = val::intern(p, str(cname, "-env"));
     rs.envs[env_id].job_work_vol = val::intern(p, cname);
@@ -1450,16 +1451,16 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
     }
 
     // 1. Pull job image if needed
-    let has_img = kiri::image_exists(rs.envs[env_id].kiri_ep, image, cfg.container_arch);
+    let has_img = krun_rt::image_exists(rs.envs[env_id].krun_ep, image, cfg.container_arch);
     if cfg.force_pull || !has_img {
-        logger::info(lg, str("  🐳  kiri pull image=", image));
-        let perr = kiri::image_pull(rs.envs[env_id].kiri_ep, image, cfg.container_arch, encode_registry_auth(c_user, c_pass));
+        logger::info(lg, str("  🐳  krun pull image=", image));
+        let perr = krun_rt::image_pull(rs.envs[env_id].krun_ep, image, cfg.container_arch, encode_registry_auth(c_user, c_pass));
         if perr.len > 0 { return perr; }
     }
 
     // 2. Create job bridge network if services exist
     if create_net {
-        let nerr = kiri::network_ensure(rs.envs[env_id].kiri_ep, net_name);
+        let nerr = krun_rt::network_ensure(rs.envs[env_id].krun_ep, net_name);
         if nerr.len > 0 { return nerr; }
     }
 
@@ -1483,15 +1484,15 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
                 let su, sp, serr = handle_credentials(p, ms, cfg, rs, ctx_id, s_creds, true);
                 if serr.len > 0 { return str("failed to handle service ", sid, " credentials: ", serr); }
 
-                let shas = kiri::image_exists(rs.envs[env_id].kiri_ep, simg, cfg.container_arch);
+                let shas = krun_rt::image_exists(rs.envs[env_id].krun_ep, simg, cfg.container_arch);
                 if cfg.force_pull || !shas {
-                    logger::info(lg, str("  🐳  kiri pull service image=", simg));
-                    let perr = kiri::image_pull(rs.envs[env_id].kiri_ep, simg, cfg.container_arch, encode_registry_auth(su, sp));
+                    logger::info(lg, str("  🐳  krun pull service image=", simg));
+                    let perr = krun_rt::image_pull(rs.envs[env_id].krun_ep, simg, cfg.container_arch, encode_registry_auth(su, sp));
                     if perr.len > 0 { return perr; }
                 }
 
                 let svc_cname = create_container_name(cname, sid);
-                kiri::container_remove(rs.envs[env_id].kiri_ep, svc_cname, true, true);
+                krun_rt::container_remove(rs.envs[env_id].krun_ep, svc_cname, true, true);
 
                 let scfg = val::new_obj(p);
                 let shc = val::new_obj(p);
@@ -1572,7 +1573,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
                         let oerr = docker_policy::check_restricted_options_str(sopts, net_name);
                         if oerr.len > 0 { return oerr; }
                     }
-                    kiri::apply_container_options(p, scfg, shc, senv, sbinds, sopts, smounts);
+                    krun_rt::apply_container_options(p, scfg, shc, senv, sbinds, sopts, smounts);
                 }
                 docker_policy::keep_operator_cap_drop(p, shc, cfg.cap_drop_arr);
 
@@ -1600,11 +1601,11 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
 
                 var sjson: u8[>..] = [];
                 val::to_json(p, scfg, sjson, 0, false);
-                let scid, cerr = kiri::container_create(rs.envs[env_id].kiri_ep, svc_cname, sjson, cfg.container_arch);
+                let scid, cerr = krun_rt::container_create(rs.envs[env_id].krun_ep, svc_cname, sjson, cfg.container_arch);
                 if cerr.len > 0 { return cerr; }
-                let st_err = kiri::container_start(rs.envs[env_id].kiri_ep, scid);
+                let st_err = krun_rt::container_start(rs.envs[env_id].krun_ep, scid);
                 if st_err.len > 0 {
-                    kiri::container_remove(rs.envs[env_id].kiri_ep, scid, true, true);
+                    krun_rt::container_remove(rs.envs[env_id].krun_ep, scid, true, true);
                     return st_err;
                 }
                 val::arr_push(p, rs.envs[env_id].service_cids_arr, val::new_str(p, scid));
@@ -1622,13 +1623,13 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
     // 4. Create & start job container (reuse existing if reuse_containers)
     var cid: u8[>..] = [];
     if cfg.reuse_containers {
-        let existing = kiri::container_find_by_name(rs.envs[env_id].kiri_ep, cname);
+        let existing = krun_rt::container_find_by_name(rs.envs[env_id].krun_ep, cname);
         if existing.len > 0 { cid.append(existing); }
     } else {
-        kiri::container_remove(rs.envs[env_id].kiri_ep, cname, true, true);
-        kiri::volume_remove(rs.envs[env_id].kiri_ep, str(cname, "-env"));
+        krun_rt::container_remove(rs.envs[env_id].krun_ep, cname, true, true);
+        krun_rt::volume_remove(rs.envs[env_id].krun_ep, str(cname, "-env"));
         if !cfg.bind_workdir {
-            kiri::volume_remove(rs.envs[env_id].kiri_ep, cname);
+            krun_rt::volume_remove(rs.envs[env_id].krun_ep, cname);
         }
     }
 
@@ -1705,7 +1706,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
                 let oerr = docker_policy::check_restricted_options_str(raw_opts, job_net);
                 if oerr.len > 0 { return oerr; }
             }
-            kiri::apply_container_options(p, jcfg, jhc, jenv, jbinds, raw_opts, jmounts);
+            krun_rt::apply_container_options(p, jcfg, jhc, jenv, jbinds, raw_opts, jmounts);
         }
         docker_policy::keep_operator_cap_drop(p, jhc, cfg.cap_drop_arr);
 
@@ -1730,13 +1731,13 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
 
         var jjson: u8[>..] = [];
         val::to_json(p, jcfg, jjson, 0, false);
-        let new_cid, cerr = kiri::container_create(rs.envs[env_id].kiri_ep, cname, jjson, cfg.container_arch);
+        let new_cid, cerr = krun_rt::container_create(rs.envs[env_id].krun_ep, cname, jjson, cfg.container_arch);
         if cerr.len > 0 { return cerr; }
         cid.append(new_cid);
     }
 
     {
-        let serr = kiri::container_start(rs.envs[env_id].kiri_ep, cid);
+        let serr = krun_rt::container_start(rs.envs[env_id].krun_ep, cid);
         if serr.len > 0 { return str(serr); }
     }
     rs.envs[env_id].container_id = val::intern(p, cid);
@@ -1744,7 +1745,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
 
     // 5. Inspect job container for image ENV (PATH etc.)
     rs.envs[env_id].image_env_obj = val::new_obj(p);
-    let insp, ierr = kiri::container_inspect(rs.envs[env_id].kiri_ep, cid, p);
+    let insp, ierr = krun_rt::container_inspect(rs.envs[env_id].krun_ep, cid, p);
     if ierr.len == 0 && insp >= 0 {
         let icfg = val::obj_get(p, insp, "Config");
         if icfg >= 0 && p.vals[icfg].kind == val::KIND_OBJ {
@@ -1771,7 +1772,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
         val::arr_push(p, chmod_cmd, val::new_str(p, str("mkdir -p ", LINUX_ACT_PATH, "/workflow && chmod 0777 ", LINUX_ACT_PATH, " ", LINUX_ACT_PATH, "/workflow")));
         var so: u8[>..] = [];
         var se: u8[>..] = [];
-        let _, _ = kiri::exec_run(rs.envs[env_id].kiri_ep, cid, chmod_cmd, -1, p, "", "0", so, se);
+        let _, _ = krun_rt::exec_run(rs.envs[env_id].krun_ep, cid, chmod_cmd, -1, p, "", "0", so, se);
     }
 
     let werr = copy_file_to_env(p, rs.envs[env_id], LINUX_ACT_PATH, "workflow/event.json", 420, rs.event_json);
@@ -1787,7 +1788,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
         val::arr_push(p, ncmd, val::new_str(p, "console.log(process.execPath)"));
         var so: u8[>..] = [];
         var se: u8[>..] = [];
-        let nec, nerr = kiri::exec_run(rs.envs[env_id].kiri_ep, cid, ncmd, -1, p, "", "", so, se);
+        let nec, nerr = krun_rt::exec_run(rs.envs[env_id].krun_ep, cid, ncmd, -1, p, "", "", so, se);
         let tso = trim(so);
         if nerr.len == 0 && nec == 0 && tso.len > 0 && find(tso, "\n") < 0 {
             rs.envs[env_id].node_path = val::intern(p, tso);
@@ -1804,7 +1805,7 @@ fn start_env(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: log
         var delay_ms: i64 = 1000;
         var healthy = false;
         for attempt in 40 {
-            let sinsp, sierr = kiri::container_inspect(rs.envs[env_id].kiri_ep, scid, p);
+            let sinsp, sierr = krun_rt::container_inspect(rs.envs[env_id].krun_ep, scid, p);
             if sierr.len > 0 || sinsp < 0 { break; }
             let st_obj = val::obj_get(p, sinsp, "State");
             if st_obj < 0 { healthy = true; break; }
@@ -1856,23 +1857,23 @@ fn stop_env(p: const val::Pool&, cfg: const Config&, lg: logger::Logger&, rs: Ru
     if !cfg.reuse_containers {
         logger::info(lg, str("Cleaning up container for job ", val::sget(p, rc.job_name)));
         if ee.container_id.len > 0 {
-            kiri::container_remove(ee.kiri_ep, val::sget(p, ee.container_id), true, true);
+            krun_rt::container_remove(ee.krun_ep, val::sget(p, ee.container_id), true, true);
         }
         if ee.job_env_vol.len > 0 {
-            kiri::volume_remove(ee.kiri_ep, val::sget(p, ee.job_env_vol));
+            krun_rt::volume_remove(ee.krun_ep, val::sget(p, ee.job_env_vol));
         }
         if !cfg.bind_workdir && ee.job_work_vol.len > 0 {
-            kiri::volume_remove(ee.kiri_ep, val::sget(p, ee.job_work_vol));
+            krun_rt::volume_remove(ee.krun_ep, val::sget(p, ee.job_work_vol));
         }
         if ee.service_cids_arr >= 0 {
             let sn = val::arr_len(p, ee.service_cids_arr);
             for i in sn {
                 let scid = val::as_str(p, val::arr_get(p, ee.service_cids_arr, i));
-                kiri::container_remove(ee.kiri_ep, scid, true, true);
+                krun_rt::container_remove(ee.krun_ep, scid, true, true);
             }
         }
         if ee.created_network && ee.network_name.len > 0 {
-            kiri::network_remove_if_empty(ee.kiri_ep, val::sget(p, ee.network_name));
+            krun_rt::network_remove_if_empty(ee.krun_ep, val::sget(p, ee.network_name));
         }
     }
     rs.envs[rc.env_id].active = false;
@@ -1914,7 +1915,7 @@ fn apply_extra_path(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, env_obj:
     val::obj_set_str(p, env_obj, "PATH", joined);
 }
 
-// Execute a command argv inside Host or Kiri ExecEnv with LIVE line-by-line streaming to `lg` + `cstate`,
+// Execute a command argv inside Host or KRun ExecEnv with LIVE line-by-line streaming to `lg` + `cstate`,
 // plus cooperative deadline (`deadline_ns`) and cancellation (`SIGINT`/`SIGTERM` or matrix `fail-fast` slot).
 fn exec_in_env_stream(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, cmd_arr: i64, env_obj: i64,
                       workdir_rel: const u8[:], lg: logger::Logger&, cstate: commands::CmdState&,
@@ -2023,43 +2024,29 @@ fn exec_in_env_stream(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, cmd_ar
         }
     }
     let cid = str(val::sget(p, ee.container_id));
-    var dst = wire_http::DockerStream { .. };
-    let eid, sock, oerr = kiri::exec_open_stream(ee.kiri_ep, cid, cmd_arr, env_arr, p, wd, "", dst);
-    if oerr.len > 0 || sock <= 0 {
-        return -1, oerr;
+    var timeout_s: i64 = 300;
+    if deadline_ns > 0 {
+        let rem_ns = deadline_ns - clock_ns();
+        if rem_ns <= 0 { return -1, str("step timed out"); }
+        timeout_s = (rem_ns / 1000000000) + 1;
     }
-    var oc: u8[>..] = [];
-    var ec_chunk: u8[>..] = [];
-    var abort_reason: u8[>..] = [];
-    loop {
-        let st = wire_http::read_docker_stream_poll(dst, oc, ec_chunk, 50);
-        if st == 1 {
-            if oc.len > 0 { commands::feed_stream_lines(p, lg, cstate, out_lbuf, oc); }
-            if ec_chunk.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, ec_chunk); }
-        } else if st == 0 {
-            break;
-        }
-        if !ignore_cancel && (is_cancelled() || (rc.cancel_slot >= 0 && cancel_slot_get(rc.cancel_slot))) {
-            abort_reason.append("cancelled");
-            break;
-        }
-        if deadline_ns > 0 && clock_ns() >= deadline_ns {
-            abort_reason.append("step timed out");
-            break;
-        }
-    }
-    net::close(sock);
+    var so: u8[>..] = [];
+    var se: u8[>..] = [];
+    let ec_d, derr = krun_rt::exec_run(ee.krun_ep, cid, cmd_arr, env_arr, p, wd, "", so, se, timeout_s);
+    if so.len > 0 { commands::feed_stream_lines(p, lg, cstate, out_lbuf, so); }
+    if se.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, se); }
     commands::flush_stream_lines(p, lg, cstate, out_lbuf);
     commands::flush_stream_lines(p, lg, cstate, err_lbuf);
-    if abort_reason.len > 0 {
-        kiri::exec_kill_process(ee.kiri_ep, cid, eid);
-        return -1, str(abort_reason);
+    if !ignore_cancel && (is_cancelled() || (rc.cancel_slot >= 0 && cancel_slot_get(rc.cancel_slot))) {
+        return -1, str("cancelled");
     }
-    let ec_d, derr = kiri::exec_inspect_exit_code(ee.kiri_ep, eid, p);
+    if deadline_ns > 0 && clock_ns() >= deadline_ns {
+        return -1, str("step timed out");
+    }
     return ec_d, str(derr);
 }
 
-// Execute a command argv inside Host or Kiri ExecEnv, returning (exit_code, stdout, stderr, err_msg).
+// Execute a command argv inside Host or KRun ExecEnv, returning (exit_code, stdout, stderr, err_msg).
 fn exec_in_env(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, cmd_arr: i64, env_obj: i64,
                workdir_rel: const u8[:], out_stdout: u8[>..]&, out_stderr: u8[>..]&) -> i64, u8[>..] {
     let rc = rs.ctxs[ctx_id];
@@ -2133,11 +2120,11 @@ fn exec_in_env(p: val::Pool&, rs: const RunnerState&, ctx_id: i64, cmd_arr: i64,
         }
     }
     let cid = str(val::sget(p, ee.container_id));
-    return kiri::exec_run(ee.kiri_ep, cid, cmd_arr, env_arr, p, wd, "", out_stdout, out_stderr);
+    return krun_rt::exec_run(ee.krun_ep, cid, cmd_arr, env_arr, p, wd, "", out_stdout, out_stderr);
 }
 
 // Run a dedicated Docker step container (used for `uses: docker://...` and `using: docker` / Dockerfile actions).
-// Works in BOTH Kiri job container mode AND Host `-self-hosted` mode!
+// Works in BOTH KRun job container mode AND Host `-self-hosted` mode!
 fn exec_docker_step_container(p: val::Pool&, ms: const model::Store&, cfg: const Config&, lg: logger::Logger&,
                               rs: RunnerState&, ctx_id: i64, step_id: const u8[:],
                               image: const u8[:], cmd_arr: i64, ep_arr: i64, env_obj: i64,
@@ -2145,25 +2132,25 @@ fn exec_docker_step_container(p: val::Pool&, ms: const model::Store&, cfg: const
     let rc = rs.ctxs[ctx_id];
     let env_id = rc.env_id;
     {
-        let derr = ensure_kiri_ep(cfg, rs.envs[env_id]);
+        let derr = ensure_krun_ep(cfg, rs.envs[env_id]);
         if derr.len > 0 { return -1, str(derr); }
     }
-    let ep = rs.envs[env_id].kiri_ep;
+    let ep = rs.envs[env_id].krun_ep;
 
     // Pull if missing or force_pull
-    let has_img = kiri::image_exists(ep, image, cfg.container_arch);
+    let has_img = krun_rt::image_exists(ep, image, cfg.container_arch);
     if force_pull_img || !has_img {
-        logger::info(lg, str("  🐳  kiri pull image=", image));
+        logger::info(lg, str("  🐳  krun pull image=", image));
         let u = val::obj_get_str(p, cfg.secrets_obj, "DOCKER_USERNAME");
         let pw = val::obj_get_str(p, cfg.secrets_obj, "DOCKER_PASSWORD");
-        let perr = kiri::image_pull(ep, image, cfg.container_arch, encode_registry_auth(u, pw));
+        let perr = krun_rt::image_pull(ep, image, cfg.container_arch, encode_registry_auth(u, pw));
         if perr.len > 0 { return -1, perr; }
     }
 
     let jc_name = rc_job_container_name(p, ms, cfg, rs, ctx_id);
     let sc_name = create_container_name(jc_name, step_id);
     if !cfg.reuse_containers {
-        kiri::container_remove(ep, sc_name, true, true);
+        krun_rt::container_remove(ep, sc_name, true, true);
     }
 
     let cobj = val::new_obj(p);
@@ -2217,7 +2204,7 @@ fn exec_docker_step_container(p: val::Pool&, ms: const model::Store&, cfg: const
     if val::arr_len(p, cfg.cap_add_arr) > 0 { val::obj_set(p, hc, "CapAdd", val::clone(p, cfg.cap_add_arr)); }
     if val::arr_len(p, cfg.cap_drop_arr) > 0 { val::obj_set(p, hc, "CapDrop", val::clone(p, cfg.cap_drop_arr)); }
     if cfg.container_options.len > 0 {
-        kiri::apply_container_options(p, cobj, hc, earr, binds, cfg.container_options, mounts);
+        krun_rt::apply_container_options(p, cobj, hc, earr, binds, cfg.container_options, mounts);
     }
 
     val::obj_set(p, cobj, "Env", earr);
@@ -2227,19 +2214,19 @@ fn exec_docker_step_container(p: val::Pool&, ms: const model::Store&, cfg: const
 
     var jjson: u8[>..] = [];
     val::to_json(p, cobj, jjson, 0, false);
-    let cid, cerr = kiri::container_create(ep, sc_name, jjson, cfg.container_arch);
+    let cid, cerr = krun_rt::container_create(ep, sc_name, jjson, cfg.container_arch);
     if cerr.len > 0 { return -1, cerr; }
 
-    let st_err = kiri::container_start(ep, cid);
+    let st_err = krun_rt::container_start(ep, cid);
     if st_err.len > 0 {
-        if !cfg.reuse_containers { kiri::container_remove(ep, cid, true, true); }
+        if !cfg.reuse_containers { krun_rt::container_remove(ep, cid, true, true); }
         return -1, st_err;
     }
 
-    let ec, werr = kiri::container_wait(ep, cid);
-    let _ = kiri::container_logs(ep, cid, out_stdout, out_stderr);
+    let ec, werr = krun_rt::container_wait(ep, cid);
+    let _ = krun_rt::container_logs(ep, cid, out_stdout, out_stderr);
     if !cfg.reuse_containers {
-        kiri::container_remove(ep, cid, true, true);
+        krun_rt::container_remove(ep, cid, true, true);
     }
     if werr.len > 0 { return -1, werr; }
     return ec, str("");
@@ -2261,24 +2248,24 @@ fn exec_docker_step_container_stream(p: val::Pool&, ms: const model::Store&, cfg
     }
     let env_id = rc.env_id;
     {
-        let derr = ensure_kiri_ep(cfg, rs.envs[env_id]);
+        let derr = ensure_krun_ep(cfg, rs.envs[env_id]);
         if derr.len > 0 { return -1, str(derr); }
     }
-    let ep = rs.envs[env_id].kiri_ep;
+    let ep = rs.envs[env_id].krun_ep;
 
-    let has_img = kiri::image_exists(ep, image, cfg.container_arch);
+    let has_img = krun_rt::image_exists(ep, image, cfg.container_arch);
     if force_pull_img || !has_img {
-        logger::info(lg, str("  🐳  kiri pull image=", image));
+        logger::info(lg, str("  🐳  krun pull image=", image));
         let u = val::obj_get_str(p, cfg.secrets_obj, "DOCKER_USERNAME");
         let pw = val::obj_get_str(p, cfg.secrets_obj, "DOCKER_PASSWORD");
-        let perr = kiri::image_pull(ep, image, cfg.container_arch, encode_registry_auth(u, pw));
+        let perr = krun_rt::image_pull(ep, image, cfg.container_arch, encode_registry_auth(u, pw));
         if perr.len > 0 { return -1, perr; }
     }
 
     let jc_name = rc_job_container_name(p, ms, cfg, rs, ctx_id);
     let sc_name = create_container_name(jc_name, step_id);
     if !cfg.reuse_containers {
-        kiri::container_remove(ep, sc_name, true, true);
+        krun_rt::container_remove(ep, sc_name, true, true);
     }
 
     let cobj = val::new_obj(p);
@@ -2318,7 +2305,7 @@ fn exec_docker_step_container_stream(p: val::Pool&, ms: const model::Store&, cfg
     if val::arr_len(p, cfg.cap_add_arr) > 0 { val::obj_set(p, hc, "CapAdd", val::clone(p, cfg.cap_add_arr)); }
     if val::arr_len(p, cfg.cap_drop_arr) > 0 { val::obj_set(p, hc, "CapDrop", val::clone(p, cfg.cap_drop_arr)); }
     if cfg.container_options.len > 0 {
-        kiri::apply_container_options(p, cobj, hc, earr, binds, cfg.container_options, mounts);
+        krun_rt::apply_container_options(p, cobj, hc, earr, binds, cfg.container_options, mounts);
     }
     docker_policy::keep_operator_cap_drop(p, hc, cfg.cap_drop_arr);
 
@@ -2329,67 +2316,84 @@ fn exec_docker_step_container_stream(p: val::Pool&, ms: const model::Store&, cfg
 
     var jjson: u8[>..] = [];
     val::to_json(p, cobj, jjson, 0, false);
-    let cid, cerr = kiri::container_create(ep, sc_name, jjson, cfg.container_arch);
+    let cid, cerr = krun_rt::container_create(ep, sc_name, jjson, cfg.container_arch);
     if cerr.len > 0 { return -1, cerr; }
 
     {
-        let st_err = kiri::container_start(ep, cid);
+        let st_err = krun_rt::container_start(ep, cid);
         if st_err.len > 0 {
-            if !cfg.reuse_containers { kiri::container_remove(ep, cid, true, true); }
+            if !cfg.reuse_containers { krun_rt::container_remove(ep, cid, true, true); }
             return -1, str(st_err);
         }
     }
 
-    // Stream live container logs while running (poll-based deadline & cancel check)
-    var dst = wire_http::DockerStream { .. };
-    let lsock, lerr = kiri::container_open_logs_stream(ep, cid, dst);
+    // Poll KRun container status & stream incremental CRI log file bytes until exit/cancel/deadline
+    var log_path: u8[>..] = [];
+    {
+        let insp, ierr = krun_rt::container_inspect(ep, cid, p);
+        if ierr.len == 0 && insp >= 0 {
+            log_path.append(val::obj_get_str(p, insp, "LogPath"));
+        }
+    }
+    var log_off: i64 = 0;
+    var out_lbuf: u8[>..] = [];
+    var err_lbuf: u8[>..] = [];
     var abort_reason: u8[>..] = [];
-    if lerr.len == 0 && lsock > 0 {
-        var out_lbuf: u8[>..] = [];
-        var err_lbuf: u8[>..] = [];
-        var oc: u8[>..] = [];
-        var ec_chunk: u8[>..] = [];
-        loop {
-            let st = wire_http::read_docker_stream_poll(dst, oc, ec_chunk, 50);
-            if st == 1 {
+    var final_ec: i64 = -1;
+    var werr: u8[>..] = [];
+    loop {
+        if log_path.len > 0 {
+            var lraw: u8[>..] = [];
+            if read_file(log_path[..], lraw) && lraw.len > log_off {
+                var oc: u8[>..] = []; var ec_c: u8[>..] = [];
+                krun_rt::parse_cri_log_bytes(lraw[log_off..], oc, ec_c);
+                log_off = lraw.len;
                 if oc.len > 0 { commands::feed_stream_lines(p, lg, cstate, out_lbuf, oc); }
-                if ec_chunk.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, ec_chunk); }
-            } else if st == 0 {
-                break;
-            }
-            if !ignore_cancel && (is_cancelled() || (rc.cancel_slot >= 0 && cancel_slot_get(rc.cancel_slot))) {
-                abort_reason.append("cancelled");
-                break;
-            }
-            if deadline_ns > 0 && clock_ns() >= deadline_ns {
-                abort_reason.append("step timed out");
-                break;
+                if ec_c.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, ec_c); }
             }
         }
-        net::close(lsock);
-        commands::flush_stream_lines(p, lg, cstate, out_lbuf);
-        commands::flush_stream_lines(p, lg, cstate, err_lbuf);
+        let insp, ierr = krun_rt::container_inspect(ep, cid, p);
+        if ierr.len > 0 || insp < 0 {
+            werr = str(ierr);
+            break;
+        }
+        let st_obj = val::obj_get(p, insp, "State");
+        if st_obj >= 0 && !val::obj_get_bool(p, st_obj, "Running", true) {
+            final_ec = val::obj_get_int(p, st_obj, "ExitCode", 0);
+            break;
+        }
+        if !ignore_cancel && (is_cancelled() || (rc.cancel_slot >= 0 && cancel_slot_get(rc.cancel_slot))) {
+            abort_reason.append("cancelled");
+            break;
+        }
+        if deadline_ns > 0 && clock_ns() >= deadline_ns {
+            abort_reason.append("step timed out");
+            break;
+        }
+        sleep_ms(30);
     }
+    if log_path.len > 0 {
+        var lraw: u8[>..] = [];
+        if read_file(log_path[..], lraw) && lraw.len > log_off {
+            var oc: u8[>..] = []; var ec_c: u8[>..] = [];
+            krun_rt::parse_cri_log_bytes(lraw[log_off..], oc, ec_c);
+            if oc.len > 0 { commands::feed_stream_lines(p, lg, cstate, out_lbuf, oc); }
+            if ec_c.len > 0 { commands::feed_stream_lines(p, lg, cstate, err_lbuf, ec_c); }
+        }
+    }
+    commands::flush_stream_lines(p, lg, cstate, out_lbuf);
+    commands::flush_stream_lines(p, lg, cstate, err_lbuf);
 
     if abort_reason.len > 0 {
-        kiri::container_stop(ep, cid, 1);
+        krun_rt::container_stop(ep, cid, 1);
         if !cfg.reuse_containers {
-            kiri::container_remove(ep, cid, true, true);
+            krun_rt::container_remove(ep, cid, true, true);
         }
         return -1, abort_reason;
     }
-
-    let ec, werr = kiri::container_wait(ep, cid);
-    if lerr.len > 0 {
-        var so: u8[>..] = [];
-        var se: u8[>..] = [];
-        let _ = kiri::container_logs(ep, cid, so, se);
-        if so.len > 0 { commands::process_output(p, lg, cstate, so); }
-        if se.len > 0 { commands::process_output(p, lg, cstate, se); }
-    }
     if !cfg.reuse_containers {
-        kiri::container_remove(ep, cid, true, true);
+        krun_rt::container_remove(ep, cid, true, true);
     }
-    if werr.len > 0 { return -1, werr; }
-    return ec, str("");
+    if werr.len > 0 { abort_reason.append(werr[..]); return -1, abort_reason; }
+    return final_ec, abort_reason;
 }

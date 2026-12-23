@@ -66,6 +66,7 @@ fn discover_projects_json(db: const kboot_orm::Db&, base_dir: const u8[:], out: 
     var found: i32 = 0;
     if probe_repo_candidate(db, root[..], "kstudio", "kense-labs/kstudio", "Cargo.toml") { found += 1; }
     if probe_repo_candidate(db, root[..], "kcode", "kense-labs/kcode", "package.json") { found += 1; }
+    if probe_repo_candidate(db, root[..], "kchat", "kense-labs/kchat", "k.kcl") { found += 1; }
     if probe_repo_candidate(db, root[..], "kact", "kense-labs/kact", "k.kcl") { found += 1; }
     if probe_repo_candidate(db, root[..], "krun", "kense-labs/krun", "Cargo.toml") { found += 1; }
     if probe_repo_candidate(db, root[..], "kboot", "kense-labs/kboot", "k.kcl") { found += 1; }

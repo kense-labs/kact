@@ -227,7 +227,7 @@ fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
             return false;
         }
         var start_out: u8[>..] = [];
-        let sc = qemu_manager::start_vm(db, v.name[..], start_out);
+        let sc = qemu_manager::start_vm_opts(db, v.name[..], 0, true, 120, start_out);
         if sc != 200 {
             out_err.append(start_out[..]);
             return false;
@@ -366,7 +366,7 @@ fn dispatch_step(db: const kboot_orm::Db&, req: const ExecStepReq&, res: ExecSte
             return;
         }
         var start_out: u8[>..] = [];
-        let sc = qemu_manager::start_vm(db, v.name[..], start_out);
+        let sc = qemu_manager::start_vm_opts(db, v.name[..], 0, true, 120, start_out);
         if sc != 200 {
             res = ExecStepRes { exit_code: 1, err_msg: kboot_ddd::clip(start_out[..], 255), .. };
             build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", start_out[..]);

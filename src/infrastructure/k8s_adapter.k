@@ -4,7 +4,7 @@
 //   - Renders YAML / Helm / Kustomize manifests
 //   - Applies manifests cleanly against ./k3s (supports Deployment rolling-update PATCH!)
 //   - Watches Pod phase / IP, fetches logs, executes shell
-//   - Pure-K in-process TCP Port-Forward tunnel directly to K3s/Kiri Pod IP (zero SPDY overhead!)
+//   - Pure-K in-process TCP Port-Forward tunnel directly to K3s/KRun Pod IP (zero SPDY overhead!)
 
 namespace k8s_adapter;
 
@@ -474,7 +474,7 @@ fn fetch_pod_logs(kubectl_bin: const u8[:], kubeconfig: const u8[:], ns: const u
     return rc == 0;
 }
 
-// ---- Pure-K In-Process TCP Port-Forward Proxy (Direct to ./k3s / Kiri Pod IP!) ----
+// ---- Pure-K In-Process TCP Port-Forward Proxy (Direct to ./k3s / KRun Pod IP!) ----
 
 struct TcpForwardCfg {
     listen_fd: i64 = -1,

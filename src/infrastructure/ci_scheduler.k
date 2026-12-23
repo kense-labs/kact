@@ -2,7 +2,7 @@
 // Powers the `CI` Management Console in the kact :10350 Web Dashboard:
 //   - In-process GitHub Actions workflow & DAG introspection (via val/model/planner/schema)
 //   - Strict workflow schema validation
-//   - Background CI run execution (Host, Kiri container, or K3s Ephemeral Runner Pod)
+//   - Background CI run execution (Host, KRun container, or K3s Ephemeral Runner Pod)
 //   - Incremental SQLite WAL log streaming & cooperative cancellation
 //   - Multi-tenant K3s Ephemeral Runner Pool inspection & spawning
 
@@ -16,11 +16,11 @@ import kboot_orm;
 import src.val;
 import src.model;
 import src.planner;
-import src.kiri;
+import src.krun_rt;
 import .kcl_loader;
 import .k8s_adapter;
 import .k3s_admin;
-import .kiri_builder;
+import .krun_builder;
 import .state_store;
 import .ssh_runners;
 
@@ -121,8 +121,8 @@ fn query_overview_json(db: const kboot_orm::Db&, k3s_cfg: const k3s_admin::K3sTa
 
     var k3s_eff = k3s_admin::K3sTarget { .. };
     k3s_admin::resolve_live_target(k3s_cfg, k3s_eff);
-    var kiri_ep = kiri::Endpoint { .. };
-    let has_kiri = kiri_builder::detect_dev_endpoint("", kiri_ep);
+    var krun_ep = krun_rt::Endpoint { .. };
+    let has_krun = krun_builder::detect_dev_endpoint("", krun_ep);
     var kact_b: u8[>..] = [];
     let has_kact = discover_kact_bin(kact_b);
 
@@ -130,8 +130,8 @@ fn query_overview_json(db: const kboot_orm::Db&, k3s_cfg: const k3s_admin::K3sTa
     out.append("{\"baseDir\":"); jesc(out, base_dir);
     out.append(",\"workflowsDir\":"); jesc(out, wf_dir[..]);
     out.append(",\"parseError\":"); jesc(out, wf_err[..]);
-    out.append(",\"backends\":{\"host\":true,\"kiri\":");
-    out.append(if has_kiri { "true" } else { "false" });
+    out.append(",\"backends\":{\"host\":true,\"krun\":");
+    out.append(if has_krun { "true" } else { "false" });
     out.append(",\"k3s\":");
     out.append(if k3s_eff.kubeconfig.len > 0 && k3s_eff.kubectl_bin.len > 0 { "true" } else { "false" });
     out.append(",\"hasKactBin\":");
@@ -522,8 +522,8 @@ fn start_ci_run_json(db: const kboot_orm::Db&, db_path: const u8[:], k3s_cfg: co
         out.clear(); out.append("{\"ok\":false,\"error\":\"invalid event name\"}"); return 400;
     }
     let is_ssh = starts_with(eff_be, "ssh:");
-    if !is_ssh && eff_be != "host" && eff_be != "kiri" && eff_be != "k3s-pod" {
-        out.clear(); out.append("{\"ok\":false,\"error\":\"backend must be host, kiri, k3s-pod, or ssh:<runner>\"}"); return 400;
+    if !is_ssh && eff_be != "host" && eff_be != "krun" && eff_be != "k3s-pod" {
+        out.clear(); out.append("{\"ok\":false,\"error\":\"backend must be host, krun, k3s-pod, or ssh:<runner>\"}"); return 400;
     }
     if is_ssh && !k3s_admin::is_safe_k8s_name(eff_be[4..]) {
         out.clear(); out.append("{\"ok\":false,\"error\":\"invalid SSH runner name\"}"); return 400;
@@ -579,8 +579,8 @@ fn query_runners_json(k3s_cfg: const k3s_admin::K3sTarget&, ns: const u8[:], out
     }
     var t = k3s_admin::K3sTarget { .. };
     k3s_admin::resolve_live_target(k3s_cfg, t);
-    var kiri_ep = kiri::Endpoint { .. };
-    let has_kiri = kiri_builder::detect_dev_endpoint("", kiri_ep);
+    var krun_ep = krun_rt::Endpoint { .. };
+    let has_krun = krun_builder::detect_dev_endpoint("", krun_ep);
 
     var path: u8[>..] = [];
     if ns.len > 0 {
@@ -596,8 +596,8 @@ fn query_runners_json(k3s_cfg: const k3s_admin::K3sTarget&, ns: const u8[:], out
     out.clear();
     out.append("{\"ok\":true,\"local\":{\"host\":true,\"hasKactBin\":");
     out.append(if has_kact_bin { "true" } else { "false" });
-    out.append(",\"kiri\":");
-    out.append(if has_kiri { "true" } else { "false" });
+    out.append(",\"krun\":");
+    out.append(if has_krun { "true" } else { "false" });
     out.append("},\"k3sConnected\":");
     out.append(if k3s_ok { "true" } else { "false" });
     out.append(",\"pods\":");

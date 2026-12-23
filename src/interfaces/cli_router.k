@@ -13,7 +13,7 @@ import kboot_ddd;
 import kboot_orm;
 import kcli;
 import src.cli;
-import src.kiri;
+import src.krun_rt;
 import src.domain.workspace_ctx;
 import src.infrastructure.kcl_loader;
 import src.infrastructure.state_store;
@@ -24,7 +24,7 @@ import src.infrastructure.env_manager;
 import src.infrastructure.github_release;
 import src.infrastructure.git_diff;
 import src.infrastructure.executor;
-import src.infrastructure.kiri_builder;
+import src.infrastructure.krun_builder;
 import src.infrastructure.k8s_adapter;
 import src.application.dev_engine_service;
 import src.application.actions_service;
@@ -56,10 +56,10 @@ struct DevWorkspaceFlags {
     @kcli::Env("KACT_PORT")
     port: i32 = 10350,
 
-    @kcli::Flag("kiri-socket", "Kiri / Docker runtime Unix socket override")
+    @kcli::Flag("krun-socket", "KRun CRI v1 Unix socket override")
     @kcli::ValueName("PATH")
-    @kcli::Env("KIRI_SOCKET")
-    kiri_socket: u8[..255] = "",
+    @kcli::Env("KRUN_SOCKET")
+    krun_socket: u8[..255] = "",
 }
 
 struct DevConnFlags {
@@ -75,13 +75,13 @@ struct DevConnFlags {
 }
 
 struct DevRuntimeFlags {
-    @kcli::Flag("kiri-socket", "Kiri / Docker runtime Unix socket override")
+    @kcli::Flag("krun-socket", "KRun CRI v1 Unix socket override")
     @kcli::ValueName("PATH")
-    @kcli::Env("KIRI_SOCKET")
-    kiri_socket: u8[..255] = "",
+    @kcli::Env("KRUN_SOCKET")
+    krun_socket: u8[..255] = "",
 }
 
-@kcli::Command("up", "Start continuous KCL dev loop with file watch, Kiri Live Update, PortForward & :10350 Web UI.")
+@kcli::Command("up", "Start continuous KCL dev loop with file watch, KRun Live Update, PortForward & :10350 Web UI.")
 struct UpArgs {
     @kcli::Flag("no-stream", "Disable colored stdout log streaming")
     no_stream: bool = false,
@@ -188,7 +188,7 @@ struct WaitArgs {
     timeout: i32 = 0,
 }
 
-@kcli::Command("shell", "Execute a command inside a running resource's Kiri container.")
+@kcli::Command("shell", "Execute a command inside a running resource's KRun container.")
 struct ShellArgs {
     @kcli::Positional("RESOURCE", "Target resource name")
     resource: u8[..127] = "",
@@ -206,13 +206,13 @@ struct ArgsCmd {
     kv: u8[..127] = "",
 }
 
-@kcli::Command("docker-prune", "Prune dangling images from Kiri / Docker runtime.")
+@kcli::Command("docker-prune", "Prune dangling images from KRun CRI runtime.")
 struct DockerPruneArgs {
     @kcli::Skip
     _unused: bool = false,
 }
 
-@kcli::Command("doctor", "Inspect kact.kcl, Kiri socket, kubectl, and local K3s readiness.")
+@kcli::Command("doctor", "Inspect kact.kcl, KRun CRI socket, kubectl, and local K3s readiness.")
 struct DoctorArgs {
     @kcli::Flag("arg", "KCL arg overrides (key=val,key2=val2)")
     @kcli::ValueName("KV")
@@ -490,7 +490,7 @@ fn build_opts(ws_f: const DevWorkspaceFlags&, mode: const u8[:], stream: bool,
     var opts = dev_engine_service::EngineOptions {
         kcl_file: kboot_ddd::clip(ws_f.file[..], 255),
         work_dir: kboot_ddd::clip(ws_f.dir[..], 255),
-        kiri_socket: kboot_ddd::clip(ws_f.kiri_socket[..], 255),
+        krun_socket: kboot_ddd::clip(ws_f.krun_socket[..], 255),
         host: kboot_ddd::clip(ws_f.host[..], 63),
         port: ws_f.port,
         mode: kboot_ddd::clip(mode, 15),
@@ -549,8 +549,8 @@ fn run_up_or_ci(opts: const dev_engine_service::EngineOptions&) -> i32 {
         }
     }
 
-    var kiri_ep = kiri::Endpoint { .. };
-    let has_kiri = kiri_builder::detect_dev_endpoint(opts.kiri_socket[..], kiri_ep);
+    var krun_ep = krun_rt::Endpoint { .. };
+    let has_krun = krun_builder::detect_dev_endpoint(opts.krun_socket[..], krun_ep);
 
     // Open ACID SQLite WAL state store under `<base_dir>/.kact/dev_state.db`
     let db_path = kcl_loader::path_join_rel(base_dir, ".kact/dev_state.db");
@@ -573,7 +573,7 @@ fn run_up_or_ci(opts: const dev_engine_service::EngineOptions&) -> i32 {
     defer control_api::stop(api_srv);
 
     return dev_engine_service::run_dev_loop(db, opts, ws, kcl_path[..], base_dir,
-                                            kubectl_bin[..], kubeconfig[..], has_kiri, kiri_ep) as! i32;
+                                            kubectl_bin[..], kubeconfig[..], has_krun, krun_ep) as! i32;
 }
 
 fn inv_flag_bool(spec: const kcli::AppSpec&, inv: const kcli::Invocation&, name: const u8[:]) -> bool {
@@ -725,7 +725,7 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         if !kcli::bind_struct(spec, inv, rt) {
             return kcli::handle_builtin_or_error(spec, c, inv, false);
         }
-        return remote_client::cmd_docker_prune(rt.kiri_socket[..]) as! i32;
+        return remote_client::cmd_docker_prune(rt.krun_socket[..]) as! i32;
     }
     if cmd == ids.shell {
         var cn = DevConnFlags { .. };
@@ -734,7 +734,7 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         if !kcli::bind_struct(spec, inv, cn) || !kcli::bind_struct(spec, inv, rt) || !kcli::bind_struct(spec, inv, a) {
             return kcli::handle_builtin_or_error(spec, c, inv, false);
         }
-        return remote_client::cmd_shell(cn.host[..], cn.port, a.resource[..], a.cmd[..], rt.kiri_socket[..]) as! i32;
+        return remote_client::cmd_shell(cn.host[..], cn.port, a.resource[..], a.cmd[..], rt.krun_socket[..]) as! i32;
     }
     if cmd == ids.runner {
         var a = RunnerArgs { .. };

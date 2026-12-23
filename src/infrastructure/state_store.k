@@ -30,7 +30,7 @@ struct CiRunRecord {
     workflow: u8[..127] = "",
     job: u8[..63] = "",
     event: u8[..31] = "push",
-    backend: u8[..63] = "host",     // host | kiri | k3s-pod | ssh:<name>
+    backend: u8[..63] = "host",     // host | krun | k3s-pod | ssh:<name>
     tenant_ns: u8[..63] = "default",
     dryrun: bool = false,
     concurrency: i32 = 2,

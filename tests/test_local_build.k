@@ -30,7 +30,7 @@ import kact.src.infrastructure.k8s_adapter;
 import kact.src.infrastructure.k3s_admin;
 import kact.src.infrastructure.ci_scheduler;
 import kact.src.infrastructure.ssh_runners;
-import kact.src.infrastructure.kiri_builder;
+import kact.src.infrastructure.krun_builder;
 import kact.src.infrastructure.build_store;
 import kact.src.infrastructure.host_metrics;
 import kact.src.infrastructure.qemu_qmp;
@@ -692,6 +692,25 @@ fn test_v06_optimizations() {
                         "verify-win-pe ignores 3-char non-PE filenames in extracted archives");
         }
     }
+
+    // 5. Deterministic Linux VM MAC resolution (netplan MAC matching for imported VMs & <vm_dir>/mac override)
+    var mac_buf: u8[>..] = [];
+    let vm_arm = build_store::QemuVmRecord { name: "krun-arm64", .. };
+    assert_true(qemu_manager::resolve_linux_vm_mac(vm_arm, mac_buf) && mac_buf[..] == "52:54:00:ac:64:01", "krun-arm64 deterministic MAC");
+    let vm_amd = build_store::QemuVmRecord { name: "krun-amd64", .. };
+    assert_true(qemu_manager::resolve_linux_vm_mac(vm_amd, mac_buf) && mac_buf[..] == "52:54:00:ac:64:02", "krun-amd64 deterministic MAC");
+    let mac_dir = str(tmp[..], "/mac_vm");
+    let _ = make_dir(mac_dir[..]);
+    assert_true(write_file(str(mac_dir[..], "/mac")[..], "52:54:00:aa:bb:cc\n"), "write custom mac file");
+    let vm_custom = build_store::QemuVmRecord { name: "custom-lin", vm_dir: kboot_ddd::clip(mac_dir[..], 255), .. };
+    assert_true(qemu_manager::resolve_linux_vm_mac(vm_custom, mac_buf) && mac_buf[..] == "52:54:00:aa:bb:cc", "custom <vm_dir>/mac override");
+    assert_true(write_file(str(mac_dir[..], "/mac")[..], "not-a-mac"), "write invalid mac file");
+    assert_true(!qemu_manager::resolve_linux_vm_mac(vm_custom, mac_buf), "invalid <vm_dir>/mac rejected");
+    assert_true(write_file(str(mac_dir[..], "/user-data")[..], "#cloud-config\nusers:\n  - name: roylin\n"), "write user-data");
+    var user_buf: u8[>..] = [];
+    qemu_manager::default_vm_ssh_user(vm_custom, "", user_buf);
+    assert_true(user_buf[..] == "roylin", "default_vm_ssh_user parses cloud-init user-data");
+    assert_true(build_config::map_job_key_to_gha_alias("package-linux-arm64") == "linux-arm64-verify", "package-linux-arm64 GHA alias");
 
     print("[PASS] v0.6 optimizations (cloudimg+SSH+seed, macOS RAM guard, hash decouple, rm/gc/logs, rust-cross probe, init-windows & verify-win-pe)");
 }

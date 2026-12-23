@@ -10,7 +10,7 @@ import kboot_ddd;
 let KIND_LOCAL_NATIVE: i32   = 1;
 let KIND_QEMU_VM: i32        = 2;
 let KIND_SSH_REMOTE: i32     = 3;
-let KIND_KIRI_CONTAINER: i32 = 4;
+let KIND_KRUN_CONTAINER: i32 = 4;
 let KIND_CROSS_BRIDGE: i32   = 5;
 
 let ACCEL_NATIVE: i32    = 1;
@@ -145,7 +145,7 @@ fn kind_name(kind: i32) -> const u8[:] {
     if kind == KIND_LOCAL_NATIVE { return "local_native"; }
     if kind == KIND_QEMU_VM { return "qemu_vm"; }
     if kind == KIND_SSH_REMOTE { return "ssh_remote"; }
-    if kind == KIND_KIRI_CONTAINER { return "kiri_container"; }
+    if kind == KIND_KRUN_CONTAINER { return "krun_container"; }
     if kind == KIND_CROSS_BRIDGE { return "cross_bridge"; }
     return "unknown";
 }

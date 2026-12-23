@@ -76,9 +76,15 @@ fn plan_cross_platform_jobs(db: const kboot_orm::Db&, run_id: i64, targets_csv: 
         created += 1;
     }
     if has_target_in_csv(targets_csv, "linux-arm64") {
-        let j = build_store::BuildJobRecord { run_id: run_id, job_key: "build-linux-arm64", target_id: "linux-arm64", stage: 0, runner_id: "krun-arm64", needs_csv: "", status: "pending", .. };
+        resolve_route_runners(bcfg, "linux-arm64", "krun-arm64", "krun-arm64", cr, vr);
+        let j = build_store::BuildJobRecord { run_id: run_id, job_key: "build-linux-arm64", target_id: "linux-arm64", stage: 0, runner_id: cr, needs_csv: "", status: "pending", .. };
         if build_store::create_build_job(db, j) <= 0 { return -1; }
         created += 1;
+        if vr[..] != cr[..] {
+            let j1 = build_store::BuildJobRecord { run_id: run_id, job_key: "package-linux-arm64", target_id: "linux-arm64", stage: 1, runner_id: vr, needs_csv: "build-linux-arm64", status: "pending", .. };
+            if build_store::create_build_job(db, j1) <= 0 { return -1; }
+            created += 1;
+        }
     }
     if has_target_in_csv(targets_csv, "linux-x64") {
         resolve_route_runners(bcfg, "linux-x64", "krun-arm64", "krun-amd64", cr, vr);

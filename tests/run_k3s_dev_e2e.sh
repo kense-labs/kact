@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Comprehensive 14-Stage x N-Run Live End-to-End Integration Suite:
-#   kact Pure-K Dev Engine (kact.kcl) + Pure-K ./k3s + Kiri Live Update + Pure-K Port-Forward + :10350 Control API & Web UI
+#   kact Pure-K Dev Engine (kact.kcl) + Pure-K ./k3s + KRun Live Update + Pure-K Port-Forward + :10350 Control API & Web UI
 set -euo pipefail
 
 KACT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -267,16 +267,16 @@ KCL
     echo "$DOC_OUT" | grep -F "resources=3" >/dev/null
     echo "$DOC_OUT" | grep -F "[OK]   kubectl:" >/dev/null
     echo "$DOC_OUT" | grep -F "[OK]   kubeconfig:" >/dev/null
-    echo "  [OK] Stage  4/14: kact doctor verified kact.kcl (3 resources), Kiri socket, kubectl & ./k3s kubeconfig"
+    echo "  [OK] Stage  4/14: kact doctor verified kact.kcl (3 resources), KRun CRI socket, kubectl & ./k3s kubeconfig"
 
-    # Stage 5: Launch `kact up` -> Kiri build + multi-doc YAML deploy to ./k3s + local serve_cmd + DAG smoke-check + `kact wait`
+    # Stage 5: Launch `kact up` -> KRun build + multi-doc YAML deploy to ./k3s + local serve_cmd + DAG smoke-check + `kact wait`
     "$KACT_BIN" up -f "$PROJ/kact.kcl" --port "$CTRL_PORT" --poll-ms 150 --arg env=staging >"$TMPDIR/kact-up.log" 2>&1 &
     CUR_UP_PID=$!
     "$KACT_BIN" wait --port "$CTRL_PORT" --timeout 45 >/dev/null || { cat "$TMPDIR/kact-up.log"; exit 1; }
     # Verify ConfigMap + Service + Deployment all applied in ./k3s
     curl -sf --cacert "$K3S_DATA/tls/server-ca.crt" -H "Authorization: Bearer $TOKEN" \
         "https://127.0.0.1:${K3S_PORT}/api/v1/namespaces/default/configmaps/web-cfg" | grep -F "kact-dev" >/dev/null
-    echo "  [OK] Stage  5/14: kact up built via Kiri, applied Deployment+Service+ConfigMap to ./k3s & kact wait Ready"
+    echo "  [OK] Stage  5/14: kact up built via KRun, applied Deployment+Service+ConfigMap to ./k3s & kact wait Ready"
 
     # Stage 6: Control API endpoints + Web Dashboard + CLI get (table & -o json) / describe / logs / dump
     curl -sf "http://127.0.0.1:${CTRL_PORT}/" | grep -F "kact dev dashboard" >/dev/null
@@ -339,7 +339,7 @@ KCL
     }
     echo "  [OK] Stage  9/14: Ignored glob (**/*_test.go) produced 0 spurious rebuilds"
 
-    # Stage 10: `fall_back_on` (Dockerfile edit) -> Full Kiri rebuild + ./k3s Deployment rolling update
+    # Stage 10: `fall_back_on` (Dockerfile edit) -> Full KRun rebuild + ./k3s Deployment rolling update
     sleep 1.1
     printf '# fallback trigger run %s\n' "$RUN_IDX" >> "$PROJ/app/Dockerfile"
     local BCNT_MODE=""
@@ -350,7 +350,7 @@ KCL
     done
     echo "$BCNT_MODE" | grep -F " full" >/dev/null || { cat "$TMPDIR/kact-up.log"; echo "FAIL: fall_back_on full rebuild failed ($BCNT_MODE)"; exit 1; }
     "$KACT_BIN" wait web --port "$CTRL_PORT" --timeout 30 >/dev/null
-    echo "  [OK] Stage 10/14: fall_back_on triggered full Kiri rebuild & ./k3s rolling update ($BCNT_MODE)"
+    echo "  [OK] Stage 10/14: fall_back_on triggered full KRun rebuild & ./k3s rolling update ($BCNT_MODE)"
 
     # Stage 11: Remote control: `args` hot-reload, `trigger --force`, `logs`, `disable` (verifies PF closed) -> `enable` -> `wait` (PF restored)
     local BCNT_PRE_CTRL
@@ -393,7 +393,7 @@ KCL
 
     # Stage 12: `kact docker-prune`
     "$KACT_BIN" docker-prune >/dev/null
-    echo "  [OK] Stage 12/14: kact docker-prune executed cleanly via Kiri"
+    echo "  [OK] Stage 12/14: kact docker-prune executed cleanly via KRun"
 
     # Stage 13: Stop `up`, run `kact ci` positive (exit 0) AND negative (exit 1)
     "$KACT_BIN" down -f "$PROJ/kact.kcl" --port "$CTRL_PORT" >/dev/null

@@ -44,7 +44,7 @@ flowchart TB
         QEMU["qemu_manager.k & qemu_qmp.k (QMP JSON + swtpm + UEFI + ssh/cp/logs/rm)"]
         VMIAC["vm_iac.k & vm_spec_store.k (cloudimg Mirrors + seed.iso + 3-Layer CoW + GC + Win PE)"]
         EXEC["executor.k (Host Native + UTF-8 Locale + QEMU SSH + Remote)"]
-        CONT["kiri_builder.k (OCI Container Executor)"]
+        CONT["krun_builder.k (KRun CRI OCI Container Executor)"]
         ENV["env_manager.k (Toolchain Probe Profiles + PATH Conflict + Shared Cache)"]
         STORE["build_store.k (~/.kact/build.db WAL)"]
         METRICS["host_metrics.k (macOS vm_stat Reclaimable + vm_pressure_level + df)"]
@@ -115,7 +115,7 @@ flowchart TB
 let EXEC_LOCAL_NATIVE: i32 = 1;  // 本机 macOS/Linux/Windows 原生进程（默认注入 UTF-8 Locale）
 let EXEC_QEMU_VM: i32      = 2;  // 本机托管 QEMU 虚拟机（自动管理生命周期 + SSH/QMP）
 let EXEC_SSH_REMOTE: i32   = 3;  // 外部或跳板 SSH 构建节点（复用 ssh_runners.k）
-let EXEC_CONTAINER: i32    = 4;  // 本地容器运行时 OCI 容器（复用 kiri_builder.k）
+let EXEC_CONTAINER: i32    = 4;  // 本地容器运行时 OCI 容器（复用 krun_builder.k）
 let EXEC_CROSS_BRIDGE: i32  = 5;  // 组合执行器：Stage A 交叉编译节点 + Stage B 目标验证节点
 
 struct RunnerCapabilities {

@@ -8,7 +8,8 @@ import .tar;
 import .model;
 import .planner;
 import .expr;
-import .kiri;
+import .krun_rt;
+import .infrastructure.krun_builder;
 import .git_repo;
 import .logger;
 import .commands;
@@ -605,7 +606,7 @@ fn exec_step_run(p: val::Pool&, ms: const model::Store&, cfg: const runner_env::
     let shell_tmpl = model::step_shell_command(eff_shell, def_shell);
     var cmdline: u8[>..] = [];
     val::replace_all(shell_tmpl, "{0}", script_path, cmdline);
-    let cmd_arr = kiri::split_shell_words(p, cmdline);
+    let cmd_arr = krun_rt::split_shell_words(p, cmdline);
 
     runner_env::apply_extra_path(p, rs, ctx_id, senv);
 
@@ -649,7 +650,7 @@ fn exec_step_docker_url(p: val::Pool&, ms: const model::Store&, cfg: const runne
         let raw_args = str(val::obj_get_str(p, step.raw_with, "args"));
         if raw_args.len > 0 {
             let ia, _ = expr::interpolate(p, ec_eval, raw_args);
-            cmd_arr = kiri::split_shell_words(p, ia);
+            cmd_arr = krun_rt::split_shell_words(p, ia);
         }
         let raw_ep = str(val::obj_get_str(p, step.raw_with, "entrypoint"));
         if raw_ep.len > 0 {
@@ -707,9 +708,9 @@ fn exec_action_as_docker(p: val::Pool&, ms: const model::Store&, cfg: const runn
         force_pull_img = cfg.force_pull;
     } else {
         // Build from Dockerfile
-        let derr = runner_env::ensure_kiri_ep(cfg, rs.envs[rc.env_id]);
+        let derr = runner_env::ensure_krun_ep(cfg, rs.envs[rc.env_id]);
         if derr.len > 0 { return derr; }
-        let dep = rs.envs[rc.env_id].kiri_ep;
+        let dep = rs.envs[rc.env_id].krun_ep;
 
         // Image tag matching act: `act-<sanitized>-dockeraction:latest`
         var san: u8[>..] = [];
@@ -731,29 +732,29 @@ fn exec_action_as_docker(p: val::Pool&, ms: const model::Store&, cfg: const runn
         let host_ctx = if ctx_dir_rel == "." || ctx_dir_rel.len == 0 { str(full_loc) } else { val::path_join(full_loc, ctx_dir_rel) };
         let cont_ctx = if ctx_dir_rel == "." || ctx_dir_rel.len == 0 { str(cont_dir) } else { val::path_join(cont_dir, ctx_dir_rel) };
 
-        let any_ex = kiri::image_exists(dep, image, "any");
-        let arch_ex = kiri::image_exists(dep, image, cfg.container_arch);
+        let any_ex = krun_rt::image_exists(dep, image, "any");
+        let arch_ex = krun_rt::image_exists(dep, image, cfg.container_arch);
         if any_ex && !arch_ex {
-            let _ = kiri::image_remove(dep, image, true);
+            let _ = krun_rt::image_remove(dep, image, true);
         }
         if !arch_ex || cfg.force_rebuild {
-            logger::info(lg, str("  🐳  kiri build -t ", image, " ", host_ctx));
+            logger::info(lg, str("  🐳  krun build -t ", image, " ", host_ctx));
             var build_tar: u8[>..] = [];
             if is_local && !rs.envs[rc.env_id].is_host {
-                let gerr = kiri::container_get_archive(dep, val::sget(p, rs.envs[rc.env_id].container_id), str(cont_ctx, "/."), build_tar);
+                let gerr = krun_rt::container_get_archive(dep, val::sget(p, rs.envs[rc.env_id].container_id), str(cont_ctx, "/."), build_tar);
                 if gerr.len > 0 {
                     // Fallback to packing host directory if workspace not copied yet
                     build_tar.clear();
                     if !tar::pack_dir(host_ctx, "", false, false, build_tar) {
-                        return str("failed to pack kiri build context: ", host_ctx);
+                        return str("failed to pack krun build context: ", host_ctx);
                     }
                 }
             } else {
                 if !tar::pack_dir(host_ctx, "", false, false, build_tar) {
-                    return str("failed to pack kiri build context: ", host_ctx);
+                    return str("failed to pack krun build context: ", host_ctx);
                 }
             }
-            let berr = kiri::image_build(dep, build_tar, image, df_name, cfg.container_arch, cfg.force_pull);
+            let berr = krun_builder::image_build_oci(dep, build_tar, image, df_name, cfg.container_arch, cfg.force_pull);
             if berr.len > 0 { return berr; }
         }
     }
@@ -765,7 +766,7 @@ fn exec_action_as_docker(p: val::Pool&, ms: const model::Store&, cfg: const runn
         let wargs = str(val::obj_get_str(p, step.raw_with, "args"));
         if wargs.len > 0 {
             let ia, _ = expr::interpolate(p, ec_eval, wargs);
-            cmd_arr = kiri::split_shell_words(p, ia);
+            cmd_arr = krun_rt::split_shell_words(p, ia);
         }
     }
     if cmd_arr < 0 && action.raw_args >= 0 && p.vals[action.raw_args].kind == val::KIND_ARR {
@@ -823,7 +824,7 @@ fn exec_action_as_docker(p: val::Pool&, ms: const model::Store&, cfg: const runn
         let wep = str(val::obj_get_str(p, step.raw_with, ep_key));
         if wep.len > 0 {
             let iep, _ = expr::interpolate(p, ec_eval, wep);
-            ep_arr = kiri::split_shell_words(p, iep);
+            ep_arr = krun_rt::split_shell_words(p, iep);
         }
     }
     if ep_arr < 0 {
@@ -831,7 +832,7 @@ fn exec_action_as_docker(p: val::Pool&, ms: const model::Store&, cfg: const runn
                   else if ep_kind == STAGE_POST { val::sget(p, action.post_entrypoint) }
                   else { val::sget(p, action.entrypoint) };
         if aep.len > 0 {
-            ep_arr = kiri::split_shell_words(p, aep);
+            ep_arr = krun_rt::split_shell_words(p, aep);
         }
     }
 

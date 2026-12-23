@@ -18,7 +18,7 @@ import kact.src.infrastructure.k8s_adapter;
 import kact.src.infrastructure.k3s_admin;
 import kact.src.infrastructure.ci_scheduler;
 import kact.src.infrastructure.ssh_runners;
-import kact.src.infrastructure.kiri_builder;
+import kact.src.infrastructure.krun_builder;
 import kact.src.interfaces.control_api;
 import kact.src.interfaces.remote_client;
 import kact.src.application.dev_engine_service;
@@ -195,7 +195,7 @@ fn main() {
     assert_true(dk[..] == "Deployment" && dn[..] == "web-dep" && dns[..] == "prod" && dcn[..] == "app-ctr" && dimg[..] == "localhost:5000/myapp:v1", "inspect_yaml_doc_meta extracts container name and strips comments/quotes");
     var timg = workspace_ctx::ImageSpec { name: "app", ref: "localhost:5000/myapp:latest", .. };
     var out_tag: u8[>..] = [];
-    kiri_builder::compute_image_tag(timg, "payload", "", out_tag);
+    krun_builder::compute_image_tag(timg, "payload", "", out_tag);
     assert_true(starts_with(out_tag[..], "localhost:5000/myapp:kact-") && find(out_tag[..], ":latest:") < 0, "compute_image_tag strips existing :tag");
 
     // 4g. replace_workspace updates DevWorkspace root fields cleanly (kact args reload path)
