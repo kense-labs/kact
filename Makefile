@@ -54,9 +54,12 @@ test-local-build: lock audit build/kact
 	$(K) build --offline --locked tests/test_git_diff.k -O2 -o build/test_git_diff
 	build/test_git_diff
 
-.PHONY: e2e-stack
+.PHONY: e2e-stack e2e-diff
 e2e-stack: build/kact
 	$(PYTHON) -B tests/stack_platform_e2e.py
+
+e2e-diff: build/kact
+	node tests/e2e_diff_unified.mjs
 
 e2e-k3s: build/kact
 	bash tests/run_k3s_dev_e2e.sh
