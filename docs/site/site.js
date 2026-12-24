@@ -841,4 +841,49 @@ kact release stage --project kstudio --tag v0.3.32 --stage-dir ./dist`,
       if (backdrop?.classList.contains("is-open")) closeCmdk(); else openCmdk();
     } else if (e.key === "Escape") { closeMenus(); closeCmdk(); }
   });
+
+  /* ---------- 11. Documentation Table Scroll Affordance ---------- */
+  (() => {
+    const hintText = isZh ? "左右滚动查看完整表格 ↔" : "Scroll horizontally to view full table ↔";
+    document.querySelectorAll(".doc-body table").forEach((tbl) => {
+      let wrap = tbl.parentElement;
+      if (!wrap || !wrap.classList.contains("table-wrap")) {
+        wrap = document.createElement("div");
+        wrap.className = "table-wrap";
+        tbl.parentNode.insertBefore(wrap, tbl);
+        wrap.appendChild(tbl);
+      }
+      if (wrap.dataset.kTableEnhanced === "1") return;
+      wrap.dataset.kTableEnhanced = "1";
+      let box = wrap.parentElement;
+      if (!box || !box.classList.contains("table-box")) {
+        box = document.createElement("div");
+        box.className = "table-box";
+        wrap.parentNode.insertBefore(box, wrap);
+        box.appendChild(wrap);
+      }
+      const hint = document.createElement("div");
+      hint.className = "table-scroll-hint";
+      hint.setAttribute("aria-hidden", "true");
+      hint.textContent = hintText;
+      hint.hidden = true;
+      box.insertBefore(hint, wrap);
+      const syncScroll = () => {
+        const maxScroll = wrap.scrollWidth - wrap.clientWidth;
+        const scrollable = maxScroll > 2;
+        hint.hidden = !scrollable;
+        wrap.classList.toggle("can-scroll-left", scrollable && wrap.scrollLeft > 2);
+        wrap.classList.toggle("can-scroll-right", scrollable && wrap.scrollLeft < maxScroll - 2);
+      };
+      wrap.addEventListener("scroll", syncScroll, { passive: true });
+      if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(syncScroll);
+        ro.observe(wrap);
+        ro.observe(tbl);
+      } else {
+        window.addEventListener("resize", syncScroll, { passive: true });
+      }
+      syncScroll();
+    });
+  })();
 })();

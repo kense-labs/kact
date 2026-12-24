@@ -168,6 +168,112 @@ def is_table_sep(line: str) -> bool:
     return bool(cells) and all(re.match(r"^:?-{2,}:?$", c) for c in cells)
 
 
+_TBL_NUM_RE = re.compile(
+    r"^[~≈<>≤≥±+\-–—]?\s*(?:0x[0-9a-fA-F]+|v?\d[\d,_.]*(?:\s*[-–—/×x]\s*\d[\d,_.]*)?)"
+    r"(?:\s*(?:%|ms|µs|us|ns|s|min|h|d|B|KB|KiB|MB|MiB|GB|GiB|TB|bps|KB/s|MB/s|GB/s|ops/s|req/s|RPS|QPS|Hz|MHz|GHz|×|x|pt|px|rem|条|个|项|次|行|核|包|套|章|卷|层|级|年|天|小时|分钟|秒))?$"
+)
+_TBL_NEUTRAL_RE = re.compile(r"^[-–—/·•\s]*$|^(?:N/A|n/a|TBD|None|无)$")
+
+
+def _tbl_visual_len(cell_html: str) -> tuple[float, str]:
+    t = html.unescape(re.sub(r"<[^>]+>", "", cell_html))
+    t = re.sub(r"\s+", " ", t).strip()
+    n = 0.0
+    for ch in t:
+        n += 1.85 if (ord(ch) > 127 and ch not in "·•—–×±≤≥≈→←↔✓✗⚠✅❌") else 1.0
+    return n, t
+
+
+def _tbl_pct_val(vals: list[float], q: float) -> float:
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    return s[min(len(s) - 1, int(round((len(s) - 1) * q)))]
+
+
+def render_optimized_table(headers: list[str], rows: list[list[str]], in_docs_dir: bool) -> str:
+    th_cells = [render_inline(h, in_docs_dir) for h in headers]
+    body_cells = [[render_inline(c, in_docs_dir) for c in r] for r in rows]
+    ncols = max([len(th_cells)] + [len(r) for r in body_cells]) if th_cells or body_cells else 0
+    if ncols < 2:
+        th_html = "".join(f"<th>{c}</th>" for c in th_cells)
+        body_html = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in body_cells)
+        return f'<div class="table-wrap"><table><thead><tr>{th_html}</tr></thead><tbody>{body_html}</tbody></table></div>'
+
+    cols: list[tuple[str, float, float]] = []
+    for ci in range(ncols):
+        hdr_w = _tbl_visual_len(th_cells[ci])[0] if ci < len(th_cells) else 0.0
+        body_lens: list[float] = []
+        num_hits = 0
+        non_neutral = 0
+        for r in body_cells:
+            if ci >= len(r):
+                continue
+            w, txt = _tbl_visual_len(r[ci])
+            body_lens.append(w)
+            if not _TBL_NEUTRAL_RE.match(txt):
+                non_neutral += 1
+                if _TBL_NUM_RE.match(txt):
+                    num_hits += 1
+        max_w = max(body_lens) if body_lens else 0.0
+        p75_w = _tbl_pct_val(body_lens, 0.75)
+        is_num = non_neutral >= 2 and (num_hits / non_neutral) >= 0.80 and hdr_w <= 22.0
+        hdr_px = min(180.0, hdr_w * 8.2 + 34.0)
+        if is_num:
+            cls = "col-num"
+            min_px = max(88.0, hdr_px, min(158.0, max_w * 7.6 + 34.0))
+            grow = 0.05
+        elif max_w <= 16.0 and hdr_w <= 16.0:
+            cls = "col-compact" if (max_w <= 14.0 and hdr_w <= 14.0) else ""
+            min_px = max(88.0, hdr_px, min(152.0, max_w * 7.6 + 34.0))
+            grow = 0.08 if cls else 0.16
+        elif p75_w <= 34.0:
+            cls = ""
+            rep = max(hdr_w, 0.75 * p75_w + 0.25 * max_w)
+            min_px = max(124.0, hdr_px, min(168.0, min(rep, 26.0) * 5.8 + 26.0))
+            grow = max(0.35, min(1.3, (rep / 24.0) ** 0.75))
+        else:
+            cls = ""
+            rep = max(hdr_w, 0.80 * p75_w + 0.20 * max_w)
+            min_px = max(172.0, hdr_px, min(220.0, 145.0 + min(rep, 120.0) * 0.50))
+            grow = max(1.5, min(6.0, 1.0 + ((max(rep, 25.0) - 24.0) ** 0.72) * 0.24))
+        cols.append((cls, min_px, grow))
+
+    sum_min = sum(c[1] for c in cols)
+    ref_w = max(800.0, sum_min)
+    surplus = max(0.0, ref_w - sum_min)
+    tot_grow = sum(c[2] for c in cols) or 1.0
+    widths_px = [c[1] + surplus * (c[2] / tot_grow) for c in cols]
+    tot_px = sum(widths_px)
+    pcts = [round(w / tot_px * 100.0, 1) for w in widths_px]
+    diff = round(100.0 - sum(pcts), 1)
+    idx_max = max(range(ncols), key=lambda i: pcts[i])
+    pcts[idx_max] = round(pcts[idx_max] + diff, 1)
+    tbl_min = round(min(sum_min, 1280.0))
+
+    colgroup = "<colgroup>" + "".join(
+        f'<col style="width:{pcts[i]}%"' + (f' class="{cols[i][0]}"' if cols[i][0] else "") + ">"
+        for i in range(ncols)
+    ) + "</colgroup>"
+    th_html = "".join(
+        f'<th class="{cols[i][0]}">{c}</th>' if (i < len(cols) and cols[i][0]) else f"<th>{c}</th>"
+        for i, c in enumerate(th_cells)
+    )
+    body_html = "".join(
+        "<tr>" + "".join(
+            f'<td class="{cols[i][0]}">{c}</td>' if (i < len(cols) and cols[i][0]) else f"<td>{c}</td>"
+            for i, c in enumerate(r)
+        ) + "</tr>"
+        for r in body_cells
+    )
+    return (
+        f'<div class="table-wrap">'
+        f'<table data-cols="{ncols}" style="--tbl-min-w:{tbl_min}px">'
+        f"{colgroup}<thead><tr>{th_html}</tr></thead><tbody>{body_html}</tbody>"
+        f"</table></div>"
+    )
+
+
 def split_table_row(line: str) -> list[str]:
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
@@ -340,12 +446,7 @@ def markdown_to_html(md_text: str, in_docs_dir: bool = True, is_zh: bool = True)
             while i < n and lines[i].strip() and "|" in lines[i]:
                 rows.append(split_table_row(lines[i]))
                 i += 1
-            th_html = "".join(f"<th>{render_inline(h, in_docs_dir)}</th>" for h in headers)
-            body_html = "".join(
-                "<tr>" + "".join(f"<td>{render_inline(c, in_docs_dir)}</td>" for c in r) + "</tr>"
-                for r in rows
-            )
-            out.append(f'<div class="table-wrap"><table><thead><tr>{th_html}</tr></thead><tbody>{body_html}</tbody></table></div>')
+            out.append(render_optimized_table(headers, rows, in_docs_dir))
             continue
 
         if stripped.startswith(">"):
