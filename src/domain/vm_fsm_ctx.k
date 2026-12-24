@@ -43,11 +43,15 @@ fn state_name(st: i32) -> const u8[:] {
     return "error";
 }
 
-fn can_start(vm: const VmFsmState&) -> bool {
+fn can_start(vm: const VmFsmState&) -> bool
+    ensures exact: result == (vm.state == 2 || vm.state == 0 || vm.state == 8)
+{
     return vm.state == VM_STOPPED || vm.state == VM_CREATED || vm.state == VM_ERROR;
 }
 
-fn transition_start(vm: VmFsmState&) -> bool {
+fn transition_start(vm: VmFsmState&) -> bool
+    ensures started_live: (!result) || (vm.state == 3 && vm.pid_alive && vm.active_leases == 0 && vm.swtpm_running == vm.requires_tpm)
+{
     if !can_start(vm) { return false; }
     vm.state = VM_STARTING;
     vm.active_leases = 0;
@@ -57,7 +61,9 @@ fn transition_start(vm: VmFsmState&) -> bool {
     return true;
 }
 
-fn transition_ready(vm: VmFsmState&, now_ms: i64) -> bool {
+fn transition_ready(vm: VmFsmState&, now_ms: i64) -> bool
+    ensures ready_state: (!result) || (vm.state == 4 && vm.active_leases == 0 && vm.idle_since_ms == now_ms)
+{
     if vm.state != VM_STARTING || !vm.pid_alive { return false; }
     vm.state = VM_READY;
     vm.active_leases = 0;
@@ -65,7 +71,10 @@ fn transition_ready(vm: VmFsmState&, now_ms: i64) -> bool {
     return true;
 }
 
-fn acquire_lease(vm: VmFsmState&) -> bool {
+fn acquire_lease(vm: VmFsmState&) -> bool
+    requires non_neg_leases: vm.active_leases >= 0 && vm.active_leases < 1000000
+    ensures busy_on_acquire: (!result) || (vm.state == 5 && vm.active_leases > 0 && vm.pid_alive)
+{
     if (vm.state != VM_READY && vm.state != VM_BUSY) || !vm.pid_alive { return false; }
     vm.active_leases += 1;
     vm.state = VM_BUSY;
@@ -73,7 +82,10 @@ fn acquire_lease(vm: VmFsmState&) -> bool {
     return true;
 }
 
-fn release_lease(vm: VmFsmState&, now_ms: i64) -> bool {
+fn release_lease(vm: VmFsmState&, now_ms: i64) -> bool
+    requires non_neg_leases: vm.active_leases >= 0
+    ensures stays_non_neg: vm.active_leases >= 0
+{
     if vm.active_leases <= 0 { return false; }
     vm.active_leases -= 1;
     if vm.active_leases == 0 && vm.state == VM_BUSY {
@@ -83,13 +95,20 @@ fn release_lease(vm: VmFsmState&, now_ms: i64) -> bool {
     return true;
 }
 
-fn should_idle_shutdown(vm: const VmFsmState&, now_ms: i64, idle_timeout_ms: i64) -> bool {
+fn should_idle_shutdown(vm: const VmFsmState&, now_ms: i64, idle_timeout_ms: i64) -> bool
+    requires non_neg_times: now_ms >= 0 && vm.idle_since_ms >= 0
+    ensures never_while_leased: (!result) || (vm.state == 4 && vm.active_leases == 0 && idle_timeout_ms > 0)
+{
     if vm.state != VM_READY || vm.active_leases != 0 || idle_timeout_ms <= 0 { return false; }
     if vm.idle_since_ms <= 0 || now_ms < vm.idle_since_ms { return false; }
     return (now_ms - vm.idle_since_ms) >= idle_timeout_ms;
 }
 
-fn transition_stop_begin(vm: VmFsmState&, force: bool) -> bool {
+fn transition_stop_begin(vm: VmFsmState&, force: bool) -> bool
+    requires non_neg_leases: vm.active_leases >= 0
+    ensures stopping_state: (!result) || (vm.state == 6)
+    ensures graceful_respects_leases: (!result) || force || (vm.active_leases == 0)
+{
     if vm.state == VM_STOPPED || vm.state == VM_CREATED { return false; }
     if !force && vm.active_leases > 0 { return false; }
     vm.state = VM_STOPPING;
@@ -97,7 +116,9 @@ fn transition_stop_begin(vm: VmFsmState&, force: bool) -> bool {
     return true;
 }
 
-fn transition_stopped(vm: VmFsmState&) {
+fn transition_stopped(vm: VmFsmState&)
+    ensures halted_clean: vm.state == 2 && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running
+{
     vm.state = VM_STOPPED;
     vm.active_leases = 0;
     vm.pid_alive = false;
@@ -105,7 +126,9 @@ fn transition_stopped(vm: VmFsmState&) {
     vm.idle_since_ms = 0;
 }
 
-fn transition_crash(vm: VmFsmState&) {
+fn transition_crash(vm: VmFsmState&)
+    ensures crashed_clean: vm.state == 8 && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running
+{
     vm.state = VM_ERROR;
     vm.active_leases = 0;
     vm.pid_alive = false;
@@ -113,7 +136,9 @@ fn transition_crash(vm: VmFsmState&) {
     vm.idle_since_ms = 0;
 }
 
-fn can_snapshot(vm: const VmFsmState&) -> bool {
+fn can_snapshot(vm: const VmFsmState&) -> bool
+    ensures exact_offline: result == (vm.state == 2 && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running)
+{
     return vm.state == VM_STOPPED && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running;
 }
 

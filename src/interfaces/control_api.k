@@ -251,19 +251,46 @@ fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
     }
 }
 
-fn serve_unified_html(fd: i64, init_mode: const u8[:]) {
-    var html: u8[>..] = [];
-    web_build_console::render_html(html);
-    let head_idx = find(html[..], "</head>");
-    if head_idx >= 0 {
-        var out: u8[>..] = [];
-        out.append(html[..head_idx]);
-        format(out, "<meta name=\"kact-init-mode\" content=\"", init_mode, "\">");
-        out.append(html[head_idx..]);
-        send_http(fd, 200, "text/html; charset=utf-8", out[..]);
+var g_cached_html: u8[>..] = [];
+var g_cached_html_head_idx: i64 = -1;
+
+fn serve_unified_html(fd: i64, hdr_block: const u8[:], init_mode: const u8[:]) {
+    if g_cached_html.len == 0 {
+        web_build_console::render_html(g_cached_html);
+        g_cached_html_head_idx = find(g_cached_html[..], "</head>");
+    }
+    var etag: u8[>..] = [];
+    format(etag, "W/\"kact-ui-", init_mode, "-", g_cached_html.len, "\"");
+    var inm: u8[>..] = [];
+    if get_hdr(hdr_block, "If-None-Match", inm) && trim(inm[..]) == etag[..] {
+        var resp304: u8[>..] = [];
+        format(resp304, "HTTP/1.1 304 Not Modified\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        var off0: i64 = 0;
+        while off0 < resp304.len {
+            let n = net::write(fd, resp304[off0..]);
+            if n <= 0 { break; }
+            off0 += n;
+        }
         return;
     }
-    send_http(fd, 200, "text/html; charset=utf-8", html[..]);
+
+    var body_out: u8[>..] = [];
+    if g_cached_html_head_idx >= 0 {
+        body_out.append(g_cached_html[..g_cached_html_head_idx]);
+        format(body_out, "<meta name=\"kact-init-mode\" content=\"", init_mode, "\">");
+        body_out.append(g_cached_html[g_cached_html_head_idx..]);
+    } else {
+        body_out.append(g_cached_html[..]);
+    }
+    var resp: u8[>..] = [];
+    format(resp, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ", body_out.len, "\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
+    resp.append(body_out[..]);
+    var off: i64 = 0;
+    while off < resp.len {
+        let n = net::write(fd, resp[off..]);
+        if n <= 0 { break; }
+        off += n;
+    }
 }
 
 fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_block: const u8[:],
@@ -281,22 +308,22 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         } else {
             "dev"
         };
-        serve_unified_html(fd, mode);
+        serve_unified_html(fd, hdr_block, mode);
         return;
     }
 
     if method == "GET" && path == "/dev" {
-        serve_unified_html(fd, "dev");
+        serve_unified_html(fd, hdr_block, "dev");
         return;
     }
 
     if method == "GET" && (path == "/build" || path == "/ui") {
-        serve_unified_html(fd, "overview");
+        serve_unified_html(fd, hdr_block, "overview");
         return;
     }
 
     if method == "GET" && path == "/diff" {
-        serve_unified_html(fd, "changes");
+        serve_unified_html(fd, hdr_block, "changes");
         return;
     }
 

@@ -281,7 +281,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("kact.kcl not found", r_miss.stderr)
 
         # 3. `kact dev` in a repo WITH .github/workflows/ci.yml (and no kact.kcl) starts the Dev Workbench, NOT CI.
-        import socket, urllib.request
+        import socket, urllib.error, urllib.request
         wf_dir = self.wd / ".github/workflows"
         wf_dir.mkdir(parents=True, exist_ok=True)
         (wf_dir / "dev_trap.yml").write_text("on: [push, dev]\njobs:\n  trap:\n    runs-on: self-hosted\n    steps:\n      - run: echo CI_TRAP_TRIGGERED\n")
@@ -307,6 +307,14 @@ class CliTests(unittest.TestCase):
                 except Exception:
                     time.sleep(0.05)
             self.assertIn('<meta name="kact-init-mode" content="dev">', body)
+            # Verify ETag + 304 Not Modified conditional caching on the 1.2 MB unified HTML bundle
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as r1:
+                etag = r1.headers.get("ETag", "")
+            self.assertTrue(etag.startswith('W/"kact-ui-dev-'), f"unexpected ETag: {etag}")
+            req304 = urllib.request.Request(f"http://127.0.0.1:{port}/", headers={"If-None-Match": etag})
+            with self.assertRaises(urllib.error.HTTPError) as ctx304:
+                urllib.request.urlopen(req304, timeout=2)
+            self.assertEqual(ctx304.exception.code, 304)
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as hz:
                 self.assertEqual(hz.status, 200)
         finally:

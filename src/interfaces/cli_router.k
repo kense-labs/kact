@@ -553,8 +553,10 @@ fn run_up_or_ci(opts: const dev_engine_service::EngineOptions&) -> i32 {
         }
     }
 
+    // Only start/connect KRun CRI when workspace actually declares images, K8s resources, or explicit --krun-socket.
+    let need_krun = ws.images.len > 0 || has_k8s_res || opts.krun_socket.len > 0;
     var krun_ep = krun_rt::Endpoint { .. };
-    let has_krun = krun_builder::detect_dev_endpoint(opts.krun_socket[..], krun_ep);
+    let has_krun = if need_krun { krun_builder::detect_dev_endpoint(opts.krun_socket[..], krun_ep) } else { false };
 
     // Open ACID SQLite WAL state store under `<base_dir>/.kact/dev_state.db`
     let db_path = kcl_loader::path_join_rel(base_dir, ".kact/dev_state.db");
@@ -598,6 +600,17 @@ fn inv_flag_str(spec: const kcli::AppSpec&, inv: const kcli::Invocation&, name: 
     let idx = kcli::find_flag_by_name(spec, inv.command, name);
     if idx < 0 || !inv.resolved[idx].present { return ""; }
     return kcli::resolved_text(inv, idx);
+}
+
+fn standalone_guard_base_dir(out: u8[>..]&) {
+    out.clear();
+    var home: u8[>..] = [];
+    if env("HOME", home) && home.len > 0 {
+        out.append(home[..]);
+        out.append("/.kact/sessions");
+        return;
+    }
+    out.append("/tmp/kact-sessions");
 }
 
 fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invocation&,
@@ -757,8 +770,10 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
             return kcli::handle_builtin_or_error(spec, c, inv, false);
         }
         install_cancel_handlers();
+        var sg_dir: u8[>..] = [];
+        standalone_guard_base_dir(sg_dir);
         var sg = process_guard::SessionGuard { .. };
-        process_guard::start("", a.dir[..], sg);
+        process_guard::start("", sg_dir[..], sg);
         defer process_guard::stop_clean(sg);
         defer krun_rt::shutdown_managed();
         var api_srv = control_api::RunningControlApi { .. };
@@ -1296,8 +1311,10 @@ fn run_diff_cli(args: const u8[:][:]) -> i32 {
     }
 
     install_cancel_handlers();
+    var sg_dir: u8[>..] = [];
+    standalone_guard_base_dir(sg_dir);
     var sg = process_guard::SessionGuard { .. };
-    process_guard::start("", path[..], sg);
+    process_guard::start("", sg_dir[..], sg);
     defer process_guard::stop_clean(sg);
     defer krun_rt::shutdown_managed();
     var api_srv = control_api::RunningControlApi { .. };
@@ -1453,8 +1470,10 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
 
     // Otherwise start the standalone Unified Dev Workbench (Dev / DiffCode / Build Console) without triggering CI.
     install_cancel_handlers();
+    var sg_dir: u8[>..] = [];
+    standalone_guard_base_dir(sg_dir);
     var sg = process_guard::SessionGuard { .. };
-    process_guard::start("", ws_f.dir[..], sg);
+    process_guard::start("", sg_dir[..], sg);
     defer process_guard::stop_clean(sg);
     defer krun_rt::shutdown_managed();
     var api_srv = control_api::RunningControlApi { .. };

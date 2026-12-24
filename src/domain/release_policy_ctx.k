@@ -38,6 +38,13 @@ struct GateResult {
     blocking_reason: u8[..127] = "",
 }
 
+fn can_publish_feeds(phase1_ok: bool, missing_feeds: i32, unverified_binaries: i32) -> bool
+    requires non_neg: missing_feeds >= 0 && unverified_binaries >= 0
+    ensures strict_two_phase: result == (phase1_ok && missing_feeds == 0 && unverified_binaries == 0)
+{
+    return phase1_ok && missing_feeds == 0 && unverified_binaries == 0;
+}
+
 fn is_valid_semver_tag(tag: const u8[:]) -> bool {
     if tag.len < 6 || tag[0] != 'v' { return false; }
     var dots: i32 = 0;
@@ -139,22 +146,26 @@ fn evaluate_phase2_feed_gate(pol: const ReleasePolicy&, assets: const PlatformAs
 
     out.allowed = false;
     out.blocking_reason = "";
+    var missing_feeds: i32 = 0;
+    var unverified_bins: i32 = 0;
     for i in assets.len {
         let a = assets[i];
         if !a.required { continue; }
         if !a.has_feed {
+            missing_feeds += 1;
             out.missing_count += 1;
             if out.blocking_reason.len == 0 {
                 out.blocking_reason = kboot_ddd::clip(str("missing update feed manifest on ", a.target_id[..])[..], 127);
             }
         } else if !a.binary_uploaded || !a.binary_verified {
+            unverified_bins += 1;
             out.missing_count += 1;
             if out.blocking_reason.len == 0 {
                 out.blocking_reason = kboot_ddd::clip(str("two-phase barrier: binaries not uploaded+verified on ", a.target_id[..])[..], 127);
             }
         }
     }
-    if out.missing_count == 0 {
+    if can_publish_feeds(true, missing_feeds, unverified_bins) {
         out.allowed = true;
         out.blocking_reason = "ok";
     }

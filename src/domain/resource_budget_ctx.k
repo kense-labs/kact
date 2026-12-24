@@ -42,6 +42,26 @@ struct AdmissionVerdict {
     projected_guest_ram_mb: i64 = 0,
 }
 
+fn is_ram_budget_ok(used_mb: i64, delta_mb: i64, reserve_mb: i64, total_mb: i64) -> bool
+    requires bounded: used_mb >= 0 && used_mb <= 1048576 && delta_mb >= 0 && delta_mb <= 131072 && reserve_mb >= 0 && reserve_mb <= 1048576 && total_mb >= 0 && total_mb <= 2097152
+    ensures exact: result == ((used_mb + delta_mb + reserve_mb) <= total_mb)
+{
+    return (used_mb + delta_mb + reserve_mb) <= total_mb;
+}
+
+fn clamp_vm_concurrency(requested: i32, max_parallel: i32, ram_cap: i32) -> i32
+    requires valid_caps: max_parallel >= 1 && max_parallel <= 64 && ram_cap >= 1 && ram_cap <= 64
+    ensures at_least_one: result >= 1
+    ensures within_parallel: result <= max_parallel
+    ensures within_ram_cap: result <= ram_cap
+{
+    var eff = requested;
+    if eff < 1 { eff = 1; }
+    if eff > max_parallel { eff = max_parallel; }
+    if eff > ram_cap { eff = ram_cap; }
+    return eff;
+}
+
 // Fail-closed admission check for scheduling a new job onto the local host or a QEMU VM.
 fn evaluate_admission(pol: const HostBudgetPolicy&, snap: const HostSnapshot&,
                       claim: const JobClaim&, out: AdmissionVerdict&) {
@@ -92,7 +112,7 @@ fn evaluate_admission(pol: const HostBudgetPolicy&, snap: const HostSnapshot&,
     out.projected_ram_mb = proj_ram;
     out.projected_guest_ram_mb = snap.active_guest_ram_mb + delta_guest_mb;
 
-    if proj_ram + pol.reserve_host_ram_mb > eff_total {
+    if !is_ram_budget_ok(snap.used_ram_mb, delta_host_mb, pol.reserve_host_ram_mb, eff_total) {
         out.reason_code = "host_ram_limit";
         return;
     }
@@ -103,22 +123,26 @@ fn evaluate_admission(pol: const HostBudgetPolicy&, snap: const HostSnapshot&,
 
 // Compute safe clamped VM concurrency for UI / CLI matrix runs on this host.
 fn compute_safe_vm_concurrency(pol: const HostBudgetPolicy&, requested: i32, avg_vm_ram_mb: i64) -> i32 {
-    var eff = requested;
-    if eff < 1 { eff = 1; }
-    if eff > pol.max_parallel_vms { eff = pol.max_parallel_vms; }
+    let max_p: i32 = if pol.max_parallel_vms < 1 { 1 } else if pol.max_parallel_vms > 64 { 64 } else { pol.max_parallel_vms };
+    var ram_cap: i32 = max_p;
     if avg_vm_ram_mb > 0 {
-        let by_ram = (pol.max_guest_ram_mb / avg_vm_ram_mb) as! i32;
-        if by_ram < 1 { return 1; }
-        if eff > by_ram { eff = by_ram; }
+        let by_ram_64 = pol.max_guest_ram_mb / avg_vm_ram_mb;
+        ram_cap = if by_ram_64 < 1 { 1 } else if by_ram_64 > 64 { 64 } else { by_ram_64 as! i32 };
     }
-    return eff;
+    return clamp_vm_concurrency(requested, max_p, ram_cap);
 }
 
 // Estimate whether a requested multi-target matrix exceeds host RAM ceiling if run all at once.
 fn estimate_matrix_peak_ram_mb(pol: const HostBudgetPolicy&, has_macos: bool, vm_count: i32,
-                               vm_concurrency: i32, per_vm_ram_mb: i64) -> i64 {
+                               vm_concurrency: i32, per_vm_ram_mb: i64) -> i64
+    requires valid_reserve: pol.reserve_host_ram_mb >= 0 && pol.reserve_host_ram_mb <= 1048576
+    requires valid_vm_bounds: vm_count <= 64 && vm_concurrency <= 64
+    requires valid_per_vm: per_vm_ram_mb >= 0 && per_vm_ram_mb <= 131072
+    ensures above_reserve: result >= pol.reserve_host_ram_mb
+    ensures macos_overhead: (!has_macos) || (result >= pol.reserve_host_ram_mb + 5632)
+{
     let eff_vm = if vm_count < vm_concurrency { vm_count } else { vm_concurrency };
-    let clamped_vm = if eff_vm < 0 { 0 } else { eff_vm };
+    let clamped_vm: i64 = if eff_vm < 0 { 0 } else { eff_vm };
     let nat_mb: i64 = if has_macos { 5632 } else { 0 };
     return pol.reserve_host_ram_mb + nat_mb + clamped_vm * per_vm_ram_mb;
 }

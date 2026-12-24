@@ -2,7 +2,7 @@ K ?= k
 PYTHON ?= python3
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit ui-console site bundle-k3s bundle test test-dev test-local-build e2e-k3s e2e-local-build integration verify verify-dev verify-local-build verify-admission
+.PHONY: all lock audit ui-console site bundle-k3s bundle test test-dev test-local-build e2e-k3s e2e-local-build integration verify verify-native verify-dev verify-local-build verify-admission
 all: lock audit build/kact
 
 ui-console:
@@ -22,7 +22,14 @@ lock:
 audit:
 	$(K) audit
 
-verify: verify-stack
+verify-native:
+	$(K) verify src/domain/git_diff_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/krun_dockerfile_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/resource_budget_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/vm_fsm_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/release_policy_ctx.k --solver builtin --no-cache --stats
+
+verify: verify-native verify-stack
 	$(PYTHON) verification/verify.py
 
 verify-dev:

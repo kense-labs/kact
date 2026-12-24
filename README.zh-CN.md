@@ -3,7 +3,7 @@
 [English](README.md) | 简体中文 · [产品官网与文档](https://kense-labs.github.io/kact/) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
 kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL）**打造的本地开发编排与跨平台 CI/CD 单文件平台，完整集成四大能力：
-1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（`kact up`）**：内置同捆 [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7)、毫秒级 Live Update 热更新、纯 K TCP 端口转发、本机多服务 DAG 编排与 `:10350` Web 控制台。
+1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（`kact dev` / `kact up` / `kact diff`）**：基于纯 K **KRun CRI v1** 运行时与原生 OCI 构建器，内置同捆 [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7)、毫秒级 Live Update 热更新、纯 K TCP 端口转发、本机多服务 DAG 编排、DiffCode 本地 Git 变更视图与统一 `:10350` Web 工作台。
 2. **一台 Mac 打包 6 种平台的本地构建系统与可视化控制台（`kact ui` / `kact build`）**：在单台 Apple Silicon Mac 上编出 **macOS / Windows / Linux（ARM64 + x64）** 全部 6 种安装包，内置 32 GiB 内存防卡死波次调度（最多 2 台并行 VM、Guest 总上限 13 GiB、宿主机保底 7 GiB）。
 3. **Vagrant 风格 Git 代码化虚拟机（`kact vm`）**：通过 `.kact/vms.kcl` + `.kact/vms.lock` 将编译虚拟机纳入 Git 版本管理；三层写时复制快照盘实现 `<0.1 秒` 干净重置并完整保留 40+ GiB 独立编译缓存盘，Linux 支持 `.kbox` 团队分发，Windows 授权介质硬阻断导出（`HTTP 403`）。
 4. **100% 本地兼容 GitHub Actions 与防 404 安全发版（`kact push` / `kact release`）**：零修改运行仓库现有的 `.github/workflows/*.yml`，零云端 Runner 成本，发版前自动执行 6 平台公网下载与 SHA-256 校验门禁。

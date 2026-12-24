@@ -818,7 +818,12 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
             }
         }
 
-        sleep_ms(if opts.poll_ms > 50 { opts.poll_ms } else { 250 });
+        var rem_ms = if opts.poll_ms > 50 { opts.poll_ms } else { 250 };
+        while rem_ms > 0 && !is_cancelled() && !sess.shutting_down {
+            let chunk = if rem_ms > 50 { 50 } else { rem_ms };
+            sleep_ms(chunk);
+            rem_ms -= chunk;
+        }
     }
 
     // 6. Clean teardown in reverse DAG order (dependents first, base infra like postgres last)
