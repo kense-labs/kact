@@ -411,6 +411,9 @@ struct DevCommandIds {
 
 fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
     cli::register_actions_root(app);
+    let _ = kcli::ensure_command_path(app, "dev",
+        "Start dev mode (kact.kcl KRun/K3s live dev loop, or standalone unified Dev Workbench).",
+        "", "  kact dev --port 10350  |  kact dev -f kact.kcl", 0, false);
     ids.up = kcli::register_command<UpArgs>(app, "", "  kact up -f kact.kcl --port 10350");
     kcli::register_fields_of<DevWorkspaceFlags>(app, ids.up, false);
 
@@ -477,7 +480,7 @@ fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
 }
 
 fn is_kcli_routed_first_arg(s: const u8[:]) -> bool {
-    return s == "up" || s == "ci" || s == "down" || s == "trigger" ||
+    return s == "dev" || s == "up" || s == "ci" || s == "down" || s == "trigger" ||
            s == "logs" || s == "get" || s == "describe" || s == "enable" ||
            s == "disable" || s == "wait" || s == "shell" || s == "args" ||
            s == "docker-prune" || s == "doctor" || s == "dump" || s == "runner" ||
@@ -1302,9 +1305,163 @@ fn run_diff_cli(args: const u8[:][:]) -> i32 {
     return 0;
 }
 
+fn run_dev_cli(args: const u8[:][:]) -> i32 {
+    var ws_f = DevWorkspaceFlags { .. };
+    var env_v: u8[>..] = [];
+    if env("KACT_HOST", env_v) && env_v.len > 0 { ws_f.host = kboot_ddd::clip(env_v[..], 63); }
+    env_v.clear();
+    if env("KACT_PORT", env_v) && env_v.len > 0 {
+        let pv, pok = parse_int(env_v[..]);
+        if pok && pv > 0 && pv <= 65535 { ws_f.port = pv as! i32; }
+    }
+    env_v.clear();
+    if env("KRUN_SOCKET", env_v) && env_v.len > 0 { ws_f.krun_socket = kboot_ddd::clip(env_v[..], 255); }
+
+    var no_stream = false;
+    var poll_ms: i32 = 300;
+    var arg_kv: u8[>..] = [];
+    var has_dir_pos = false;
+
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if a == "-h" || a == "--help" {
+            write_stdout("Start dev mode (kact.kcl KRun/K3s live dev loop, or standalone unified Dev Workbench).\n\n");
+            write_stdout("Usage:\n  kact dev [OPTIONS] [DIR]\n\n");
+            write_stdout("Options:\n");
+            write_stdout("  -f, --file PATH         Path to kact.kcl file\n");
+            write_stdout("  -C, --dir DIR           Workspace working directory [default: .]\n");
+            write_stdout("      --host HOST         Control API & Web UI bind host [env: KACT_HOST] [default: 127.0.0.1]\n");
+            write_stdout("      --port PORT         Control API & Web UI bind port [env: KACT_PORT] [default: 10350]\n");
+            write_stdout("      --krun-socket PATH  KRun CRI v1 Unix socket override [env: KRUN_SOCKET]\n");
+            write_stdout("      --no-stream         Disable colored stdout log streaming\n");
+            write_stdout("      --poll-ms MS        File watch & reconciler poll interval (ms) [default: 300]\n");
+            write_stdout("      --arg KV            KCL arg overrides (key=val,key2=val2)\n");
+            write_stdout("  -h, --help              Show this help message\n\n");
+            write_stdout("Examples:\n  kact dev --port 10350\n  kact dev -f kact.kcl --arg env=dev\n");
+            return 0;
+        }
+        if (a == "-f" || a == "--file") && i + 1 < args.len {
+            ws_f.file = kboot_ddd::clip(args[i + 1], 255);
+            i += 2; continue;
+        }
+        if starts_with(a, "--file=") {
+            ws_f.file = kboot_ddd::clip(a[7..], 255);
+            i += 1; continue;
+        }
+        if (a == "-C" || a == "--dir") && i + 1 < args.len {
+            ws_f.dir = kboot_ddd::clip(args[i + 1], 255);
+            has_dir_pos = true;
+            i += 2; continue;
+        }
+        if starts_with(a, "--dir=") {
+            ws_f.dir = kboot_ddd::clip(a[6..], 255);
+            has_dir_pos = true;
+            i += 1; continue;
+        }
+        if a == "--host" && i + 1 < args.len {
+            ws_f.host = kboot_ddd::clip(args[i + 1], 63);
+            i += 2; continue;
+        }
+        if starts_with(a, "--host=") {
+            ws_f.host = kboot_ddd::clip(a[7..], 63);
+            i += 1; continue;
+        }
+        if a == "--port" && i + 1 < args.len {
+            let pv, pok = parse_int(args[i + 1]);
+            if !pok || pv <= 0 || pv > 65535 {
+                write_stderr(str("kact dev: invalid --port value: ", args[i + 1], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            ws_f.port = pv as! i32;
+            i += 2; continue;
+        }
+        if starts_with(a, "--port=") {
+            let pv, pok = parse_int(a[7..]);
+            if !pok || pv <= 0 || pv > 65535 {
+                write_stderr(str("kact dev: invalid --port value: ", a[7..], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            ws_f.port = pv as! i32;
+            i += 1; continue;
+        }
+        if a == "--krun-socket" && i + 1 < args.len {
+            ws_f.krun_socket = kboot_ddd::clip(args[i + 1], 255);
+            i += 2; continue;
+        }
+        if starts_with(a, "--krun-socket=") {
+            ws_f.krun_socket = kboot_ddd::clip(a[14..], 255);
+            i += 1; continue;
+        }
+        if a == "--no-stream" { no_stream = true; i += 1; continue; }
+        if a == "--poll-ms" && i + 1 < args.len {
+            let mv, mok = parse_int(args[i + 1]);
+            if !mok || mv < 50 || mv > 60000 {
+                write_stderr(str("kact dev: invalid --poll-ms value: ", args[i + 1], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            poll_ms = mv as! i32;
+            i += 2; continue;
+        }
+        if starts_with(a, "--poll-ms=") {
+            let mv, mok = parse_int(a[10..]);
+            if !mok || mv < 50 || mv > 60000 {
+                write_stderr(str("kact dev: invalid --poll-ms value: ", a[10..], "\n"));
+                return kcli::EXIT_USAGE;
+            }
+            poll_ms = mv as! i32;
+            i += 1; continue;
+        }
+        if a == "--arg" && i + 1 < args.len {
+            if arg_kv.len > 0 { arg_kv.push(','); }
+            arg_kv.append(args[i + 1]);
+            i += 2; continue;
+        }
+        if starts_with(a, "--arg=") {
+            if arg_kv.len > 0 { arg_kv.push(','); }
+            arg_kv.append(a[6..]);
+            i += 1; continue;
+        }
+        if starts_with(a, "-") {
+            write_stderr(str("kact dev: unknown option: ", a, "\n"));
+            return kcli::EXIT_USAGE;
+        }
+        if !has_dir_pos {
+            ws_f.dir = kboot_ddd::clip(a, 255);
+            has_dir_pos = true;
+            i += 1; continue;
+        }
+        write_stderr(str("kact dev: unexpected argument: ", a, "\n"));
+        return kcli::EXIT_USAGE;
+    }
+
+    // If a kact.kcl workspace exists (or -f was explicitly given), start the full KCL dev loop (`kact up`).
+    var kcl_path: u8[>..] = [];
+    if ws_f.file.len > 0 || kcl_loader::resolve_kcl_path("", ws_f.dir[..], kcl_path) {
+        let opts = build_opts(ws_f, "up", !no_stream, poll_ms, 0, arg_kv[..]);
+        return run_up_or_ci(opts);
+    }
+
+    // Otherwise start the standalone Unified Dev Workbench (Dev / DiffCode / Build Console) without triggering CI.
+    install_cancel_handlers();
+    var api_srv = control_api::RunningControlApi { .. };
+    if !control_api::start_dev_console(ws_f.host[..], ws_f.port, ws_f.dir[..], api_srv) {
+        write_stderr(str("kact dev: failed binding http://", ws_f.host[..], ":", ws_f.port, "\n"));
+        return 1;
+    }
+    defer control_api::stop(api_srv);
+    write_stdout(str("kact dev workbench listening on http://", ws_f.host[..], ":", ws_f.port, "/ (dir: ", ws_f.dir[..], ")\n"));
+    flush_stdout();
+    while !is_cancelled() {
+        sleep_ms(100);
+    }
+    return 0;
+}
+
 fn run_main(argv: const u8[:][:]) -> i32 {
     if argv.len >= 2 && argv[1] == "stack" { return stack_cli::run(argv[2..]); }
     if argv.len >= 2 && argv[1] == "diff" { return run_diff_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "dev" { return run_dev_cli(argv[2..]); }
     // 0. Intercept `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
     if argv.len >= 3 && argv[1] == "vm" {
         let pt = handle_vm_passthrough(argv);

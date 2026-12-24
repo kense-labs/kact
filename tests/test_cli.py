@@ -266,6 +266,59 @@ class CliTests(unittest.TestCase):
         sh_chk = subprocess.run(["sh", "-n", str(inst)], text=True, capture_output=True, timeout=5)
         self.assertEqual(sh_chk.returncode, 0, sh_chk.stderr)
 
+    def test_dev_command_starts_dev_not_ci(self):
+        # 1. `kact dev --help` prints dev usage and never triggers GitHub Actions CI.
+        r_help = subprocess.run([str(BIN), "dev", "--help"], cwd=self.wd, env=self.env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+        self.assertIn("kact dev [OPTIONS]", r_help.stdout)
+        self.assertIn("--port", r_help.stdout)
+
+        # 2. `kact dev -f missing.kcl` errors cleanly instead of running CI.
+        r_miss = subprocess.run([str(BIN), "dev", "-f", str(self.root / "missing.kcl")], cwd=self.wd, env=self.env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(r_miss.returncode, 0)
+        self.assertIn("kact.kcl not found", r_miss.stderr)
+
+        # 3. `kact dev` in a repo WITH .github/workflows/ci.yml (and no kact.kcl) starts the Dev Workbench, NOT CI.
+        import socket, urllib.request
+        wf_dir = self.wd / ".github/workflows"
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        (wf_dir / "dev_trap.yml").write_text("on: [push, dev]\njobs:\n  trap:\n    runs-on: self-hosted\n    steps:\n      - run: echo CI_TRAP_TRIGGERED\n")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        proc = subprocess.Popen(
+            [str(BIN), "dev", "--dir", str(self.wd), "--port", str(port)],
+            cwd=self.wd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 8
+            body = ""
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    out, err = proc.communicate()
+                    self.fail(f"kact dev exited early ({proc.returncode}): {out}\n{err}")
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1) as resp:
+                        body = resp.read().decode("utf-8", errors="replace")
+                        if resp.status == 200:
+                            break
+                except Exception:
+                    time.sleep(0.05)
+            self.assertIn('<meta name="kact-init-mode" content="dev">', body)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as hz:
+                self.assertEqual(hz.status, 200)
+        finally:
+            proc.terminate()
+            try:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate()
+        self.assertNotIn("CI_TRAP_TRIGGERED", out + err)
+        self.assertIn("kact dev workbench listening on", out)
+
 
 if __name__ == "__main__":
     unittest.main()

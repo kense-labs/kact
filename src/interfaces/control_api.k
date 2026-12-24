@@ -1494,6 +1494,10 @@ fn start_console_mode(host: const u8[:], port: i32, base_dir: const u8[:], ui_mo
     return true;
 }
 
+fn start_dev_console(host: const u8[:], port: i32, base_dir: const u8[:], srv: RunningControlApi&) -> bool {
+    return start_console_mode(host, port, base_dir, UI_MODE_DEV, srv);
+}
+
 fn start_build_console(host: const u8[:], port: i32, base_dir: const u8[:], srv: RunningControlApi&) -> bool {
     return start_console_mode(host, port, base_dir, UI_MODE_CONSOLE, srv);
 }
