@@ -18,6 +18,7 @@ import src.infrastructure.executor;
 import src.infrastructure.qemu_manager;
 import src.infrastructure.build_config;
 import src.infrastructure.k3s_admin;
+import src.infrastructure.process_guard;
 
 struct OrchestratorWorkerCfg {
     run_id: i64 = 0,
@@ -169,33 +170,36 @@ fn run_wave_slots(db: const kboot_orm::Db&, run_id: i64, slots: WaveSlot[>..]&, 
             }
 
             if cancel_now {
-                let _ = proc_kill(h, 15);
                 slots[i].cancelled = true;
             } else if timed_out {
-                let _ = proc_kill(h, 9);
                 build_store::append_build_log(db, run_id, slots[i].job_key[..], slots[i].step_name[..], "error", "[executor] step timed out (SIGKILL)");
             }
 
             let st = proc_poll(h, 0);
             if st < 0 || (st & 4) != 0 || cancel_now || timed_out {
-                for _ in 16 {
-                    obuf.clear(); ebuf.clear();
-                    let no = proc_read_out(h, obuf, 65536);
-                    let ne = proc_read_err(h, ebuf, 65536);
-                    if no > 0 {
-                        carry.clear();
-                        executor::flush_stream_lines(db, run_id, slots[i].job_key[..], slots[i].step_name[..], false, carry, obuf[..]);
-                        if carry.len > 0 { build_store::append_build_log(db, run_id, slots[i].job_key[..], slots[i].step_name[..], "info", carry[..]); }
+                var rc: i32 = 0;
+                if cancel_now || timed_out {
+                    rc = process_guard::terminate_and_reap(h, 0, if timed_out { 0 } else { 1000 });
+                } else {
+                    for _ in 16 {
+                        obuf.clear(); ebuf.clear();
+                        let no = proc_read_out(h, obuf, 65536);
+                        let ne = proc_read_err(h, ebuf, 65536);
+                        if no > 0 {
+                            carry.clear();
+                            executor::flush_stream_lines(db, run_id, slots[i].job_key[..], slots[i].step_name[..], false, carry, obuf[..]);
+                            if carry.len > 0 { build_store::append_build_log(db, run_id, slots[i].job_key[..], slots[i].step_name[..], "info", carry[..]); }
+                        }
+                        if ne > 0 {
+                            carry.clear();
+                            executor::flush_stream_lines(db, run_id, slots[i].job_key[..], slots[i].step_name[..], true, carry, ebuf[..]);
+                            if carry.len > 0 { build_store::append_build_log(db, run_id, slots[i].job_key[..], slots[i].step_name[..], "error", carry[..]); }
+                        }
+                        if no <= 0 && ne <= 0 { break; }
                     }
-                    if ne > 0 {
-                        carry.clear();
-                        executor::flush_stream_lines(db, run_id, slots[i].job_key[..], slots[i].step_name[..], true, carry, ebuf[..]);
-                        if carry.len > 0 { build_store::append_build_log(db, run_id, slots[i].job_key[..], slots[i].step_name[..], "error", carry[..]); }
-                    }
-                    if no <= 0 && ne <= 0 { break; }
+                    rc = proc_wait(h);
+                    proc_close(h);
                 }
-                let rc = proc_wait(h);
-                proc_close(h);
                 if slots[i].leased_vm.len > 0 {
                     let _ = qemu_manager::release_vm_lease(db, slots[i].leased_vm[..]);
                 }

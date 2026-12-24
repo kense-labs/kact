@@ -23,6 +23,7 @@ import .k3s_admin;
 import .krun_builder;
 import .state_store;
 import .ssh_runners;
+import .process_guard;
 
 fn jesc(out: u8[>..]&, s: const u8[:]) {
     json::format_string(out, s);
@@ -451,7 +452,15 @@ thread_fn ci_run_worker(cfg: CiWorkerCfg) {
     if cfg.job.len > 0 { format(hdr, " job=", cfg.job[..]); }
     state_store::append_ci_run_log(db, cfg.run_id, hdr[..]);
 
-    let h = proc_spawn_ex(argv[..], "", "", true, "", true, true);
+    var env_buf: u8[>..] = [];
+    var sid: u8[>..] = [];
+    if process_guard::active_session_id(sid) {
+        env_buf.append("KACT_SESSION_ID=");
+        env_buf.append(sid[..]);
+        env_buf.push(0);
+        env_buf.push(0);
+    }
+    let h = proc_spawn_ex(argv[..], "", env_buf[..], true, "", true, true);
     if h < 0 {
         state_store::append_ci_run_log(db, cfg.run_id, "[kact-ci] failed spawning kact process");
         state_store::finish_ci_run(db, cfg.run_id, "failed", -1);
@@ -476,24 +485,27 @@ thread_fn ci_run_worker(cfg: CiWorkerCfg) {
         ticks += 1;
         if (ticks % 3) == 0 && (is_cancelled() || state_store::is_ci_run_cancelled(db, cfg.run_id)) {
             cancelled = true;
-            let _ = proc_kill(h, 15);
-            state_store::append_ci_run_log(db, cfg.run_id, "[kact-ci] cancellation requested (SIGTERM sent)");
+            state_store::append_ci_run_log(db, cfg.run_id, "[kact-ci] cancellation requested (SIGTERM -> SIGKILL)");
             break;
         }
     }
-    for _ in 64 {
-        obuf.clear(); ebuf.clear();
-        let no = proc_read_out(h, obuf, 65536);
-        let ne = proc_read_err(h, ebuf, 65536);
-        if no > 0 { emit_chunk_lines(db, cfg.run_id, ocarry, obuf[..]); }
-        if ne > 0 { emit_chunk_lines(db, cfg.run_id, ecarry, ebuf[..]); }
-        if no <= 0 && ne <= 0 { break; }
+    var rc: i32 = 0;
+    if cancelled {
+        rc = process_guard::terminate_and_reap(h, 0, 1000);
+    } else {
+        for _ in 64 {
+            obuf.clear(); ebuf.clear();
+            let no = proc_read_out(h, obuf, 65536);
+            let ne = proc_read_err(h, ebuf, 65536);
+            if no > 0 { emit_chunk_lines(db, cfg.run_id, ocarry, obuf[..]); }
+            if ne > 0 { emit_chunk_lines(db, cfg.run_id, ecarry, ebuf[..]); }
+            if no <= 0 && ne <= 0 { break; }
+        }
+        rc = proc_wait(h);
+        proc_close(h);
     }
     if ocarry.len > 0 { state_store::append_ci_run_log(db, cfg.run_id, ocarry[..]); }
     if ecarry.len > 0 { state_store::append_ci_run_log(db, cfg.run_id, ecarry[..]); }
-
-    let rc = proc_wait(h);
-    proc_close(h);
     if cancelled {
         state_store::finish_ci_run(db, cfg.run_id, "cancelled", 130);
     } else if rc == 0 {

@@ -24,6 +24,46 @@ struct SessionGuard {
     control_port: i32 = 0,
 }
 
+var g_active_session_id: u8[..63] = "";
+
+fn active_session_id(out: u8[>..]&) -> bool {
+    out.clear();
+    if g_active_session_id.len == 0 { return false; }
+    out.append(g_active_session_id[..]);
+    return true;
+}
+
+// Gracefully stop a spawned child (and its process group) with SIGTERM -> bounded drain/poll -> SIGKILL -> wait + close.
+// Guarantees zero zombie processes and never hangs on SIGTERM-ignoring children.
+fn terminate_and_reap(h: i64, pgid: i32 = 0, grace_ms: i32 = 1000) -> i32 {
+    if h < 0 { return -1; }
+    let _ = proc_kill(h, 15);
+    if pgid > 1 { kill_pgid_sig(pgid, 15); }
+    var drain: u8[>..] = [];
+    var exited = false;
+    let steps = if grace_ms > 0 { (grace_ms + 24) / 25 } else { 0 };
+    for _ in steps {
+        drain.clear();
+        let _ = proc_read_out(h, drain, 16384);
+        let _ = proc_read_err(h, drain, 16384);
+        let st = proc_poll(h, 25);
+        if st < 0 || (st & 4) != 0 {
+            exited = true;
+            break;
+        }
+    }
+    if !exited {
+        let _ = proc_kill(h, 9);
+        if pgid > 1 { kill_pgid_sig(pgid, 9); }
+    }
+    let rc = proc_wait(h);
+    proc_close(h);
+    if pgid > 1 && pgid_alive(pgid) {
+        kill_pgid_sig(pgid, 9);
+    }
+    return rc;
+}
+
 fn valid_session_id(id: const u8[:]) -> bool {
     if id.len < 1 || id.len > 63 { return false; }
     for b in id {
@@ -354,19 +394,45 @@ fn start(self_exe: const u8[:], base_dir: const u8[:], sg: SessionGuard&) {
     var sid: u8[>..] = [];
     format(sid, pid, "-", kboot_ddd::now_ms());
     sg.session_id = kboot_ddd::clip(sid[..], 63);
+    g_active_session_id = sg.session_id;
     let root = if base_dir.len == 0 || base_dir == "." { str(".kact/pids") } else { str(base_dir, "/.kact/pids") };
-    sg.pids_root = kboot_ddd::clip(root[..], 255);
-    let sdir = str(root[..], "/", pid);
+    var eff_root: u8[>..] = [];
+    eff_root.append(root[..]);
+    var sdir = str(eff_root[..], "/", pid);
+    ensure_dir(sdir[..]);
+    if !write_file(str(sdir[..], "/session.id")[..], sg.session_id[..]) {
+        eff_root.clear();
+        eff_root.append("/tmp/kact-pids");
+        sdir = str(eff_root[..], "/", pid);
+        ensure_dir(sdir[..]);
+        let _ = write_file(str(sdir[..], "/session.id")[..], sg.session_id[..]);
+    }
+    sg.pids_root = kboot_ddd::clip(eff_root[..], 255);
     sg.session_dir = kboot_ddd::clip(sdir[..], 255);
-    ensure_dir(sg.session_dir[..]);
-    let _ = write_file(str(sg.session_dir[..], "/session.id")[..], sg.session_id[..]);
     sg.next_seq = 0;
     sg.active = true;
 
-    // Spawn fate-sharing watchdog in its own process group (without KACT_SESSION_ID in env).
+    // Resolve kact executable path automatically if caller did not pass one.
+    var exe_resolved: u8[>..] = [];
     if self_exe.len > 0 {
+        if !realpath(self_exe, exe_resolved) || exe_resolved.len == 0 {
+            exe_resolved.clear();
+            exe_resolved.append(self_exe);
+        }
+    } else {
+        let av = args();
+        if av.len > 0 && av[0].len > 0 {
+            if !realpath(av[0], exe_resolved) || exe_resolved.len == 0 {
+                exe_resolved.clear();
+                exe_resolved.append(av[0]);
+            }
+        }
+    }
+
+    // Spawn fate-sharing watchdog in its own process group (without KACT_SESSION_ID in env).
+    if exe_resolved.len > 0 {
         var argv: u8[>..] = [];
-        argv.append(self_exe); argv.push(0);
+        argv.append(exe_resolved[..]); argv.push(0);
         argv.append("__watchdog"); argv.push(0);
         argv.append(str(pid)[..]); argv.push(0);
         argv.append(sg.session_id[..]); argv.push(0);
@@ -390,20 +456,16 @@ fn mark_shutting_down(sg: SessionGuard&) {
 
 fn stop_clean(sg: SessionGuard&) {
     if !sg.active { return; }
+    mark_shutting_down(sg);
     // Stop watchdog first so it doesn't race with our clean sweep.
     if sg.watchdog_handle >= 0 {
-        let _ = proc_kill(sg.watchdog_handle, 15);
-        var exited = false;
-        for _ in 30 {
-            let st = proc_poll(sg.watchdog_handle, 25);
-            if st < 0 || (st & 4) != 0 { exited = true; break; }
-        }
-        if !exited { let _ = proc_kill(sg.watchdog_handle, 9); }
-        let _ = proc_wait(sg.watchdog_handle);
-        proc_close(sg.watchdog_handle);
+        let _ = terminate_and_reap(sg.watchdog_handle, 0, 750);
         sg.watchdog_handle = -1;
     }
     sweep_session_dir(sg.session_dir[..], sg.session_id[..], sg.parent_pid);
+    if g_active_session_id[..] == sg.session_id[..] {
+        g_active_session_id = "";
+    }
     sg.active = false;
 }
 

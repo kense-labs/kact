@@ -874,6 +874,7 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     }
     if wave.len > 0 { local_process::stop_batch_background(procs, wave[..]); }
 
+    krun_rt::shutdown_managed();
     process_guard::stop_clean(sg);
     return exit_code;
 }

@@ -16,6 +16,7 @@ import kboot_ddd;
 import kboot_orm;
 import .state_store;
 import .k3s_admin;
+import .process_guard;
 
 struct SshRunner {
     id: i64 = 0,
@@ -781,46 +782,49 @@ fn execute_remote_ssh_run(db: const kboot_orm::Db&, run_id: i64, runner_name: co
         ticks += 1;
         if (ticks % 3) == 0 && (is_cancelled() || state_store::is_ci_run_cancelled(db, run_id)) {
             cancelled = true;
-            let _ = proc_kill(h, 15);
-            state_store::append_ci_run_log(db, run_id, "[kact-ssh] cancellation requested (SIGTERM sent)");
+            state_store::append_ci_run_log(db, run_id, "[kact-ssh] cancellation requested (SIGTERM -> SIGKILL)");
             break;
         }
     }
-    for _ in 64 {
-        obuf.clear(); ebuf.clear();
-        let no = proc_read_out(h, obuf, 65536);
-        let ne = proc_read_err(h, ebuf, 65536);
-        if no > 0 {
-            ocarry.append(obuf[..]);
-            var dp1: i64 = 0;
-            while dp1 < ocarry.len {
-                var nl = dp1; while nl < ocarry.len && ocarry[nl] != '\n' { nl += 1; }
-                if nl >= ocarry.len { break; }
-                var en = nl; if en > dp1 && ocarry[en - 1] == '\r' { en -= 1; }
-                state_store::append_ci_run_log(db, run_id, ocarry[dp1..en]);
-                dp1 = nl + 1;
+    var rc: i32 = 0;
+    if cancelled {
+        rc = process_guard::terminate_and_reap(h, 0, 1000);
+    } else {
+        for _ in 64 {
+            obuf.clear(); ebuf.clear();
+            let no = proc_read_out(h, obuf, 65536);
+            let ne = proc_read_err(h, ebuf, 65536);
+            if no > 0 {
+                ocarry.append(obuf[..]);
+                var dp1: i64 = 0;
+                while dp1 < ocarry.len {
+                    var nl = dp1; while nl < ocarry.len && ocarry[nl] != '\n' { nl += 1; }
+                    if nl >= ocarry.len { break; }
+                    var en = nl; if en > dp1 && ocarry[en - 1] == '\r' { en -= 1; }
+                    state_store::append_ci_run_log(db, run_id, ocarry[dp1..en]);
+                    dp1 = nl + 1;
+                }
+                if dp1 > 0 { var rem: u8[>..] = []; rem.append(ocarry[dp1..]); ocarry.clear(); ocarry.append(rem[..]); }
             }
-            if dp1 > 0 { var rem: u8[>..] = []; rem.append(ocarry[dp1..]); ocarry.clear(); ocarry.append(rem[..]); }
-        }
-        if ne > 0 {
-            ecarry.append(ebuf[..]);
-            var dp2: i64 = 0;
-            while dp2 < ecarry.len {
-                var nl = dp2; while nl < ecarry.len && ecarry[nl] != '\n' { nl += 1; }
-                if nl >= ecarry.len { break; }
-                var en = nl; if en > dp2 && ecarry[en - 1] == '\r' { en -= 1; }
-                state_store::append_ci_run_log(db, run_id, ecarry[dp2..en]);
-                dp2 = nl + 1;
+            if ne > 0 {
+                ecarry.append(ebuf[..]);
+                var dp2: i64 = 0;
+                while dp2 < ecarry.len {
+                    var nl = dp2; while nl < ecarry.len && ecarry[nl] != '\n' { nl += 1; }
+                    if nl >= ecarry.len { break; }
+                    var en = nl; if en > dp2 && ecarry[en - 1] == '\r' { en -= 1; }
+                    state_store::append_ci_run_log(db, run_id, ecarry[dp2..en]);
+                    dp2 = nl + 1;
+                }
+                if dp2 > 0 { var rem2: u8[>..] = []; rem2.append(ecarry[dp2..]); ecarry.clear(); ecarry.append(rem2[..]); }
             }
-            if dp2 > 0 { var rem2: u8[>..] = []; rem2.append(ecarry[dp2..]); ecarry.clear(); ecarry.append(rem2[..]); }
+            if no <= 0 && ne <= 0 { break; }
         }
-        if no <= 0 && ne <= 0 { break; }
+        rc = proc_wait(h);
+        proc_close(h);
     }
     if ocarry.len > 0 { state_store::append_ci_run_log(db, run_id, trim(ocarry[..])); }
     if ecarry.len > 0 { state_store::append_ci_run_log(db, run_id, trim(ecarry[..])); }
-
-    let rc = proc_wait(h);
-    proc_close(h);
     update_runner_probe(r.id, "online", if rc == 0 { "last run succeeded" } else { "last run exited non-zero" });
     if cancelled {
         state_store::finish_ci_run(db, run_id, "cancelled", 130);

@@ -14,6 +14,7 @@ import .build_store;
 import .ssh_runners;
 import .qemu_manager;
 import .k3s_admin;
+import .process_guard;
 
 root struct ExecStepReq {
     run_id: i64 = 0,
@@ -78,6 +79,12 @@ fn build_host_locale_env(out: u8[>..]&) {
         out.append("LANG=en_US.UTF-8");
         out.push(0);
     }
+    var sid: u8[>..] = [];
+    if process_guard::active_session_id(sid) {
+        out.append("KACT_SESSION_ID=");
+        out.append(sid[..]);
+        out.push(0);
+    }
     if out.len > 0 { out.push(0); }
 }
 
@@ -114,31 +121,33 @@ fn run_streaming_argv(db: const kboot_orm::Db&, req: const ExecStepReq&, argv: c
         let elapsed = kboot_ddd::now_ms() - t0;
         if elapsed >= max_ms {
             res.timed_out = true;
-            let _ = proc_kill(h, 9);
             build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", "[executor] step timed out (SIGKILL)");
             break;
         }
         if (ticks % 4) == 0 && (is_cancelled() || build_store::is_build_cancelled(db, req.run_id)) {
             res.cancelled = true;
-            let _ = proc_kill(h, 15);
-            build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "warn", "[executor] cancellation requested (SIGTERM)");
+            build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "warn", "[executor] cancellation requested (SIGTERM -> SIGKILL)");
             break;
         }
     }
 
-    for _ in 32 {
-        obuf.clear(); ebuf.clear();
-        let no = proc_read_out(h, obuf, 65536);
-        let ne = proc_read_err(h, ebuf, 65536);
-        if no > 0 { flush_stream_lines(db, req.run_id, req.job_key[..], req.step_name[..], false, ocarry, obuf[..]); }
-        if ne > 0 { flush_stream_lines(db, req.run_id, req.job_key[..], req.step_name[..], true, ecarry, ebuf[..]); }
-        if no <= 0 && ne <= 0 { break; }
+    var rc: i32 = 0;
+    if res.cancelled || res.timed_out {
+        rc = process_guard::terminate_and_reap(h, 0, if res.timed_out { 0 } else { 1000 });
+    } else {
+        for _ in 32 {
+            obuf.clear(); ebuf.clear();
+            let no = proc_read_out(h, obuf, 65536);
+            let ne = proc_read_err(h, ebuf, 65536);
+            if no > 0 { flush_stream_lines(db, req.run_id, req.job_key[..], req.step_name[..], false, ocarry, obuf[..]); }
+            if ne > 0 { flush_stream_lines(db, req.run_id, req.job_key[..], req.step_name[..], true, ecarry, ebuf[..]); }
+            if no <= 0 && ne <= 0 { break; }
+        }
+        rc = proc_wait(h);
+        proc_close(h);
     }
     if ocarry.len > 0 { build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "info", ocarry[..]); }
     if ecarry.len > 0 { build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", ecarry[..]); }
-
-    let rc = proc_wait(h);
-    proc_close(h);
     res.exit_code = if res.cancelled { 130 } else if res.timed_out { 124 } else { rc };
     res.duration_ms = kboot_ddd::now_ms() - t0;
 }

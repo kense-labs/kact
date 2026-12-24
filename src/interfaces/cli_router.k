@@ -26,6 +26,7 @@ import src.infrastructure.git_diff;
 import src.infrastructure.executor;
 import src.infrastructure.krun_builder;
 import src.infrastructure.k8s_adapter;
+import src.infrastructure.process_guard;
 import src.application.dev_engine_service;
 import src.application.actions_service;
 import src.application.build_orchestrator;
@@ -756,6 +757,10 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
             return kcli::handle_builtin_or_error(spec, c, inv, false);
         }
         install_cancel_handlers();
+        var sg = process_guard::SessionGuard { .. };
+        process_guard::start("", a.dir[..], sg);
+        defer process_guard::stop_clean(sg);
+        defer krun_rt::shutdown_managed();
         var api_srv = control_api::RunningControlApi { .. };
         if !control_api::start_build_console(a.host[..], a.port, a.dir[..], api_srv) {
             write_stderr(str("kact ui: failed binding http://", a.host[..], ":", a.port, "\n"));
@@ -1291,6 +1296,10 @@ fn run_diff_cli(args: const u8[:][:]) -> i32 {
     }
 
     install_cancel_handlers();
+    var sg = process_guard::SessionGuard { .. };
+    process_guard::start("", path[..], sg);
+    defer process_guard::stop_clean(sg);
+    defer krun_rt::shutdown_managed();
     var api_srv = control_api::RunningControlApi { .. };
     if !control_api::start_diff_console(host[..], port, path[..], api_srv) {
         write_stderr(str("kact diff: failed binding http://", host[..], ":", port, "\n"));
@@ -1444,6 +1453,10 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
 
     // Otherwise start the standalone Unified Dev Workbench (Dev / DiffCode / Build Console) without triggering CI.
     install_cancel_handlers();
+    var sg = process_guard::SessionGuard { .. };
+    process_guard::start("", ws_f.dir[..], sg);
+    defer process_guard::stop_clean(sg);
+    defer krun_rt::shutdown_managed();
     var api_srv = control_api::RunningControlApi { .. };
     if !control_api::start_dev_console(ws_f.host[..], ws_f.port, ws_f.dir[..], api_srv) {
         write_stderr(str("kact dev: failed binding http://", ws_f.host[..], ":", ws_f.port, "\n"));
@@ -1459,6 +1472,9 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
 }
 
 fn run_main(argv: const u8[:][:]) -> i32 {
+    if argv.len >= 5 && argv[1] == "__watchdog" {
+        return process_guard::run_watchdog(argv[2], argv[3], argv[4]);
+    }
     if argv.len >= 2 && argv[1] == "stack" { return stack_cli::run(argv[2..]); }
     if argv.len >= 2 && argv[1] == "diff" { return run_diff_cli(argv[2..]); }
     if argv.len >= 2 && argv[1] == "dev" { return run_dev_cli(argv[2..]); }

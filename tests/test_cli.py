@@ -319,6 +319,181 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("CI_TRAP_TRIGGERED", out + err)
         self.assertIn("kact dev workbench listening on", out)
 
+    def test_ctrl_c_and_sigkill_leave_zero_zombies_or_orphans(self):
+        import socket, sys, urllib.request
+
+        def pid_alive(pid):
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+
+        def wait_dead(pids, timeout=6.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if not any(pid_alive(p) for p in pids):
+                    return True
+                time.sleep(0.1)
+            return not any(pid_alive(p) for p in pids)
+
+        def list_watchdogs(parent_pid):
+            r = subprocess.run(["ps", "-eo", "pid=,args="], text=True, capture_output=True, timeout=5)
+            out = []
+            needle = f"__watchdog {parent_pid} "
+            for ln in r.stdout.splitlines():
+                if needle in ln:
+                    parts = ln.strip().split(None, 1)
+                    if parts and parts[0].isdigit():
+                        out.append(int(parts[0]))
+            return out
+
+        def make_kcl_workspace(name):
+            ws = self.root / name
+            ws.mkdir()
+            # Helper script: traps SIGTERM, spawns a grandchild, AND spawns a setsid-detached descendant.
+            helper = ws / "spawn_tree.py"
+            helper.write_text(
+                "import os, signal, subprocess, sys, time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "pid_file = sys.argv[1]\n"
+                "grand = subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])\n"
+                "detached = subprocess.Popen([sys.executable, '-c', 'import os,signal,time; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])\n"
+                "with open(pid_file, 'w') as f:\n"
+                "    f.write(f'{os.getpid()}\\n{grand.pid}\\n{detached.pid}\\n')\n"
+                "time.sleep(120)\n"
+            )
+            pid_file = ws / "spawned.pids"
+            (ws / "kact.kcl").write_text(
+                f'workspace {{ name = "{name}" }}\n'
+                f'local_resource "stubborn" {{\n'
+                f'    serve_cmd = "{sys.executable} {helper} {pid_file}"\n'
+                f'}}\n'
+            )
+            return ws, pid_file
+
+        # Case 1: Ctrl+C (SIGINT) on `kact dev` with kact.kcl + SIGTERM-ignoring grandchild + setsid detached child
+        ws1, pf1 = make_kcl_workspace("sigint-ws")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port1 = s.getsockname()[1]
+        p1 = subprocess.Popen(
+            [str(BIN), "dev", "--dir", str(ws1), "--port", str(port1), "--no-stream"],
+            cwd=ws1, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        pids1 = []
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if pf1.is_file() and len(pf1.read_text().strip().splitlines()) == 3:
+                    pids1 = [int(x) for x in pf1.read_text().strip().splitlines()]
+                    break
+                time.sleep(0.1)
+            self.assertEqual(len(pids1), 3, "serve_cmd did not spawn full process tree")
+            wd1 = list_watchdogs(p1.pid)
+            self.assertEqual(len(wd1), 1, f"expected 1 __watchdog for pid {p1.pid}, got {wd1}")
+
+            # Send real SIGINT (Ctrl+C) to kact dev
+            p1.send_signal(signal.SIGINT)
+            rc1 = p1.wait(timeout=10)
+            self.assertEqual(rc1, 0)
+            self.assertTrue(wait_dead(pids1 + wd1, timeout=4.0),
+                            f"leftover PIDs after SIGINT: {[x for x in pids1 + wd1 if pid_alive(x)]}")
+            self.assertFalse((ws1 / ".kact/pids" / str(p1.pid)).exists())
+            # Verify port is immediately reusable
+            with socket.socket() as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", port1))
+        finally:
+            if p1.poll() is None:
+                p1.kill()
+                p1.wait(timeout=5)
+            p1.stdout.close(); p1.stderr.close()
+            for pid in pids1:
+                if pid_alive(pid):
+                    try: os.kill(pid, signal.SIGKILL)
+                    except OSError: pass
+
+        # Case 2: SIGKILL (kill -9) crash on `kact dev` -> __watchdog must sweep entire tree & exit cleanly
+        ws2, pf2 = make_kcl_workspace("sigkill-ws")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port2 = s.getsockname()[1]
+        p2 = subprocess.Popen(
+            [str(BIN), "dev", "--dir", str(ws2), "--port", str(port2), "--no-stream"],
+            cwd=ws2, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        pids2 = []
+        wd2 = []
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if pf2.is_file() and len(pf2.read_text().strip().splitlines()) == 3:
+                    pids2 = [int(x) for x in pf2.read_text().strip().splitlines()]
+                    break
+                time.sleep(0.1)
+            self.assertEqual(len(pids2), 3, "serve_cmd did not spawn full process tree for SIGKILL test")
+            wd2 = list_watchdogs(p2.pid)
+            self.assertEqual(len(wd2), 1, f"expected 1 __watchdog for pid {p2.pid}, got {wd2}")
+
+            p2.kill()
+            p2.wait(timeout=5)
+            self.assertTrue(wait_dead(pids2 + wd2, timeout=8.0),
+                            f"__watchdog failed to sweep after SIGKILL: {[x for x in pids2 + wd2 if pid_alive(x)]}")
+            self.assertFalse((ws2 / ".kact/pids" / str(p2.pid)).exists())
+        finally:
+            if p2.poll() is None:
+                p2.kill()
+                p2.wait(timeout=5)
+            p2.stdout.close(); p2.stderr.close()
+            for pid in pids2 + wd2:
+                if pid_alive(pid):
+                    try: os.kill(pid, signal.SIGKILL)
+                    except OSError: pass
+
+        # Case 3: Standalone `kact dev` / `kact ui` / `kact diff` Ctrl+C leaves zero watchdogs or bound ports
+        for subcmd in ("dev", "ui", "diff"):
+            with self.subTest(subcmd=subcmd):
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port3 = s.getsockname()[1]
+                args = [str(BIN), subcmd, "--port", str(port3)]
+                if subcmd != "diff":
+                    args += ["--dir", str(self.wd)]
+                else:
+                    args += [str(self.wd)]
+                p3 = subprocess.Popen(args, cwd=self.wd, env=self.env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      start_new_session=True)
+                try:
+                    deadline = time.monotonic() + 8
+                    ready = False
+                    while time.monotonic() < deadline:
+                        try:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{port3}/healthz", timeout=1) as r:
+                                if r.status == 200:
+                                    ready = True
+                                    break
+                        except Exception:
+                            time.sleep(0.05)
+                    self.assertTrue(ready, f"kact {subcmd} did not become ready")
+                    wd3 = list_watchdogs(p3.pid)
+                    p3.send_signal(signal.SIGINT)
+                    self.assertEqual(p3.wait(timeout=6), 0)
+                    self.assertTrue(wait_dead(wd3, timeout=3.0), f"leftover watchdog for kact {subcmd}: {wd3}")
+                    with socket.socket() as s:
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                        s.bind(("127.0.0.1", port3))
+                finally:
+                    if p3.poll() is None:
+                        p3.kill()
+                        p3.wait(timeout=5)
+                    p3.stdout.close(); p3.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

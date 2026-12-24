@@ -69,31 +69,33 @@ fn run_shell_sync(cmd: const u8[:], cwd_dir: const u8[:], extra_env_nul: const u
     }
     let start_ms = kboot_ddd::now_ms();
     var killed = false;
+    var timed_out = false;
     while true {
         let _ = proc_read_out(h, out_buf, 16384);
         let _ = proc_read_err(h, out_buf, 16384);
         let st = proc_poll(h, 50);
         if st < 0 || (st & 4) != 0 { break; }
         if is_cancelled() {
-            let _ = proc_kill(h, 15);
-            let pgid = process_guard::read_pgid_file(pgid_file);
-            process_guard::kill_pgid_sig(pgid, 15);
             killed = true;
             break;
         }
         if timeout_ms > 0 && (kboot_ddd::now_ms() - start_ms) >= timeout_ms {
-            let _ = proc_kill(h, 9);
-            let pgid = process_guard::read_pgid_file(pgid_file);
-            process_guard::kill_pgid_sig(pgid, 9);
             out_buf.append("\n[kact] command timed out\n");
+            timed_out = true;
             killed = true;
             break;
         }
     }
-    let _ = proc_read_out(h, out_buf, 65536);
-    let _ = proc_read_err(h, out_buf, 65536);
-    let rc = proc_wait(h);
-    proc_close(h);
+    var rc: i32 = 0;
+    if killed {
+        let pgid = process_guard::read_pgid_file(pgid_file);
+        rc = process_guard::terminate_and_reap(h, pgid, if timed_out { 0 } else { 1000 });
+    } else {
+        let _ = proc_read_out(h, out_buf, 65536);
+        let _ = proc_read_err(h, out_buf, 65536);
+        rc = proc_wait(h);
+        proc_close(h);
+    }
     if pgid_file.len > 0 {
         let pgid = process_guard::read_pgid_file(pgid_file);
         if killed && pgid > 1 {

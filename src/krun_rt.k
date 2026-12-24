@@ -14,6 +14,7 @@ import .val;
 import .tar;
 import .crypto;
 import .domain.krun_dockerfile_ctx;
+import .infrastructure.process_guard;
 
 struct Endpoint {
     socket_path: u8[..255] = "",
@@ -210,6 +211,34 @@ fn ping(ep: const Endpoint&) -> bool {
     return err.len == 0 && ver.len > 0;
 }
 
+var g_managed_krun_handles: i64[8] = [-1, -1, -1, -1, -1, -1, -1, -1];
+var g_managed_krun_socks: u8[..255][8] = ["", "", "", "", "", "", "", ""];
+
+fn track_managed_krun(child: i64, sock_path: const u8[:]) {
+    for i in 8 {
+        if g_managed_krun_handles[i] < 0 {
+            g_managed_krun_handles[i] = child;
+            g_managed_krun_socks[i] = kboot_ddd::clip(sock_path, 255);
+            return;
+        }
+    }
+}
+
+// Cleanly terminate and reap every managed `krun cri serve` spawned by this `kact` process.
+fn shutdown_managed() {
+    for i in 8 {
+        let h = g_managed_krun_handles[i];
+        if h >= 0 {
+            g_managed_krun_handles[i] = -1;
+            let _ = process_guard::terminate_and_reap(h, 0, 1500);
+            if g_managed_krun_socks[i].len > 0 {
+                let _ = delete_file(g_managed_krun_socks[i][..]);
+                g_managed_krun_socks[i] = "";
+            }
+        }
+    }
+}
+
 // Launch managed `krun cri serve` bound to this `kact` parent PID (`KRUN_CRI_PARENT`) when no
 // explicit external socket was forced and local socket is not yet running.
 fn launch_managed_krun(ep: const Endpoint&) -> bool {
@@ -228,6 +257,11 @@ fn launch_managed_krun(ep: const Endpoint&) -> bool {
     var envp: u8[>..] = [];
     format(envp, "KRUN_CRI_PARENT=", getpid());
     envp.push(0);
+    var sid: u8[>..] = [];
+    if process_guard::active_session_id(sid) {
+        format(envp, "KACT_SESSION_ID=", sid[..]);
+        envp.push(0);
+    }
     var knix_p: u8[>..] = [];
     if discover_knix_bin(ep.krun_bin[..], knix_p) {
         format(envp, "KRUN_KNIX_BIN=", knix_p[..]);
@@ -250,12 +284,17 @@ fn launch_managed_krun(ep: const Endpoint&) -> bool {
         }
     }
     if !ready {
-        let _ = proc_kill(child, 15);
-        proc_close(child);
+        let _ = process_guard::terminate_and_reap(child, 0, 300);
+        let _ = delete_file(ep.socket_path[..]);
         return false;
     }
-    // Keep child running under KRUN_CRI_PARENT=<pid> (auto-exits when kact exits).
-    return ping(ep);
+    if !ping(ep) {
+        let _ = process_guard::terminate_and_reap(child, 0, 300);
+        let _ = delete_file(ep.socket_path[..]);
+        return false;
+    }
+    track_managed_krun(child, ep.socket_path[..]);
+    return true;
 }
 
 fn ensure_ready(ep: const Endpoint&) -> u8[>..] {
@@ -440,6 +479,9 @@ fn run_krun_cli_nul(ep: const Endpoint&, args_nul: const u8[:], stdout_out: u8[>
     }
     var od = false; var ed = false;
     while !od || !ed {
+        if is_cancelled() {
+            return process_guard::terminate_and_reap(h, 0, 500);
+        }
         let _ = proc_poll(h, 50);
         if !od {
             let r1 = proc_read_out(h, stdout_out, 65536);

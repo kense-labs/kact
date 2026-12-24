@@ -11,6 +11,7 @@ import json;
 import kboot_ddd;
 import .kcl_loader;
 import .k8s_adapter;
+import .process_guard;
 
 struct K3sTarget {
     base_dir: u8[..255] = "",
@@ -79,17 +80,22 @@ fn run_bin(bin_path: const u8[:], extra_args: const u8[:], stdin_data: const u8[
     let start = kboot_ddd::now_ms();
     let max_out: i64 = 8388608;
     let max_err: i64 = 1048576;
+    var aborted = false;
+    var timed_out = false;
     while true {
         if stdout_out.len < max_out { let _ = proc_read_out(h, stdout_out, 65536); }
         if stderr_out.len < max_err { let _ = proc_read_err(h, stderr_out, 32768); }
         let st = proc_poll(h, 40);
         if st < 0 || (st & 4) != 0 { break; }
-        if is_cancelled() { let _ = proc_kill(h, 15); break; }
+        if is_cancelled() { aborted = true; break; }
         if timeout_ms > 0 && (kboot_ddd::now_ms() - start) >= timeout_ms {
-            let _ = proc_kill(h, 9);
             stderr_out.append("\ncommand timed out\n");
+            aborted = true; timed_out = true;
             break;
         }
+    }
+    if aborted {
+        return process_guard::terminate_and_reap(h, 0, if timed_out { 0 } else { 500 });
     }
     while stdout_out.len < max_out {
         if proc_read_out(h, stdout_out, 65536) <= 0 { break; }
