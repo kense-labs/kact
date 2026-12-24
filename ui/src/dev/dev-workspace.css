@@ -20,7 +20,7 @@
 }
 .dev-ws-body {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
+  grid-template-columns: 288px minmax(0, 1fr);
   gap: 12px;
   flex: 1 1 0%;
   min-height: 0;
@@ -41,6 +41,13 @@
   padding: 10px;
   gap: 8px;
   overflow: hidden;
+}
+.dev-ws-sidebar [role="tablist"] {
+  gap: 2px;
+}
+.dev-ws-sidebar [role="tab"] {
+  padding-inline: 6px;
+  font-size: 12px;
 }
 .dev-sb-list {
   flex: 1 1 0%;

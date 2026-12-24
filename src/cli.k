@@ -18,7 +18,7 @@ import .artifactcache;
 import .runner_env;
 import .runner;
 
-let VERSION = "0.7.1";
+let VERSION = "0.7.2";
 
 // Expand $VAR / ${VAR} in a string using process environment.
 fn expand_env_vars(s: const u8[:], out: u8[>..]&) {

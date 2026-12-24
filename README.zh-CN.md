@@ -18,6 +18,37 @@ curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/instal
 brew install kense-labs/tap/kact
 ```
 
+## 单一统一 Dashboard 预览（`kact dev` · `kact diff` · `kact ui`）
+
+`kact` 全仓严格只维护**唯一一份**单文件嵌入式 Web 控制台（`src/interfaces/web_build_console.k`，支持 `ETag`/`304` 条件缓存）。执行 `kact dev` 启动本地 `kact.kcl` 服务编排（或无配置独立工作台）时会**自动打开浏览器**进入 Dashboard（可传 `--no-open` 禁用；Ctrl+C 彻底清理整棵进程树、零僵尸残留）。
+
+通过顶栏三支柱切换器（**开发运行 | 代码变更 | 构建与系统**）与左侧 4 分组导航，可在实时服务日志、DiffCode 代码变更审阅与 6 架构跨平台构建中心之间零刷新切换 —— 完整 18 图交互式指南见：[全页面图文教程 (HTML)](docs/dashboard-tutorial.html) · [控制台交互架构文档](docs/local-build-ui.md)。
+
+```sh
+kact dev                  # 启动本地开发编排并自动打开统一 Dashboard (http://127.0.0.1:10350/)
+kact dev --no-open        # 启动但不自动打开浏览器
+kact diff                 # 直接以 DiffCode 代码变更视图打开统一 Dashboard
+kact ui                   # 直接以跨平台构建总览视图打开统一 Dashboard
+```
+
+### 开发运行工作台与资源依赖 DAG（`kact dev` 默认落点）
+
+![KAct 开发运行工作台：顶栏三支柱切换器与多服务实时日志](docs/screenshots/dev-logs.png)
+
+![KAct 开发运行工作台：kact.kcl 资源依赖拓扑 DAG](docs/screenshots/dev-dag.png)
+
+### DiffCode 本地代码变更与 Git 分支图谱（在 `kact dev` 中一键零刷新切换）
+
+![KAct DiffCode 分栏差异审阅：文件树、单行/Hunk 暂存与提交面板](docs/screenshots/diff-split.png)
+
+![KAct DiffCode Git 提交图谱：多分支轨道与合并提交浏览](docs/screenshots/diff-graph.png)
+
+### 6 架构跨平台构建中心与深色模式
+
+![KAct 跨平台构建中心：6 架构目标矩阵与 32 GiB 内存预算门禁](docs/screenshots/builds.png)
+
+![KAct 统一 Dashboard：Zeron 深色模式预览](docs/screenshots/dark-dev.png)
+
 ## 管理多个 KStack 环境
 
 通过密钥管理工具将各环境的管理 API 令牌注入对应环境变量。服务地址仅填写协议、主机和端口。使用私有 CA 时，可为 HTTPS 地址添加 `--ca-file` 和 PEM 文件绝对路径。HTTP 仅允许 127.0.0.1。
@@ -101,6 +132,7 @@ local_resource "frontend" {
 
 ```sh
 build/kact doctor                      # 检测 kact.kcl、容器套接字、kubectl 与本地 ./k3s
+build/kact dev                         # 启动开发闭环（或独立工作台）并自动打开 :10350 统一 Dashboard（--no-open 禁用弹窗）
 build/kact up                          # 启动持续开发闭环（文件监听 + 毫秒级热更新 + TCP 端口转发 + serve_cmd + Web UI）
 build/kact up --arg port=8802          # 通过命令行覆盖 args 默认值
 build/kact wait                        # 等待全部（或指定）资源通过就绪探针 / 达到 Ready
@@ -175,7 +207,7 @@ build/kact release verify --project kstudio --tag v0.3.32        # 三段式发�
 ```sh
 (
   set -e
-  bundle=kact-v0.7.1-macos-arm64
+  bundle=kact-v0.7.2-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -187,7 +219,7 @@ build/kact release verify --project kstudio --tag v0.3.32        # 三段式发�
 
 Linux 也可用 `sha256sum -c -` 校验。下文的 `build/kact` 可替换为 `$HOME/.local/bin/kact`。容器作业需要运行本地兼容的 OCI 容器运行时。
 
-> **底层同捆 K3s 控制面**：每个 `kact v0.7.1` 发行包均默认同捆独立发布的 [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) 二进制 —— 解压安装后即可在 `http://127.0.0.1:10350/` 开箱使用「**开发 / 集群 / CI**」一体化 Web 控制台（本地源码构建可执行 `make bundle` 自动拉取并校验 `k3s`）。
+> **底层同捆 K3s 控制面**：每个 `kact v0.7.2` 发行包均默认同捆独立发布的 [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) 二进制 —— 解压安装后即可在 `http://127.0.0.1:10350/` 开箱使用「**开发运行 / 代码变更 / 跨平台构建 & K3s**」唯一统一 Web Dashboard（本地源码构建可执行 `make bundle` 自动拉取并校验 `k3s`）。
 
 ## 构建
 

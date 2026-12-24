@@ -1,7 +1,7 @@
 // Build Unified KAct Web Workbench (Dev Workspace + DiffCode + Cross-Platform Build Console)
 // via shared @kense/ui (React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Zeron Design System).
-// Emits ONE single embedded bundle (`src/interfaces/web_build_console.k`) shared across
-// `kact up`, `kact ui`, and `kact diff` (`src/interfaces/web_dashboard.k` delegates to it).
+// Emits ONE single embedded dashboard (`src/interfaces/web_build_console.k`) shared across
+// `kact dev`, `kact up`, `kact ui`, and `kact diff`.
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

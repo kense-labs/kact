@@ -22,7 +22,7 @@ class CliTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.wd = self.root / "repo"
         self.wd.mkdir()
-        self.env = dict(os.environ, KACT_BUILD_DB=str(self.root / "build.db"), HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="")
+        self.env = dict(os.environ, KACT_BUILD_DB=str(self.root / "build.db"), HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="", BROWSER="none")
         self.workflow = self.wd / "workflow.yml"
         self.write_job("echo ready")
         self.args = [str(BIN), "push", "-C", str(self.wd), "-W", self.workflow.name,
@@ -273,6 +273,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(r_help.returncode, 0, r_help.stderr)
         self.assertIn("kact dev [OPTIONS]", r_help.stdout)
         self.assertIn("--port", r_help.stdout)
+        self.assertIn("--no-open", r_help.stdout)
 
         # 2. `kact dev -f missing.kcl` errors cleanly instead of running CI.
         r_miss = subprocess.run([str(BIN), "dev", "-f", str(self.root / "missing.kcl")], cwd=self.wd, env=self.env,
@@ -326,6 +327,61 @@ class CliTests(unittest.TestCase):
                 out, err = proc.communicate()
         self.assertNotIn("CI_TRAP_TRIGGERED", out + err)
         self.assertIn("kact dev workbench listening on", out)
+
+        # 4. `kact dev` auto-opens the dashboard in browser (both standalone and kact.kcl modes), and `--no-open` disables it.
+        opened_file = self.root / "opened_url.txt"
+        fake_browser = self.root / "fake-browser.sh"
+        fake_browser.write_text(f"#!/bin/sh\nprintf '%s' \"$1\" > {str(opened_file)!r}\n")
+        fake_browser.chmod(0o755)
+        open_env = dict(self.env, BROWSER=str(fake_browser))
+        open_env.pop("CI", None)
+
+        def run_open_case(work_dir, extra_args, expect_open):
+            if opened_file.exists():
+                opened_file.unlink()
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                p_port = s.getsockname()[1]
+            p = subprocess.Popen(
+                [str(BIN), "dev", "--dir", str(work_dir), "--port", str(p_port), *extra_args],
+                cwd=work_dir, env=open_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                dl = time.monotonic() + 8
+                while time.monotonic() < dl:
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{p_port}/healthz", timeout=1) as hz:
+                            if hz.status == 200:
+                                break
+                    except Exception:
+                        time.sleep(0.05)
+                if expect_open:
+                    dl_open = time.monotonic() + 5
+                    while time.monotonic() < dl_open and not opened_file.exists():
+                        time.sleep(0.05)
+                    self.assertTrue(opened_file.exists(), f"kact dev ({extra_args}) did not auto-open browser")
+                    self.assertEqual(opened_file.read_text(), f"http://127.0.0.1:{p_port}/")
+                else:
+                    time.sleep(0.3)
+                    self.assertFalse(opened_file.exists(), f"kact dev ({extra_args}) unexpectedly opened browser")
+            finally:
+                p.terminate()
+                try:
+                    p.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.communicate()
+
+        # 4a. Standalone workbench auto-opens by default, respects --no-open
+        run_open_case(self.wd, [], True)
+        run_open_case(self.wd, ["--no-open"], False)
+
+        # 4b. kact.kcl dev loop auto-opens by default, respects --no-open
+        ws_open = self.root / "ws-open"
+        ws_open.mkdir()
+        (ws_open / "kact.kcl").write_text('workspace { name = "auto-open-test" }\nlocal_resource "svc" { cmd = "true" }\n')
+        run_open_case(ws_open, ["--no-stream"], True)
+        run_open_case(ws_open, ["--no-stream", "--no-open"], False)
 
     def test_ctrl_c_and_sigkill_leave_zero_zombies_or_orphans(self):
         import socket, sys, urllib.request

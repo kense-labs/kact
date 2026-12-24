@@ -578,7 +578,9 @@ fn run_up_or_ci(opts: const dev_engine_service::EngineOptions&) -> i32 {
     }
     defer control_api::stop(api_srv);
 
-    return dev_engine_service::run_dev_loop(db, opts, ws, kcl_path[..], base_dir,
+    var eff_opts = opts;
+    if !api_ok { eff_opts.open_browser = false; }
+    return dev_engine_service::run_dev_loop(db, eff_opts, ws, kcl_path[..], base_dir,
                                             kubectl_bin[..], kubeconfig[..], has_krun, krun_ep) as! i32;
 }
 
@@ -1344,6 +1346,7 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
     if env("KRUN_SOCKET", env_v) && env_v.len > 0 { ws_f.krun_socket = kboot_ddd::clip(env_v[..], 255); }
 
     var no_stream = false;
+    var no_open = false;
     var poll_ms: i32 = 300;
     var arg_kv: u8[>..] = [];
     var has_dir_pos = false;
@@ -1361,6 +1364,7 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
             write_stdout("      --port PORT         Control API & Web UI bind port [env: KACT_PORT] [default: 10350]\n");
             write_stdout("      --krun-socket PATH  KRun CRI v1 Unix socket override [env: KRUN_SOCKET]\n");
             write_stdout("      --no-stream         Disable colored stdout log streaming\n");
+            write_stdout("      --no-open           Do not auto-open the dashboard in a browser\n");
             write_stdout("      --poll-ms MS        File watch & reconciler poll interval (ms) [default: 300]\n");
             write_stdout("      --arg KV            KCL arg overrides (key=val,key2=val2)\n");
             write_stdout("  -h, --help              Show this help message\n\n");
@@ -1420,6 +1424,7 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
             i += 1; continue;
         }
         if a == "--no-stream" { no_stream = true; i += 1; continue; }
+        if a == "--no-open" { no_open = true; i += 1; continue; }
         if a == "--poll-ms" && i + 1 < args.len {
             let mv, mok = parse_int(args[i + 1]);
             if !mok || mv < 50 || mv > 60000 {
@@ -1464,7 +1469,8 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
     // If a kact.kcl workspace exists (or -f was explicitly given), start the full KCL dev loop (`kact up`).
     var kcl_path: u8[>..] = [];
     if ws_f.file.len > 0 || kcl_loader::resolve_kcl_path("", ws_f.dir[..], kcl_path) {
-        let opts = build_opts(ws_f, "up", !no_stream, poll_ms, 0, arg_kv[..]);
+        var opts = build_opts(ws_f, "up", !no_stream, poll_ms, 0, arg_kv[..]);
+        opts.open_browser = !no_open;
         return run_up_or_ci(opts);
     }
 
@@ -1483,6 +1489,9 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
     }
     defer control_api::stop(api_srv);
     write_stdout(str("kact dev workbench listening on http://", ws_f.host[..], ":", ws_f.port, "/ (dir: ", ws_f.dir[..], ")\n"));
+    if !no_open && dev_engine_service::launch_browser(ws_f.host[..], ws_f.port) {
+        write_stdout(str("opened browser: http://", dev_engine_service::browser_host(ws_f.host[..]), ":", ws_f.port, "/\n"));
+    }
     flush_stdout();
     while !is_cancelled() {
         sleep_ms(100);

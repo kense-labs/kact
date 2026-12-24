@@ -47,10 +47,17 @@ export function DagView({ graph, selected, onSelect, statusLabel, t }: DagViewPr
       setSvgSize({ w: flow.scrollWidth, h: flow.scrollHeight });
       setEdges(next);
     };
+    const t0 = window.setTimeout(compute, 0);
+    const t1 = window.setTimeout(compute, 120);
     const raf = requestAnimationFrame(compute);
+    const ro = typeof ResizeObserver !== "undefined" && flowRef.current ? new ResizeObserver(compute) : null;
+    if (ro && flowRef.current) ro.observe(flowRef.current);
     window.addEventListener("resize", compute);
     return () => {
+      window.clearTimeout(t0);
+      window.clearTimeout(t1);
       cancelAnimationFrame(raf);
+      ro?.disconnect();
       window.removeEventListener("resize", compute);
     };
   }, [graph]);

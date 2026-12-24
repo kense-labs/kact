@@ -352,14 +352,15 @@ function BuildConsoleApp() {
             dataTab: "changes",
             badge: diffChangeCount > 0 ? <Badge variant="solid" size="sm" color="gray">{diffChangeCount}</Badge> : undefined,
           },
-          { key: "projects", label: t("项目", "Projects"), icon: <KenseIcons.folder size={16} />, dataTab: "projects" },
+          { key: "overview", label: t("总览", "Overview"), icon: <KenseIcons.dashboard size={16} />, dataTab: "overview" },
         ],
       },
       {
         id: "workspace",
-        label: t("构建与编排", "Build & Orchestrate"),
+        label: t("构建与流水线", "Build & Pipelines"),
         items: [
-          { key: "overview", label: t("概览", "Dashboard"), icon: <KenseIcons.dashboard size={16} />, dataTab: "overview" },
+          { key: "projects", label: t("项目", "Projects"), icon: <KenseIcons.folder size={16} />, dataTab: "projects" },
+          { key: "workflows", label: t("工作流", "Workflows"), icon: <KenseIcons.workflow size={16} />, dataTab: "workflows" },
           {
             key: "builds",
             label: t("构建中心", "Build Center"),
@@ -368,7 +369,6 @@ function BuildConsoleApp() {
             badge: runningCount > 0 ? <Badge variant="solid" size="sm" status="warning">{runningCount}</Badge> : undefined,
           },
           { key: "detail", label: t("任务详情", "Task Detail"), icon: <KenseIcons.gitBranch size={16} />, dataTab: "detail" },
-          { key: "workflows", label: t("工作流", "Workflows"), icon: <KenseIcons.workflow size={16} />, dataTab: "workflows" },
         ],
       },
       {
@@ -446,14 +446,47 @@ function BuildConsoleApp() {
         expandLabel={t("展开菜单", "Expand")}
         navAriaLabel={t("KAct 统一工作台导航", "KAct Unified Workbench Navigation")}
         headerStart={
-          <div className="flex items-center gap-2">
-            <Badge variant="solid" size="sm" color="gray">
-              {view === "dev"
-                ? t("本地开发工作台", "Dev Workspace")
-                : view === "changes"
-                  ? t("代码变更审阅", "DiffCode")
-                  : t("跨平台构建平台", "Build Console")}
-            </Badge>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="mode-switch" role="tablist" aria-label={t("KAct 统一工作台主视图", "KAct Unified Dashboard Primary Views")}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === "dev"}
+                data-primary-mode="dev"
+                className={`mode-switch-btn${view === "dev" ? " active" : ""}`}
+                onClick={() => setView("dev")}
+              >
+                <KenseIcons.terminal size={13} />
+                <span>{t("开发运行", "Dev")}</span>
+                {devSidebarResources.length > 0 && (
+                  <span className="mode-switch-cnt">{devOkCount}/{devSidebarResources.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === "changes"}
+                data-primary-mode="changes"
+                className={`mode-switch-btn${view === "changes" ? " active" : ""}`}
+                onClick={() => setView("changes")}
+              >
+                <KenseIcons.gitPr size={13} />
+                <span>{t("代码变更", "Diff")}</span>
+                {diffChangeCount > 0 && <span className="mode-switch-cnt">{diffChangeCount}</span>}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view !== "dev" && view !== "changes"}
+                data-primary-mode="build"
+                className={`mode-switch-btn${view !== "dev" && view !== "changes" ? " active" : ""}`}
+                onClick={() => setView(view === "dev" || view === "changes" ? "overview" : view)}
+              >
+                <KenseIcons.layers size={13} />
+                <span>{t("构建与系统", "Build")}</span>
+                {runningCount > 0 && <span className="mode-switch-cnt">{runningCount}</span>}
+              </button>
+            </div>
             <div
               className="ready-pill"
               title={
@@ -523,6 +556,7 @@ function BuildConsoleApp() {
             snap={devSnap}
             logs={devLogs}
             online={devOnline}
+            diffChangeCount={diffChangeCount}
             onRefresh={() => void refreshDev()}
             onClearLogs={clearDevLogs}
             onNavigate={setView}

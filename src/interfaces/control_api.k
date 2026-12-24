@@ -46,7 +46,6 @@ struct ControlServerCfg {
     port: i32 = 10350,
     db_path: u8[..255] = "",
     cancel_slot: i64 = -1,
-    build_ui_default: bool = false,
     default_ui_mode: i32 = 0,
     k3s_target: k3s_admin::K3sTarget = k3s_admin::K3sTarget { .. },
 }
@@ -303,7 +302,7 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
     if method == "GET" && (path == "/" || path == "/index.html") {
         let mode = if cfg.default_ui_mode == UI_MODE_DIFF {
             "changes"
-        } else if cfg.build_ui_default || cfg.default_ui_mode == UI_MODE_CONSOLE {
+        } else if cfg.default_ui_mode == UI_MODE_CONSOLE {
             "overview"
         } else {
             "dev"
@@ -1504,7 +1503,6 @@ fn start_console_mode(host: const u8[:], port: i32, base_dir: const u8[:], ui_mo
         port: port,
         db_path: ":memory:",
         cancel_slot: cslot,
-        build_ui_default: ui_mode != UI_MODE_DEV,
         default_ui_mode: ui_mode,
         k3s_target: k3s_admin::K3sTarget {
             base_dir: kboot_ddd::clip(base_dir, 255),

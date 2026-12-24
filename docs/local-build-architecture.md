@@ -9,14 +9,16 @@
 新架构不是推倒重写，而是在 `kact` 现有核心引擎之上进行**三项结构性升级**：
 1. **打通执行层**：将 `runner_env.k` 中的 `is_host` 二元分支抽象为统一的 **Executor 接口层**，把现有 Host、本地容器运行时、SSH 和新增的 本地虚拟化 / Cross 执行器全部收编到单工作流 DAG 调度之下。
 2. **补齐调度与虚拟化底座**：在 `domain/` 层新增零 I/O 的 **资源预算调度策略**（防 32 GiB 宿主机内存抖动）与 **多标签 Runner 匹配器**，在 `infrastructure/` 层新增 **VM Manager**、**Toolchain Env Manager**、**Artifact & Release Manager**。
-3. **状态持久化与控制台统一**：将 CI/Build/VM/Artifact/Release 状态从临时 `dev_state.db` 剥离至 `$HOME/.kact/build.db`（持久化 WAL），并将嵌入式前端升级为 `@kense/ui` Zeron 构建控制台（`src/interfaces/web_build_console.k`）与 Dev 工作台（`src/interfaces/web_dashboard.k` `/build` 互联）。
+3. **状态持久化与单一统一控制台**：将 CI/Build/VM/Artifact/Release 状态从临时 `dev_state.db` 剥离至 `$HOME/.kact/build.db`（持久化 WAL），并将前端严格收敛为**唯一一份** `@kense/ui` Zeron 单文件嵌入式控制台（`src/interfaces/web_build_console.k`，统一承载 `kact dev` 开发运行、DiffCode 代码变更审阅与 6 架构构建中心；`kact dev` 默认自动打开浏览器并支持 `--no-open`）。
+
+![KAct 统一 Dashboard · 开发运行与三支柱顶栏切换](screenshots/dev-logs.png)
 
 ```mermaid
 flowchart TB
     subgraph Interfaces["Interfaces Layer (src/interfaces/)"]
-        CLI["cli_router.k (kact build / vm / env / release / ui / up)"]
-        API["control_api.k (:10350 HTTP/1.1 + SSE + CSRF/Host Guard)"]
-        UI["web_build_console.k & web_dashboard.k (12 Views @kense/ui, Light/Dark, EN/ZH)"]
+        CLI["cli_router.k (kact dev / diff / build / vm / env / release / ui / up)"]
+        API["control_api.k (:10350 HTTP/1.1 + ETag/304 + SSE + CSRF/Host Guard)"]
+        UI["web_build_console.k (Single Unified 14-View Dashboard @kense/ui, Light/Dark, EN/ZH)"]
         KHUB["cloud_deploy_api.k (Optional KHub Pool Agent)"]
     end
 

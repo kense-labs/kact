@@ -80,6 +80,7 @@ export interface DevWorkspaceViewProps {
   snap: ViewSnapshot;
   logs: LogEntry[];
   online: boolean;
+  diffChangeCount: number;
   onRefresh: () => void;
   onClearLogs: () => void;
   onNavigate: (v: ViewId) => void;
@@ -91,6 +92,7 @@ export function DevWorkspaceView({
   snap,
   logs,
   online,
+  diffChangeCount,
   onRefresh,
   onClearLogs,
   onNavigate,
@@ -310,11 +312,11 @@ export function DevWorkspaceView({
             <Empty>
               <EmptyHeader>
                 <EmptyMedia><KenseIcons.terminal size={28} /></EmptyMedia>
-                <EmptyTitle>{t("当前未检测到运行中的 kact up 本地开发会话", "No active kact up dev session")}</EmptyTitle>
+                <EmptyTitle>{t("当前未检测到运行中的 kact dev 本地开发会话", "No active kact dev session")}</EmptyTitle>
                 <EmptyDescription>
                   {t(
-                    "使用 kact up 启动声明式 kact.kcl 服务编排后，实时资源状态、多进程日志、热同步与 DAG 将自动呈现于此。你现在可以直接使用代码变更或跨平台构建能力。",
-                    "Run `kact up` in a workspace with `kact.kcl` to stream live local services, K8s workloads, Live Update & DAG here. You can jump straight to Code Changes or Build Center right now.",
+                    "使用 kact dev（或 kact up）启动声明式 kact.kcl 服务编排后，实时资源状态、多进程日志、热同步与 DAG 将自动呈现于此。你现在可以直接使用代码变更审阅或跨平台构建能力。",
+                    "Run `kact dev` (or `kact up`) in a workspace with `kact.kcl` to stream live local services, K8s workloads, Live Update & DAG here. You can jump straight to Code Changes or Build Center right now.",
                   )}
                 </EmptyDescription>
               </EmptyHeader>
@@ -366,6 +368,17 @@ export function DevWorkspaceView({
           ))}
         </div>
         <div className="flex items-center gap-1.5">
+          <Button
+            variant="tertiary"
+            size="xs"
+            leadingIcon={KenseIcons.gitPr}
+            onClick={() => onNavigate("changes")}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span>{t("代码变更", "Diff")}</span>
+              {diffChangeCount > 0 && <span className="mode-switch-cnt">{diffChangeCount}</span>}
+            </span>
+          </Button>
           <Button
             variant="tertiary"
             size="xs"
@@ -543,12 +556,28 @@ export function DevWorkspaceView({
           </div>
 
           <div className="panel-bar">
-            <Tabs variant="underline" color="brand" value={tab} onValueChange={(v) => setTab(v as DetailTab)}>
+            <Tabs
+              variant="underline"
+              color="brand"
+              value={tab}
+              onValueChange={(v) => {
+                if (v === "diff") {
+                  onNavigate("changes");
+                  return;
+                }
+                setTab(v as DetailTab);
+              }}
+            >
               <TabsList>
                 <TabItem value="logs" icon={KenseIcons.terminal} label={t("日志", "Logs")} />
                 <TabItem value="overview" icon={KenseIcons.dashboard} label={t("概览", "Overview")} />
                 <TabItem value="config" icon={KenseIcons.file} label={t("配置", "Config")} />
                 <TabItem value="dag" icon={KenseIcons.flow} label={t("依赖图 DAG", "DAG")} />
+                <TabItem
+                  value="diff"
+                  icon={KenseIcons.gitPr}
+                  label={diffChangeCount > 0 ? `${t("代码变更", "Diff")} (${diffChangeCount})` : t("代码变更", "Diff")}
+                />
               </TabsList>
             </Tabs>
             <span className="text-label text-fg-subtle font-mono">

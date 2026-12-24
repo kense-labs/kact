@@ -19,7 +19,7 @@ from urllib.parse import urldefrag
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_SRC = Path(__file__).resolve().parent
-VERSION = "v0.7.1"
+VERSION = "v0.7.2"
 GITHUB_URL = "https://github.com/kense-labs/kact"
 RELEASES_URL = "https://github.com/kense-labs/kact/releases"
 
@@ -127,6 +127,14 @@ def rewrite_md_href(href: str, in_docs_dir: bool) -> str:
     if target:
         prefix = "" if in_docs_dir else "docs/"
         return f"{prefix}{target}" + (f"#{frag}" if frag else "")
+    if norm.startswith("docs/"):
+        rel_doc = norm[5:]
+        if (REPO_ROOT / "docs" / rel_doc).exists():
+            prefix = "" if in_docs_dir else "docs/"
+            return f"{prefix}{rel_doc}" + (f"#{frag}" if frag else "")
+    if norm and (REPO_ROOT / "docs" / norm).exists():
+        prefix = "" if in_docs_dir else "docs/"
+        return f"{prefix}{norm}" + (f"#{frag}" if frag else "")
     if norm and not norm.endswith(".html"):
         return f"{GITHUB_URL}/blob/main/{norm}" + (f"#{frag}" if frag else "")
     return href
@@ -142,7 +150,19 @@ def render_inline(text: str, in_docs_dir: bool = True) -> str:
 
     text = re.sub(r"`([^`]+)`", stash_code, text)
     text = html.escape(text, quote=False)
-    text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", lambda m: f"<em>{m.group(1) or 'image'}</em>", text)
+    def repl_img(m: re.Match[str]) -> str:
+        alt = m.group(1) or ""
+        raw_src = html.unescape(m.group(2)).strip().split()[0]
+        src = rewrite_md_href(raw_src, in_docs_dir)
+        cap = f'<figcaption style="text-align:center;font-size:12.5px;opacity:.72;margin-top:6px;">{alt}</figcaption>' if alt else ""
+        return (
+            f'<figure style="margin:18px 0;">'
+            f'<img src="{html.escape(src, quote=True)}" alt="{html.escape(alt, quote=True)}" loading="lazy" '
+            f'style="max-width:100%;height:auto;border-radius:10px;border:1px solid var(--k-border,#e5e7eb);box-shadow:0 4px 18px rgba(0,0,0,.07);display:block;margin:0 auto;">'
+            f'{cap}</figure>'
+        )
+
+    text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", repl_img, text)
 
     def repl_link(m: re.Match[str]) -> str:
         label = m.group(1)
@@ -1223,6 +1243,14 @@ def build_site(out_dir: Path, run_check: bool) -> int:
     proto_src = REPO_ROOT / "docs" / "local-build-prototype.html"
     if proto_src.exists():
         shutil.copy2(proto_src, out_dir / "docs" / "local-build-prototype.html")
+
+    tut_src = REPO_ROOT / "docs" / "dashboard-tutorial.html"
+    if tut_src.exists():
+        shutil.copy2(tut_src, out_dir / "docs" / "dashboard-tutorial.html")
+
+    shots_src = REPO_ROOT / "docs" / "screenshots"
+    if shots_src.exists():
+        shutil.copytree(shots_src, out_dir / "docs" / "screenshots")
 
     (out_dir / "index.html").write_text(render_landing("zh", css_v, js_v), encoding="utf-8")
     (out_dir / "en" / "index.html").write_text(render_landing("en", css_v, js_v), encoding="utf-8")

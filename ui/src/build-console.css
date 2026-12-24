@@ -21,6 +21,57 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-base);
+}
+.mode-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+.mode-switch-btn:hover {
+  color: var(--fg-default);
+}
+.mode-switch-btn.active {
+  background: var(--surface-floating);
+  color: var(--fg-default);
+  box-shadow: var(--shadow-control);
+}
+.mode-switch-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--emphasis);
+  color: var(--fg-subtle);
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.mode-switch-btn.active .mode-switch-cnt {
+  background: var(--brand-subtle, var(--emphasis));
+  color: var(--fg-default);
+}
 .conn-dot {
   width: 7px;
   height: 7px;

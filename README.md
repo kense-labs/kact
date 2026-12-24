@@ -19,6 +19,37 @@ curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/instal
 brew install kense-labs/tap/kact
 ```
 
+## Unified Single Dashboard (`kact dev` · `kact diff` · `kact ui`)
+
+`kact` ships **one single embedded Web Workbench** (`src/interfaces/web_build_console.k`, cached via `ETag`/`304 Not Modified`) shared across every mode. Running `kact dev` starts your local `kact.kcl` services (or standalone Dev Workbench) and **automatically opens the dashboard in your browser** (pass `--no-open` to disable; Ctrl+C cleanly reaps the entire process tree with zero zombie processes).
+
+Use the top-bar 3-pillar switcher (**Dev | Diff | Build**) or sidebar groups to switch zero-reload between live service logs, DiffCode Git review, and 6-arch cross-platform builds — full 18-shot interactive guide: [Unified Dashboard Tutorial (HTML)](docs/dashboard-tutorial.html) · [Web UI Architecture](docs/local-build-ui.md).
+
+```sh
+kact dev                  # Start local dev loop & auto-open unified dashboard (http://127.0.0.1:10350/)
+kact dev --no-open        # Start without auto-opening browser
+kact diff                 # Open unified dashboard directly on DiffCode code review
+kact ui                   # Open unified dashboard directly on Cross-Platform Build Overview
+```
+
+### Dev Workspace & Dependency DAG (`kact dev`)
+
+![KAct Dev Workspace — Top-bar 3-pillar switcher & live streaming logs](docs/screenshots/dev-logs.png)
+
+![KAct Dev Workspace — Resource Dependency Topology DAG](docs/screenshots/dev-dag.png)
+
+### DiffCode Local Git Review & Commit Graph (One-Click Switch from `kact dev`)
+
+![KAct DiffCode — Split diff review, hunk/line staging & commit panel](docs/screenshots/diff-split.png)
+
+![KAct DiffCode — Multi-branch Git commit graph](docs/screenshots/diff-graph.png)
+
+### 6-Arch Cross-Platform Build Center & Dark Theme
+
+![KAct Cross-Platform Build Center — 6-architecture matrix & 32 GiB RAM budget guard](docs/screenshots/builds.png)
+
+![KAct Unified Dashboard — Zeron Dark Theme](docs/screenshots/dark-dev.png)
+
 ## Manage KStack environments
 
 Set each platform management token in the indicated environment variable using your secret manager. Configure the management API origin without a path. Use HTTPS with an optional absolute `--ca-file` PEM path for a private CA. HTTP requires the loopback address 127.0.0.1.
@@ -102,6 +133,7 @@ Run and control the live workspace (first-class support for pure-K `./k3s`, any 
 
 ```sh
 build/kact doctor                      # Verify kact.kcl, container socket, kubectl & ./k3s kubeconfig
+build/kact dev                         # Start dev loop (or standalone workbench) & auto-open :10350 Unified Dashboard (`--no-open` disables)
 build/kact up                          # Watch files, Live Update hot-sync, deploy, TCP port-forward, serve_cmd & :10350 Web UI
 build/kact up --arg port=8802          # Override `args { ... }` defaults from CLI
 build/kact wait                        # Block until all (or one named) resources pass readiness probes / reach Ready
@@ -176,7 +208,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 ```sh
 (
   set -e
-  bundle=kact-v0.7.1-macos-arm64
+  bundle=kact-v0.7.2-macos-arm64
   grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "$bundle.tar.gz"
   mkdir -p "$HOME/.local/bin"
@@ -188,7 +220,7 @@ Download an archive and its matching `SHA256SUMS` from [Releases](https://github
 
 On Linux you can also use `sha256sum -c -`. Replace `build/kact` below with `$HOME/.local/bin/kact` when using this installation. Container jobs require a running local OCI container runtime.
 
-> **Bundled K3s Control Plane:** Every `kact v0.7.1` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | Cluster (K3s) | CI** Workbench on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
+> **Bundled K3s Control Plane:** Every `kact v0.7.2` release archive bundles the standalone [`kense-labs/k3s` `v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7) binary right beside `kact` — giving you the unified **Dev | DiffCode | Build & K3s** Dashboard on `http://127.0.0.1:10350/` out of the box (`make bundle` pulls & SHA-256 verifies `k3s` locally too).
 
 ## Build
 

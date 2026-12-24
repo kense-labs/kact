@@ -204,7 +204,7 @@ async function main() {
   const { dir: repoDir, mergeSha } = buildRichTestRepo();
   const procs = [];
   const spawnKact = (args, cwd) => {
-    const p = spawn(KACT_BIN, args, { cwd, stdio: "pipe" });
+    const p = spawn(KACT_BIN, args, { cwd, stdio: "pipe", env: { ...process.env, BROWSER: "none" } });
     procs.push(p);
     return p;
   };
@@ -501,34 +501,37 @@ async function main() {
       assert.equal(mDiff.errors.length, 0, `kact diff DOM errors:\n${mDiff.errors.join("\n")}`);
       mDiff.dom.window.close();
 
-      // E2. Mode 2 (`kact up`): Direct Dev Workspace landing + live resource/logs + zero-reload DiffCode + log preservation
+      // E2. Mode 2 (`kact dev`): Direct Dev Workspace landing + live resource/logs + zero-reload DiffCode via top switcher + log preservation
       const upPort = diffPort + 1;
-      spawnKact(["up", "--port", String(upPort)], repoDir);
+      spawnKact(["dev", "--port", String(upPort)], repoDir);
       await waitForHealth(upPort);
 
       const mUp = await mountLivePage(`http://127.0.0.1:${upPort}/`);
       assert.ok(mUp.html.includes('<meta name="kact-init-mode" content="dev">'));
       const docU = mUp.dom.window.document;
-      assert.ok(docU.querySelector("#dev-shell"), "kact up must land on #dev-shell");
+      assert.ok(docU.querySelector("#dev-shell"), "kact dev must land on #dev-shell");
+      assert.ok(docU.querySelector('[data-primary-mode="dev"]'), "Expected top-bar Dev primary mode switcher");
+      assert.ok(docU.querySelector('[data-primary-mode="changes"]'), "Expected top-bar Diff primary mode switcher");
+      assert.ok(docU.querySelector('[data-primary-mode="build"]'), "Expected top-bar Build primary mode switcher");
       await waitUntil(
         () => (docU.body.textContent || "").includes("api-dev") && (docU.body.textContent || "").includes("READY_MARKER_FROM_KACT_UP"),
         10000,
-        "live api-dev resource and logs in kact up",
+        "live api-dev resource and logs in kact dev",
       );
       mUp.dom.window.__spaToken = 2026;
-      clickEl(mUp.dom.window, docU.querySelector('[data-tab="changes"]'));
+      clickEl(mUp.dom.window, docU.querySelector('[data-primary-mode="changes"]'));
       await waitUntil(
         () => !!docU.querySelector(".diff-workspace") && !!docU.querySelector(".diff-split-row") && (docU.body.textContent || "").includes("app.ts"),
         8000,
-        "zero-reload DiffCode inside kact up",
+        "zero-reload DiffCode via top-bar switcher inside kact dev",
       );
-      clickEl(mUp.dom.window, docU.querySelector('[data-tab="overview"]'));
+      clickEl(mUp.dom.window, docU.querySelector('[data-primary-mode="build"]'));
       await new Promise((r) => setTimeout(r, 120));
-      clickEl(mUp.dom.window, docU.querySelector('[data-tab="dev"]'));
+      clickEl(mUp.dom.window, docU.querySelector('[data-primary-mode="dev"]'));
       await new Promise((r) => setTimeout(r, 120));
-      assert.equal(mUp.dom.window.__spaToken, 2026, "Unexpected full-page reload on tab switch");
+      assert.equal(mUp.dom.window.__spaToken, 2026, "Unexpected full-page reload on primary switcher");
       assert.ok((docU.body.textContent || "").includes("READY_MARKER_FROM_KACT_UP"), "Dev logs not preserved across view switches");
-      assert.equal(mUp.errors.length, 0, `kact up DOM errors:\n${mUp.errors.join("\n")}`);
+      assert.equal(mUp.errors.length, 0, `kact dev DOM errors:\n${mUp.errors.join("\n")}`);
       mUp.dom.window.close();
 
       // E3. Mode 1 (`kact ui`): Direct Build Overview landing + all 14 views + Cmd+K + EN toggle

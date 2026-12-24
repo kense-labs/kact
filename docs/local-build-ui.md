@@ -1,47 +1,76 @@
 # kact 本地跨平台构建系统：可视化控制台与交互架构
 
-> **当前实现**：基于 **React 19 + Tailwind CSS v4 + `@kense/ui` Zeron 设计系统** 构建的单文件嵌入式 Web 控制台，通过 `node ui/build.mjs` 编译内联为纯 K 模块 `src/interfaces/web_build_console.k`（供 `kact ui` 直接服务）与 `src/interfaces/web_dashboard.k`（供 `kact up` 的 Dev / Cluster / CI 工作台服务，顶部一键跳转 `/build`）。运行时 **零 Node / 外部静态文件依赖**，单二进制纯 K 直接提供全部 HTTP + SSE 交互能力。
-> **静态设计原型**：同目录 [`local-build-prototype.html`](./local-build-prototype.html) 保留早期高保真交互参考。
+> **当前实现**：基于 **React 19 + Tailwind CSS v4 + `@kense/ui` Zeron 设计系统** 构建的**唯一单文件嵌入式统一 Dashboard**，通过 `node ui/build.mjs` 编译内联为纯 K 模块 `src/interfaces/web_build_console.k`（全仓唯一前端载体，支持 `ETag`/`304 Not Modified` 缓存）。无论执行 `kact dev`（默认自动拉起浏览器，可传 `--no-open`）、`kact up`、`kact diff` 还是 `kact ui`，全部打开同一套 14 视图工作台并通过顶栏三支柱切换器零刷新切换。
+> **全 14 页实机截图图文教程**：同目录 [`dashboard-tutorial.html`](./dashboard-tutorial.html)（含 18 张高清截图、目录定位与点击放大图廊）。
 
 ---
 
-## 1. UI 载体架构（已落地）
+## 1. 单一统一 Dashboard 架构（已落地）
 
-`kact` 内置纯 K HTTP Control API（`src/interfaces/control_api.k`，默认 `:10350`）同时托管两个入口，共享同一套 CSRF / Host / Origin 安全防护与 SQLite WAL 持久化存储：
+`kact` 内置纯 K HTTP Control API（`src/interfaces/control_api.k`，默认 `:10350`）仅维护**唯一一份**嵌入式控制台，按启动命令决定 `/` 初始落点，共享同一套 CSRF / Host / Origin 安全防护、SQLite WAL 持久化存储与 `ETag` 条件缓存：
 
-| 入口 | 启动命令 | 内嵌源码模块 | 定位 |
-|------|---------|-------------|------|
-| **Build Console (`/build` 或 `kact ui` 根路径 `/`)** | `kact ui [--port 10350]` | `ui/src/build/*` → `src/interfaces/web_build_console.k` | 12 视图全局跨平台构建控制台：6 架构构建中心、交叉编译 DAG、实时 SSE 日志、VM 驾驶舱、Git VM-as-Code、工具链 Profile 探针、产物与 PE 预检、三段式发布门禁 |
-| **Dev / K3s / CI Dashboard (`/` in `kact up`)** | `kact up [--port 10350]` | `ui/src/App.tsx` → `src/interfaces/web_dashboard.k` | 本地 `kact.kcl` 多服务与同捆 `./k3s` 集群开发控制台，顶栏内置 **「构建控制台 (/build)」** 快捷跳转 |
-| **KCode / KStudio 集成** | 内置面板直连 `http://127.0.0.1:10350` | 复用同源 Web UI | 无需用 Rust/GPUI 重复造轮子，CLI / 浏览器 / IDE Webview 体验完全一致 |
+| 启动命令 / 路由 | 默认初始视图 | 内嵌源码模块 | 定位 |
+|----------------|-------------|-------------|------|
+| `kact dev [--port 10350] [--no-open]` / `/dev` | **开发运行 (`dev`)** | `ui/src/BuildConsoleApp.tsx` → `src/interfaces/web_build_console.k` | 本地 `kact.kcl` 多服务与 KRun/K3s 实时编排、日志流、依赖 DAG；**默认自动打开浏览器**，顶栏与工具栏一级直达 DiffCode 代码变更，Ctrl+C 彻底回收整棵进程树 |
+| `kact diff [--port 10350]` / `/diff` | **代码变更 (`changes`)** | 同上（唯一包） | DiffCode 零锁 Git 变更审阅：分栏/统一视图、单行与 Hunk 暂存/回滚、Commit/Amend、分支提交图谱、Blame、文件历史与 Stash 管理 |
+| `kact ui [--port 10350]` / `/build` | **总览 (`overview`)** | 同上（唯一包） | 6 架构跨平台构建中心、交叉编译 DAG、实时 SSE 日志、QEMU VM 驾驶舱、Git VM-as-Code、工具链探测、产物与发布门禁 |
+| **KCode / KStudio 集成** | 直连 `http://127.0.0.1:10350` | 复用同源 Web UI | CLI / 浏览器 / IDE Webview 体验 100% 一致 |
 
 ---
 
-## 2. 信息架构与 12 个核心视图
+## 2. 信息架构、顶栏三支柱与 14 个核心视图
 
-采用左侧导航栏（`KenseAppShell`）+ 顶部 44px 粘性顶栏（压力感知宿主机 RAM / Reclaimable 实时胶囊 + 全局 `Cmd+K` 快速跳转面板 + 中/英双语 + 浅色/深色主题 + 外置 NVMe 安全弹出状态指示）：
+采用左侧 4 分组导航栏（`KenseAppShell`）+ 顶部 44px 粘性顶栏：**顶栏三支柱切换器（`开发运行 | 代码变更 | 构建与系统`）** + 宿主机 RAM/VM 压力遥测胶囊 + `⌘K` 全局命令面板 + 中/英双语 + 浅/深色主题：
 
 ```text
-kact Build Console (:10350)
-├── 概览 Dashboard          [P0] KPI 指标、32 GiB 压力感知内存条（实占/可回收缓存/7G 保底/压力等级）、最近构建与快捷操作
-├── 项目 Projects           [P1] 多项目自动发现与注册（KStudio / KCode / KAct / KRun）、build.kcl 与 GHA 状态
-├── 工作流 Workflows        [P1] 标准 .github/workflows/*.yml 浏览与触发
-├── 构建中心 Builds         [P0 · 核心] 6 架构目标卡片、candidate/signed/release 模式、并发滑块与 7G 保底内存估算
-├── 任务详情 Detail         [P0 · 核心] SVG Bezier 交叉编译 DAG、Job/Step 树、SSE 实时日志、节点重试、等效 CLI 命令
-├── 构建节点 Runners        [P1] Local Native / HVF / TCG / SSH 节点池、加速等级与租约状态
-├── 虚拟机 Virtual Machines [P0] 运行实例（卡片/列表、一键复制 kact vm ssh、L1 哈希、调配启动/429 降配、SSH/日志、模板 GC、Windows 向导、Win PE 预检）+ Git 代码化蓝图（Up/重烘焙 L1/重置/导出 .kbox）
-├── 构建环境 Environments   [P1] default / rust-cross / tauri-cross 三 Profile 切换、rustup vs Homebrew PATH 冲突告警、cargo-xwin/LLVM/NSIS 探测
-├── 构建产物 Artifacts      [P1] 六架构产物表、SHA-256 一键复制、签名状态、Windows 产物一键触发 Tier-1 PE 预检
-├── 发布管理 Releases       [P1] 6 平台×5 维完整性矩阵、三段式发布门禁校验与公开回读
-├── 缓存管理 Cache          [P2] Cargo / sccache / xwin / Bun 缓存统计
-└── 设置 Settings           [P2] 32 GiB 压力感知红线、可回收缓存与 vm_pressure_level 实时遥测、内存预算策略参数
+KAct Unified Dashboard (:10350)
+├── 开发与审阅
+│   ├── 开发运行 Dev Workspace  [默认入口] 多服务状态/实时日志/配置/资源依赖 DAG/快捷 Diff 入口
+│   ├── 代码变更 DiffCode       [一级入口] 6 差异范围、分栏/统一、单行/Hunk 暂存回滚、提交图谱、Blame、Stash
+│   └── 总览 Overview           [全局态势] KPI 指标、32 GiB 压力感知内存条、最近构建与快捷操作
+├── 构建与流水线
+│   ├── 项目 Projects           多项目发现与注册、快速发起构建或变更审阅
+│   ├── 工作流 Workflows        标准 .github/workflows/*.yml 浏览与本地触发
+│   ├── 构建中心 Builds         6 架构目标卡片、candidate/signed/release 模式与 32 GiB 内存预算门禁
+│   └── 任务详情 Detail         SVG Bezier 交叉编译 DAG、Job/Step 树、SSE 实时日志与单节点重试
+├── 本地基础设施
+│   ├── 构建节点 Runners        Local Native / KRun CRI / HVF / TCG / SSH 节点池
+│   ├── 虚拟机 Virtual Machines 3 层 CoW 运行实例、9 步创建向导、Windows 11 合规向导、Git 代码化蓝图
+│   └── 构建环境 Environments   default / rust-cross / tauri-cross 工具链探针与 PATH 冲突告警
+└── 产物与发布
+    ├── 构建产物 Artifacts      六架构产物表、SHA-256 摘要与 Windows Tier-1 PE 预检
+    ├── 发布管理 Releases       6 平台×5 维完整性矩阵与三段式发布门禁校验
+    ├── 缓存管理 Cache          构建缓存、OCI 镜像层与 xwin/Cargo 缓存空间回收
+    └── 设置 Settings           主题/语言、32 GiB 压力感知红线与内存预算策略
 ```
+
+### 核心页面实机截图
+
+#### 开发运行工作台与资源依赖 DAG（`kact dev` 默认落点）
+
+![开发运行工作台：顶栏三支柱切换器与多服务实时日志](screenshots/dev-logs.png)
+
+![开发运行工作台：kact.kcl 资源依赖拓扑 DAG](screenshots/dev-dag.png)
+
+#### DiffCode 代码变更与 Git 分支图谱（顶栏一键零刷新切换）
+
+![DiffCode 分栏差异审阅：文件树、行级暂存与提交面板](screenshots/diff-split.png)
+
+![DiffCode Git 提交图谱：多分支轨道与合并提交浏览](screenshots/diff-graph.png)
+
+#### 深色模式预览（Zeron Dark Theme）
+
+![深色模式下的开发运行工作台](screenshots/dark-dev.png)
+
+![深色模式下的 DiffCode 代码变更审阅](screenshots/dark-diff.png)
 
 ---
 
 ## 3. 六大核心页面交互与组件规格
 
 ### 页面 1：构建概览（Dashboard）
+
+![构建概览 Dashboard：KPI 卡片、宿主机 32 GiB 内存水位与最近构建](screenshots/overview.png)
 
 - **顶部 KPI 条（5 列高密度指标卡）**：运行中任务（含活体呼吸点）、排队等待数、近 30 次构建成功率、平均六架构总耗时、活跃 Runner / 运行中 VM 数（如 `2 / 4 VMs · 12.0 GiB`）。
 - **宿主机资源健康带（针对 32 GiB Mac 定制）**：
@@ -50,6 +79,8 @@ kact Build Console (:10350)
 - **双栏主区**：左栏为「最近构建记录」（状态图标 + 项目 + 版本/Tag + 6 架构迷你状态矩阵点 + 耗时 + 跳转详情）；右栏为「最近发布版本」与「快捷操作面板」（新建六架构构建、运行工作流、创建虚拟机、发布版本、安全停止所有 VM）。
 
 ### 页面 2：跨平台构建中心（Builds — 核心页面）
+
+![跨平台构建中心：6 架构目标矩阵与 32 GiB 内存预算门禁](screenshots/builds.png)
 
 - **顶部配置区（紧凑两行表单，零营销留白）**：
   - 第 1 行：项目选择器（`kstudio` / `kcode` / `kact`）、Git Ref（分支 / Tag / Commit SHA）、构建版本（自动读取 `product.json` / `Cargo.toml`）、构建模式（`candidate` 本地候选 / `signed` 正式签名 / `release` 构建并准备发布）。
@@ -82,6 +113,8 @@ kact Build Console (:10350)
 
 ### 页面 3：构建任务详情（Build Detail）
 
+![构建任务详情：多架构 Job 状态与执行明细](screenshots/build-detail.png)
+
 参考 GitHub Actions + Linear 精准工艺，采用「顶部摘要条 + 可折叠交叉编译 DAG 画布 + 左侧 Job/Step 树 + 右侧多标签工作区（实时日志 / 构建时间线 / 资源曲线 / 产物列表 / 测试报告）」：
 
 - **可视化交叉编译 DAG**：
@@ -99,6 +132,8 @@ kact Build Console (:10350)
 
 ### 页面 4：虚拟机管理（Virtual Machines）
 
+![QEMU 虚拟机管理：运行实例与 Git 代码化蓝图](screenshots/vms.png)
+
 - **双子页签**：
   - **运行实例（VM Fleet）**：支持卡片/列表切换；每张卡片展示 OS 图标、HVF/TCG 加速徽章、L1 模板哈希、SSH 端口、PID/TPM2/租约、一键复制 `kact vm ssh <name>`，以及 `启动` / `调配启动 (--ram/--wait)` / `停止` / `SSH / 日志` / `SSH 冒烟` / `快照` / `克隆` / `删除 (--purge)` 全套操作；启动命中 `HTTP 429` 内存预算拒绝时自动弹出含预算明细与一键建议降配值（`--ram`）的调配启动弹窗。
   - **Git 代码化蓝图（Git VM-as-Code）**：实时展示 `.kact/vms.kcl` + `.kact/vms.lock` 的 L0→L1 漂移矩阵与 Git 卫生检查告警，支持 **Up 自动下载 cloudimg 与生成 SSH 密钥** 开关、单机 `Up` / `重烘焙 L1` / `<100ms 重置` / `导出 .kbox`（Windows 授权介质禁用并提示 403 合规红线）、`查看 vms.kcl`、`同步 Lock`、`反向导出蓝图`。
@@ -111,6 +146,8 @@ kact Build Console (:10350)
   - `rust-cross` / `tauri-cross`：额外核验 `rustc`（检测 Homebrew 抢占 `rustup` 的 PATH 冲突并输出警告横幅）、`x86_64-pc-windows-msvc` rust-std、`cargo-xwin`、`lld-link` / `llvm-rc` / `clang-cl`、`makensis`（NSIS）、`xwin` CRT 缓存、`llvm-readobj` 与 UTF-8 Locale 护栏。
 
 ### 页面 6：发布管理（Releases）
+
+![发布管理 Releases：多平台产物完整性与发布门禁](screenshots/releases.png)
 
 - 顶部版本选择器 + 发布渠道切换（`Draft` / `Stable` / `Pre-release`）+ Git Tag 与 Commit SHA 强绑定展示。
 - **6 平台 × 5 维完整性矩阵**（与 KStudio v0.3.32 完全对齐）：
