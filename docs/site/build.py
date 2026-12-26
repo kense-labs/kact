@@ -16,6 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 from urllib.parse import urldefrag
+from kense_nav import render_brand_split, render_unified_footer, render_unified_topnav
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_SRC = Path(__file__).resolve().parent
@@ -572,17 +573,16 @@ def render_topbar(lang: str, root: str, zh_href: str, en_href: str) -> str:
         f'<span>{zh_n if is_zh else en_n}</span>{check}</button>'
         for pid, zh_n, en_n in presets
     )
-    return f"""<header class="topbar product">
+    brand_lockup = render_brand_split("KAct", "KAct", f"{root}en/index.html", f"{root}index.html", is_zh)
+    topnav = render_unified_topnav(is_zh)
+    return f"""<div class="kense-nav-veil" data-kense-nav-veil aria-hidden="true"></div>
+<header class="topbar product" data-kense-topbar>
   <div class="inner">
     <div class="company-brand-group">
       <button type="button" class="mobile-nav-btn" id="k-mobile-nav" aria-label="Toggle navigation" aria-expanded="false">{kui_icon("menu", 16)}</button>
-      <div class="brand-split">
-        <a class="brand-product brand-wordmark" href="{home_href}" aria-label="KAct home">
-          <span class="brand-home" aria-hidden="true">{kense_emblem_svg(24, "kense-bars-top")}</span>
-          <span>KAct</span>
-        </a>
-      </div>
+      {brand_lockup}
     </div>
+    {topnav}
     <div class="actions">
       <div class="controls">
         <button type="button" class="chip" data-search-open aria-label="{'搜索文档 (⌘K)' if is_zh else 'Search docs (⌘K)'}" title="{'搜索文档 (⌘K)' if is_zh else 'Search docs (⌘K)'}">{kui_icon("search", 15)}</button>
@@ -631,52 +631,7 @@ def render_cmdk(lang: str) -> str:
 
 
 def render_footer(lang: str, root: str) -> str:
-    is_zh = lang == "zh"
-    home_href = f"{root}index.html" if is_zh else f"{root}en/index.html"
-    return f"""<footer class="k-company-footer k-bounds">
-  <div class="k-footer-card">
-    <div class="k-footer-grid">
-      <div class="k-footer-brand">
-        <a class="k-footer-lockup" href="{home_href}">
-          {kense_emblem_svg(22, "kense-bars-footer")}
-          <span>KAct</span>
-        </a>
-        <p>{'100% 纯 K 构建的本地全栈开发编排、6 架构跨平台构建、Git 代码化虚拟机与本地 GitHub Actions 执行引擎。' if is_zh else '100% pure-K local full-stack dev orchestrator, 6-arch cross-platform build system, Git VM-as-Code, and local GitHub Actions engine.'}</p>
-      </div>
-      <div class="k-footer-col">
-        <h3>{'核心文档' if is_zh else 'Documentation'}</h3>
-        <ul>
-          <li><a href="{root}docs/overview-{'zh' if is_zh else 'en'}.html">{'快速开始与总览' if is_zh else 'Overview & Quickstart'}</a></li>
-          <li><a href="{root}docs/local-build-architecture.html">{'跨平台构建架构' if is_zh else 'Build Architecture'}</a></li>
-          <li><a href="{root}docs/local-build-ui.html">{'Web 构建控制台' if is_zh else 'Web Build Console'}</a></li>
-          <li><a href="{root}docs/local-build-config.html">{'声明式配置与 GHA' if is_zh else 'Declarative Config & GHA'}</a></li>
-        </ul>
-      </div>
-      <div class="k-footer-col">
-        <h3>{'虚拟化与优化' if is_zh else 'Virtualization & Tuning'}</h3>
-        <ul>
-          <li><a href="{root}docs/vm-as-code.html">{'Git 代码化虚拟机 (VM-as-Code)' if is_zh else 'Git VM-as-Code'}</a></li>
-          <li><a href="{root}docs/vm-runner.html">{'虚拟机运行器生命周期' if is_zh else 'VM Runner Lifecycle'}</a></li>
-          <li><a href="{root}docs/local-build-performance.html">{'性能基线与波次调度' if is_zh else 'Performance & Waves'}</a></li>
-          <li><a href="{root}docs/kstudio-migration.html">{'KStudio 六架构实战' if is_zh else 'KStudio 6-Arch Practice'}</a></li>
-        </ul>
-      </div>
-      <div class="k-footer-col">
-        <h3>{'验证与发布' if is_zh else 'Verification & Releases'}</h3>
-        <ul>
-          <li><a href="{root}docs/verification.html">{'TLA+ & CBMC 形式化验证' if is_zh else 'TLA+ & CBMC Proofs'}</a></li>
-          <li><a href="{root}docs/local-build-roadmap.html">{'分阶段实施路线图' if is_zh else 'Implementation Roadmap'}</a></li>
-          <li><a href="{RELEASES_URL}" target="_blank" rel="noreferrer">{'GitHub Releases 归档' if is_zh else 'GitHub Releases'}</a></li>
-          <li><a href="{GITHUB_URL}" target="_blank" rel="noreferrer">kense-labs/kact</a></li>
-        </ul>
-      </div>
-    </div>
-    <div class="k-footer-legal">
-      <span>© KAct {VERSION} · Kense Labs · Pure K (klang ≥ 0.9.3)</span>
-      <a href="{RELEASES_URL}/tag/{VERSION}" target="_blank" rel="noreferrer">{'发布说明 ' + VERSION if is_zh else 'Release ' + VERSION}</a>
-    </div>
-  </div>
-</footer>"""
+    return render_unified_footer(lang == "zh")
 
 
 # ---------- Landing Page Renderer (1:1 with klang/docs/site/landing.py) ----------
