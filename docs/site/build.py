@@ -16,7 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 from urllib.parse import urldefrag
-from kense_nav import render_brand_split, render_unified_footer, render_unified_topnav
+from kense_nav import minify_css, optimize_html_perf, PERF_EXTRA_CSS, render_brand_split, render_unified_footer, render_unified_topnav
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_SRC = Path(__file__).resolve().parent
@@ -1061,7 +1061,7 @@ def render_landing(lang: str, css_v: str, js_v: str) -> str:
 {render_footer(lang, root)}
 {render_cmdk(lang)}
 </div>
-<script src="{root}site.js?v={js_v}"></script>
+<script src="{root}site.js?v={js_v}" defer></script>
 </body>
 </html>"""
     return render_head(title, desc, lang, "landing", root, css_v) + "\n" + body
@@ -1134,7 +1134,7 @@ def render_doc_page(
 {render_footer(lang, root)}
 {render_cmdk(lang)}
 </div>
-<script src="{root}site.js?v={js_v}"></script>
+<script src="{root}site.js?v={js_v}" defer></script>
 </body>
 </html>"""
     return render_head(f"{title} — KAct Docs", f"KAct Documentation: {title}", lang, "docs", root, css_v) + "\n" + page_html
@@ -1188,7 +1188,7 @@ def build_site(out_dir: Path, run_check: bool) -> int:
     js_src = SITE_SRC / "site.js"
     css_v = short_hash(css_src)
     js_v = short_hash(js_src)
-    shutil.copy2(css_src, out_dir / "style.css")
+    (out_dir / "style.css").write_text(minify_css(css_src.read_text(encoding="utf-8")) + PERF_EXTRA_CSS, encoding="utf-8")
     shutil.copy2(js_src, out_dir / "site.js")
 
     fonts_src = SITE_SRC / "fonts"
