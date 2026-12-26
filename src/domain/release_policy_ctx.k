@@ -28,6 +28,7 @@ struct ReleasePolicy {
     expected_tag: u8[..63] = "",      // e.g. v0.3.33
     expected_commit: u8[..63] = "",
     require_macos_signed: bool = true,
+    require_mobile_signed: bool = false,
     is_prerelease: bool = false,
 }
 
@@ -77,6 +78,21 @@ fn is_macos_target(tid: const u8[:]) -> bool {
     return starts_with(tid, "darwin-") || starts_with(tid, "macos-");
 }
 
+fn is_mobile_target(tid: const u8[:]) -> bool {
+    return starts_with(tid, "android-") || starts_with(tid, "ios-");
+}
+
+fn is_mobile_signing_satisfied(is_mobile: bool, require_signed: bool, signed_ok: bool) -> bool
+    ensures fail_closed: !(is_mobile && require_signed && !signed_ok) || !result
+    ensures passes_when_exempt: !(!is_mobile || !require_signed) || result
+    ensures passes_when_signed: !signed_ok || result
+{
+    if is_mobile && require_signed {
+        return signed_ok;
+    }
+    return true;
+}
+
 // Phase 1 Gate: Can we upload binaries and create/update the GitHub Release draft?
 fn evaluate_phase1_binary_gate(pol: const ReleasePolicy&, assets: const PlatformAssetStatus[:], out: GateResult&) {
     out.allowed = false;
@@ -123,6 +139,13 @@ fn evaluate_phase1_binary_gate(pol: const ReleasePolicy&, assets: const Platform
             out.missing_count += 1;
             if out.blocking_reason.len == 0 {
                 out.blocking_reason = kboot_ddd::clip(str("macOS signing/notarization required on ", a.target_id[..])[..], 127);
+            }
+            continue;
+        }
+        if !is_mobile_signing_satisfied(is_mobile_target(a.target_id[..]), pol.require_mobile_signed, a.signed_notarized) {
+            out.missing_count += 1;
+            if out.blocking_reason.len == 0 {
+                out.blocking_reason = kboot_ddd::clip(str("mobile signing verification required on ", a.target_id[..])[..], 127);
             }
             continue;
         }

@@ -194,6 +194,9 @@ fn map_job_key_to_gha_alias(job_key: const u8[:]) -> const u8[:] {
     if job_key == "package-win32-arm64" { return "win-arm64-verify"; }
     if job_key == "cross-win32-x64" { return "win-x64-cross"; }
     if job_key == "package-win32-x64" { return "win-x64-verify"; }
+    if job_key == "build-android-arm64" { return "android-arm64"; }
+    if job_key == "package-android-arm64" { return "android-arm64-verify"; }
+    if job_key == "build-ios-arm64" { return "ios-arm64"; }
     return job_key;
 }
 

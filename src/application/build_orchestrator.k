@@ -114,6 +114,23 @@ fn plan_cross_platform_jobs(db: const kboot_orm::Db&, run_id: i64, targets_csv: 
         if build_store::create_build_job(db, j1) <= 0 { return -1; }
         created += 1;
     }
+    if has_target_in_csv(targets_csv, "android-arm64") {
+        resolve_route_runners(bcfg, "android-arm64", "macos-local", "macos-local", cr, vr);
+        let j0 = build_store::BuildJobRecord { run_id: run_id, job_key: "build-android-arm64", target_id: "android-arm64", stage: 0, runner_id: cr, needs_csv: "", status: "pending", .. };
+        if build_store::create_build_job(db, j0) <= 0 { return -1; }
+        created += 1;
+        if vr[..] != cr[..] {
+            let j1 = build_store::BuildJobRecord { run_id: run_id, job_key: "package-android-arm64", target_id: "android-arm64", stage: 1, runner_id: vr, needs_csv: "build-android-arm64", status: "pending", .. };
+            if build_store::create_build_job(db, j1) <= 0 { return -1; }
+            created += 1;
+        }
+    }
+    if has_target_in_csv(targets_csv, "ios-arm64") {
+        resolve_route_runners(bcfg, "ios-arm64", "macos-local", "macos-local", cr, vr);
+        let j0 = build_store::BuildJobRecord { run_id: run_id, job_key: "build-ios-arm64", target_id: "ios-arm64", stage: 0, runner_id: cr, needs_csv: "", status: "pending", .. };
+        if build_store::create_build_job(db, j0) <= 0 { return -1; }
+        created += 1;
+    }
     return created;
 }
 
@@ -247,11 +264,25 @@ fn resolve_job_script(project_dir: const u8[:], workflow: const u8[:], key: cons
     }
     script.clear();
     let rel = str("./scripts/ci/", key, ".sh");
-    let path = str(if project_dir.len > 0 { project_dir } else { "." }, "/", rel[..]);
-    if !file_exists(path[..]) { return false; }
-    // The executor already selects the project working directory.
-    format(script, "bash -- ", rel[..]);
-    return true;
+    let base_dir = if project_dir.len > 0 { project_dir } else { "." };
+    let path = str(base_dir, "/", rel[..]);
+    if file_exists(path[..]) {
+        // The executor already selects the project working directory.
+        format(script, "bash -- ", rel[..]);
+        return true;
+    }
+    // Delegate native mobile targets automatically to `kmobile` when `mobile/kmobile.kcl` or `kmobile.kcl` exists.
+    if key == "build-android-arm64" || key == "build-ios-arm64" {
+        let mob_sub = if file_exists(str(base_dir, "/mobile/kmobile.kcl")[..]) { "mobile" }
+                      else if file_exists(str(base_dir, "/kmobile.kcl")[..]) { "." }
+                      else { "" };
+        if mob_sub.len > 0 {
+            let tgt = if key == "build-android-arm64" { "android-apk" } else { "ios-device" };
+            format(script, "set -e\nKMOB=\"$(command -v kmobile || echo /Volumes/GXF-Q-8T/kense/kmobile/build/kmobile)\"\n\"$KMOB\" build --dir ", mob_sub, " --target ", tgt, "\n");
+            return true;
+        }
+    }
+    return false;
 }
 
 thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {

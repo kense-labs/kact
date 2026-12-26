@@ -224,6 +224,8 @@ fn stage_checksums_and_feeds_json(db: const kboot_orm::Db&, project: const u8[:]
     if stage_one_target_release(db, arts[..], project, version, commit_sha, "win32-x64", stage_dir) { generated += 1; }
     if stage_one_target_release(db, arts[..], project, version, commit_sha, "linux-arm64", stage_dir) { generated += 1; }
     if stage_one_target_release(db, arts[..], project, version, commit_sha, "linux-x64", stage_dir) { generated += 1; }
+    if stage_one_target_release(db, arts[..], project, version, commit_sha, "android-arm64", stage_dir) { generated += 1; }
+    if stage_one_target_release(db, arts[..], project, version, commit_sha, "ios-arm64", stage_dir) { generated += 1; }
 
     var mat: u8[>..] = [];
     let _ = verify_release_matrix_json(db, project, tag, commit_sha, true, false, mat);

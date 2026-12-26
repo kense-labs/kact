@@ -791,12 +791,56 @@ fn test_durable_admission() {
     print("[PASS] atomic plan, retry, cancellation and recovery under SQLite faults");
 }
 
+fn test_mobile_target_orchestration() {
+    var bcfg = build_config::LocalBuildConfig { .. };
+    let tmp = str("/tmp/kact_mob_orch_", kboot_ddd::now_ms());
+    let _ = make_dir(tmp[..]);
+    let db_p = str(tmp[..], "/build.db");
+    var db, oerr = build_store::open_build_db_at(db_p[..]);
+    assert_true(!kboot_ddd::is_err(oerr), "open temp mobile orch build.db");
+    defer kboot_orm::db_close(db);
+
+    let rrec = build_store::BuildRunRecord {
+        project: "kchat", version: "0.2.16", git_ref: "HEAD", mode: "candidate",
+        targets_csv: "android-arm64,ios-arm64", status: "queued", ..
+    };
+    let rid = build_store::create_build_run(db, rrec);
+    assert_true(rid > 0, "create mobile build run");
+    let created = build_orchestrator::plan_cross_platform_jobs(db, rid, "android-arm64,ios-arm64", bcfg);
+    assert_true(created == 2, "plans build-android-arm64 and build-ios-arm64");
+
+    var jobs: build_store::BuildJobRecord[>..] = [];
+    build_store::list_build_jobs(db, rid, jobs);
+    assert_true(jobs.len == 2 && jobs[0].job_key[..] == "build-android-arm64" && jobs[1].job_key[..] == "build-ios-arm64",
+                "mobile job keys match expected android-arm64 and ios-arm64");
+
+    // Verify automatic kmobile delegation when kmobile.kcl exists
+    assert_true(write_file(str(tmp[..], "/kmobile.kcl")[..], "app { name = \"kchat\" }\n"), "write kmobile.kcl");
+    var script: u8[>..] = [];
+    assert_true(build_orchestrator::resolve_job_script(tmp[..], "absent.yml", "build-android-arm64", script) &&
+                find(script[..], "kmobile") >= 0 && find(script[..], "android-apk") >= 0,
+                "delegates build-android-arm64 to kmobile when kmobile.kcl is present");
+    assert_true(build_orchestrator::resolve_job_script(tmp[..], "absent.yml", "build-ios-arm64", script) &&
+                find(script[..], "ios-device") >= 0,
+                "delegates build-ios-arm64 to kmobile when kmobile.kcl is present");
+
+    // Verify release_policy_ctx mobile signing gate
+    assert_true(release_policy_ctx::is_mobile_target("android-arm64") && release_policy_ctx::is_mobile_target("ios-arm64"),
+                "recognizes mobile target IDs");
+    assert_true(!release_policy_ctx::is_mobile_signing_satisfied(true, true, false),
+                "blocks unsigned mobile artifact when require_mobile_signed=true");
+    assert_true(release_policy_ctx::is_mobile_signing_satisfied(true, true, true),
+                "allows signed mobile artifact");
+    print("[PASS] mobile target orchestration (android-arm64, ios-arm64, kmobile delegation & release gate)");
+}
+
 fn main() {
     test_durable_admission();
     test_runner_match_domain();
     test_resource_budget_domain();
     test_vm_fsm_domain();
     test_release_policy_domain();
+    test_mobile_target_orchestration();
     test_vm_as_code();
     test_v06_optimizations();
     test_store_infra_and_live_api();
