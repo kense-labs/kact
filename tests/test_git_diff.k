@@ -239,7 +239,7 @@ fn test_live_repo_and_http_e2e() {
 
     // ---- Part A: Read-Only Lock-Free Endpoints ----
     assert_true(remote_client::http_call("127.0.0.1", port, "GET", "/diff", "", resp) == 200, "GET /diff 200");
-    assert_true(find(resp[..], "KAct") >= 0, "/diff serves KAct console HTML");
+    assert_true(find(resp[..], "\"engine\":\"kgpui\"") >= 0 && find(resp[..], "\"web\":false") >= 0, "/diff serves pure-K KGPUI JSON descriptor");
 
     assert_true(remote_client::http_call("127.0.0.1", port, "GET", "/api/diff/status", "", resp) == 200, "GET /api/diff/status 200");
     assert_true(find(resp[..], "\"isGitRepo\":true") >= 0 && find(resp[..], "\"readOnly\":true") >= 0, "status metadata");

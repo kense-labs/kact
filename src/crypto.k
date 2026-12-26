@@ -177,6 +177,26 @@ fn hmac_sha256(key: const u8[:], msg: const u8[:]) -> u8[32] {
     return sha256_final(outer);
 }
 
+// RFC 2898 PBKDF2-HMAC-SHA256 (32-byte derived key, pure-K, zero OpenSSL dependency).
+fn pbkdf2_hmac_sha256(password: const u8[:], salt: const u8[:], iterations: i32) -> u8[32] {
+    let iters = if iterations < 1 { 1 } else { iterations };
+    var salt_blk: u8[>..] = [];
+    salt_blk.append(salt);
+    salt_blk.push(0);
+    salt_blk.push(0);
+    salt_blk.push(0);
+    salt_blk.push(1);
+    var u = hmac_sha256(password, salt_blk[..]);
+    var out = u;
+    var step: i32 = 1;
+    while step < iters {
+        u = hmac_sha256(password, u[..]);
+        for j in 32 { out[j] = out[j] ^ u[j]; }
+        step += 1;
+    }
+    return out;
+}
+
 fn const_time_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
     var diff: u8 = 0;

@@ -37,6 +37,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install Linux KGPUI / SDL3 build headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxfixes-dev libxi-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libvulkan-dev
       - name: Build, test, and bundle kact + k3s
         run: bash .github/release.sh
       - uses: actions/upload-artifact@v4

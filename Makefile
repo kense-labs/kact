@@ -1,12 +1,10 @@
 K ?= k
+K_BUILD_FLAGS ?= --locked
 PYTHON ?= python3
-SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/interfaces/*.k)
+SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/presentation/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit ui-console site bundle-k3s bundle test test-dev test-local-build e2e-k3s e2e-local-build integration verify verify-native verify-dev verify-local-build verify-admission
+.PHONY: all lock audit site bundle-k3s bundle test test-dev test-local-build test-kgpui e2e-agent e2e-k3s e2e-local-build integration verify verify-native verify-dev verify-local-build verify-agent verify-admission
 all: lock audit build/kact
-
-ui-console:
-	node ui/build.mjs --console
 
 site:
 	$(PYTHON) docs/site/build.py --out build/site --check
@@ -28,6 +26,10 @@ verify-native:
 	$(K) verify src/domain/resource_budget_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/vm_fsm_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/release_policy_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/dashboard_nav_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/agent_session_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/gate_plan_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/split_diff_ctx.k --solver builtin --no-cache --stats
 
 verify: verify-native verify-stack
 	$(PYTHON) verification/verify.py
@@ -43,22 +45,25 @@ verify-local-build: verify-admission
 	bash tests/verify_local_build_tla.sh
 	bash tests/verify_local_build_bmc.sh
 
+verify-agent:
+	bash tests/verify_agent_tla.sh
+
 build:
 	mkdir -p build
 
 build/%: %.k $(SOURCES) k.kcl k.lock | build
-	$(K) build --offline --locked $< -O2 -o $@
+	$(K) build $(K_BUILD_FLAGS) $< -O2 -o $@
 
 test-dev: lock audit build/kact
-	$(K) build --offline --locked tests/test_kcl_domain.k -o build/test_kcl_domain
+	$(K) build $(K_BUILD_FLAGS) tests/test_kcl_domain.k -o build/test_kcl_domain
 	build/test_kcl_domain
-	$(K) build --offline --locked tests/test_dev_engine.k -o build/test_dev_engine
+	$(K) build $(K_BUILD_FLAGS) tests/test_dev_engine.k -o build/test_dev_engine
 	build/test_dev_engine
 
 test-local-build: lock audit build/kact
-	$(K) build --offline --locked tests/test_local_build.k -O2 -o build/test_local_build
+	$(K) build $(K_BUILD_FLAGS) tests/test_local_build.k -O2 -o build/test_local_build
 	build/test_local_build
-	$(K) build --offline --locked tests/test_git_diff.k -O2 -o build/test_git_diff
+	$(K) build $(K_BUILD_FLAGS) tests/test_git_diff.k -O2 -o build/test_git_diff
 	build/test_git_diff
 
 .PHONY: e2e-stack e2e-diff
@@ -74,11 +79,21 @@ e2e-k3s: build/kact
 e2e-local-build: build/kact
 	bash tests/run_local_build_e2e.sh
 
-test: test-dev test-local-build build/test_phase2 build/test_phase5_servers build/test_unit_full
+test-kgpui: lock audit build/kact
+	$(K) build $(K_BUILD_FLAGS) tests/test_kgpui_dashboard.k -o build/test_kgpui_dashboard
+	build/test_kgpui_dashboard
+	$(K) build $(K_BUILD_FLAGS) tests/test_kgpui_gpu_smoke.k -o build/test_kgpui_gpu_smoke
+	build/test_kgpui_gpu_smoke
+
+e2e-agent: build/kact
+	$(PYTHON) -B tests/test_agent_mcp_e2e.py
+
+test: test-dev test-local-build test-kgpui build/test_phase2 build/test_phase5_servers build/test_unit_full
 	build/test_phase2
 	build/test_phase5_servers
 	build/test_unit_full
 	$(PYTHON) tests/test_cli.py
+	$(PYTHON) -B tests/test_agent_mcp_e2e.py
 
 integration: test build/test_phase3 build/test_phase4
 	build/test_phase3

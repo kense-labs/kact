@@ -22,7 +22,7 @@ class CliTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.wd = self.root / "repo"
         self.wd.mkdir()
-        self.env = dict(os.environ, KACT_BUILD_DB=str(self.root / "build.db"), HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="", BROWSER="none")
+        self.env = dict(os.environ, KACT_BUILD_DB=str(self.root / "build.db"), HOME=str(self.root / "home"), XDG_CONFIG_HOME="", GITHUB_REPOSITORY="", BROWSER="none", KACT_HEADLESS="1")
         self.workflow = self.wd / "workflow.yml"
         self.write_job("echo ready")
         self.args = [str(BIN), "push", "-C", str(self.wd), "-W", self.workflow.name,
@@ -307,11 +307,13 @@ class CliTests(unittest.TestCase):
                             break
                 except Exception:
                     time.sleep(0.05)
-            self.assertIn('<meta name="kact-init-mode" content="dev">', body)
-            # Verify ETag + 304 Not Modified conditional caching on the 1.2 MB unified HTML bundle
+            self.assertIn('"engine":"kgpui"', body)
+            self.assertIn('"web":false', body)
+            self.assertIn('"mode":"dev"', body)
+            # Verify ETag + 304 Not Modified conditional caching on pure-JSON KGPUI discovery
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as r1:
                 etag = r1.headers.get("ETag", "")
-            self.assertTrue(etag.startswith('W/"kact-ui-dev-'), f"unexpected ETag: {etag}")
+            self.assertTrue(etag.startswith('W/"kact-kgpui-dev-'), f"unexpected ETag: {etag}")
             req304 = urllib.request.Request(f"http://127.0.0.1:{port}/", headers={"If-None-Match": etag})
             with self.assertRaises(urllib.error.HTTPError) as ctx304:
                 urllib.request.urlopen(req304, timeout=2)
@@ -328,60 +330,23 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("CI_TRAP_TRIGGERED", out + err)
         self.assertIn("kact dev workbench listening on", out)
 
-        # 4. `kact dev` auto-opens the dashboard in browser (both standalone and kact.kcl modes), and `--no-open` disables it.
-        opened_file = self.root / "opened_url.txt"
-        fake_browser = self.root / "fake-browser.sh"
-        fake_browser.write_text(f"#!/bin/sh\nprintf '%s' \"$1\" > {str(opened_file)!r}\n")
-        fake_browser.chmod(0o755)
-        open_env = dict(self.env, BROWSER=str(fake_browser))
-        open_env.pop("CI", None)
+        # 4. Native KGPUI CLI commands (`kact ui-tree`, `kact snap`, `kact dev --tui`, `kact check --json`) work with zero browser.
+        r_tree = subprocess.run([str(BIN), "ui-tree", "--dir", str(self.wd), "--view", "dev"],
+                                cwd=self.wd, env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(r_tree.returncode, 0, r_tree.stderr)
+        tree_doc = json.loads(r_tree.stdout)
+        self.assertGreater(tree_doc["node_count"], 15)
 
-        def run_open_case(work_dir, extra_args, expect_open):
-            if opened_file.exists():
-                opened_file.unlink()
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", 0))
-                p_port = s.getsockname()[1]
-            p = subprocess.Popen(
-                [str(BIN), "dev", "--dir", str(work_dir), "--port", str(p_port), *extra_args],
-                cwd=work_dir, env=open_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            try:
-                dl = time.monotonic() + 8
-                while time.monotonic() < dl:
-                    try:
-                        with urllib.request.urlopen(f"http://127.0.0.1:{p_port}/healthz", timeout=1) as hz:
-                            if hz.status == 200:
-                                break
-                    except Exception:
-                        time.sleep(0.05)
-                if expect_open:
-                    dl_open = time.monotonic() + 5
-                    while time.monotonic() < dl_open and not opened_file.exists():
-                        time.sleep(0.05)
-                    self.assertTrue(opened_file.exists(), f"kact dev ({extra_args}) did not auto-open browser")
-                    self.assertEqual(opened_file.read_text(), f"http://127.0.0.1:{p_port}/")
-                else:
-                    time.sleep(0.3)
-                    self.assertFalse(opened_file.exists(), f"kact dev ({extra_args}) unexpectedly opened browser")
-            finally:
-                p.terminate()
-                try:
-                    p.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    p.kill()
-                    p.communicate()
+        snap_png = self.root / "dev_snap.png"
+        r_snap = subprocess.run([str(BIN), "snap", "--dir", str(self.wd), "--view", "changes", "--dark", "--out", str(snap_png), "--width", "800", "--height", "500"],
+                                cwd=self.wd, env=self.env, text=True, capture_output=True, timeout=15)
+        self.assertEqual(r_snap.returncode, 0, r_snap.stderr + r_snap.stdout)
+        self.assertTrue(snap_png.exists() and snap_png.read_bytes()[:4] == b"\x89PNG")
 
-        # 4a. Standalone workbench auto-opens by default, respects --no-open
-        run_open_case(self.wd, [], True)
-        run_open_case(self.wd, ["--no-open"], False)
-
-        # 4b. kact.kcl dev loop auto-opens by default, respects --no-open
-        ws_open = self.root / "ws-open"
-        ws_open.mkdir()
-        (ws_open / "kact.kcl").write_text('workspace { name = "auto-open-test" }\nlocal_resource "svc" { cmd = "true" }\n')
-        run_open_case(ws_open, ["--no-stream"], True)
-        run_open_case(ws_open, ["--no-stream", "--no-open"], False)
+        r_tui = subprocess.run([str(BIN), "dev", "--dir", str(self.wd), "--port", str(port), "--tui"],
+                               cwd=self.wd, env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=10)
+        self.assertEqual(r_tui.returncode, 0, r_tui.stderr)
+        self.assertIn("kact tui:", r_tui.stdout)
 
     def test_ctrl_c_and_sigkill_leave_zero_zombies_or_orphans(self):
         import socket, sys, urllib.request

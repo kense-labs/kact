@@ -68,7 +68,7 @@ async function waitForHealth(port, timeoutMs = 10000) {
 async function waitUntil(pred, timeoutMs = 8000, label = "condition") {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (pred()) return;
+    if (await pred()) return;
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`Timed out waiting for ${label}`);
@@ -461,112 +461,48 @@ async function main() {
     console.log("[PASS] D. Mutating Git Workflows (partial hunk apply-patch, stage/unstage, discard, commit/amend/undo, checkout, stash push/apply/drop)");
 
     // =========================================================================
-    // E. Unified 3-Mode Workbench Live React 19 DOM E2E
+    // E. Pure-K KGPUI Unified Dashboard & Control API E2E (Zero Web / Zero HTML)
     // =========================================================================
-    if (!JSDOM) {
-      console.log("[SKIP] E. jsdom not installed — skipping React DOM E2E");
-    } else {
-      // E1. Mode 3 (`kact diff`): Direct DiffCode landing at `/` and `/diff` + interactive mode switching
-      const diffSubHtml = await (await fetch(`${base}/diff`)).text();
-      assert.ok(diffSubHtml.includes('<meta name="kact-init-mode" content="changes">'));
-      const mDiff = await mountLivePage(`${base}/`);
-      assert.ok(mDiff.html.includes('<meta name="kact-init-mode" content="changes">'));
-      assert.ok(mDiff.html.includes("Local Cross-Platform Build Console") && mDiff.html.includes("kact dev dashboard"));
-      assert.equal(/\bwindow\.(alert|prompt|confirm)\s*\(/.test(mDiff.html), false, "Forbidden native dialog in bundle");
+    // E1. Mode 3 (`kact diff`): Loopback JSON engine descriptor at `/` and `/diff`
+    const diffRoot = await apiJson(`${base}/`);
+    assert.equal(diffRoot.status, 200);
+    assert.equal(diffRoot.json?.engine, "kgpui", "Expected pure-K KGPUI engine descriptor");
+    assert.equal(diffRoot.json?.web, false, "Expected zero-web descriptor");
+    assert.equal(diffRoot.json?.mode, "changes");
+    const diffSub = await apiJson(`${base}/diff`);
+    assert.equal(diffSub.status, 200);
+    assert.equal(diffSub.json?.mode, "changes");
 
-      const docD = mDiff.dom.window.document;
-      await waitUntil(
-        () => !!docD.querySelector(".diff-workspace") && !!docD.querySelector(".diff-split-row") && (docD.body.textContent || "").includes("app.ts"),
-        8000,
-        "live DiffCode working tree diff on kact diff /",
-      );
-      const appFileBtn = Array.from(docD.querySelectorAll("button")).find((b) => (b.textContent || "").includes("app.ts"));
-      clickEl(mDiff.dom.window, appFileBtn);
-      await waitUntil(
-        () => (docD.body.textContent || "").includes("EXTRA_HUNK"),
-        6000,
-        "selecting app.ts renders EXTRA_HUNK diff",
-      );
-      // Click through DiffCode's internal mode tabs: Branch Compare, Git Graph, Stashes
-      for (const tabLabel of ["分支对比", "提交历史", "暂存区"]) {
-        const tbtn = Array.from(docD.querySelectorAll('[role="tab"], button')).find((b) => (b.textContent || "").includes(tabLabel));
-        if (tbtn) {
-          clickEl(mDiff.dom.window, tbtn);
-          await new Promise((r) => setTimeout(r, 200));
-        }
-      }
-      clickEl(mDiff.dom.window, docD.querySelector('[data-tab="dev"]'));
-      await new Promise((r) => setTimeout(r, 120));
-      assert.ok(docD.querySelector("#dev-shell"), "Zero-reload switch from kact diff to Dev Workspace failed");
-      assert.equal(mDiff.errors.length, 0, `kact diff DOM errors:\n${mDiff.errors.join("\n")}`);
-      mDiff.dom.window.close();
+    // E2. Mode 2 (`kact dev --headless`): Direct Dev JSON descriptor + live api-dev resource
+    const upPort = diffPort + 1;
+    spawnKact(["dev", "--headless", "--port", String(upPort)], repoDir);
+    await waitForHealth(upPort);
+    const devRoot = await apiJson(`http://127.0.0.1:${upPort}/`);
+    assert.equal(devRoot.status, 200);
+    assert.equal(devRoot.json?.engine, "kgpui");
+    assert.equal(devRoot.json?.web, false);
+    assert.equal(devRoot.json?.mode, "dev");
+    await waitUntil(async () => {
+      const st = await apiJson(`http://127.0.0.1:${upPort}/api/v1alpha1/view`);
+      return (st.text || "").includes("api-dev");
+    }, 8000, "live api-dev resource in kact dev");
 
-      // E2. Mode 2 (`kact dev`): Direct Dev Workspace landing + live resource/logs + zero-reload DiffCode via top switcher + log preservation
-      const upPort = diffPort + 1;
-      spawnKact(["dev", "--port", String(upPort)], repoDir);
-      await waitForHealth(upPort);
+    // E3. Native KGPUI semantics tree (`kact ui-tree`) & offscreen GPU PNG (`kact snap`)
+    const treeJson = JSON.parse(kactExec(["ui-tree", "--view", "changes"], repoDir));
+    assert.ok(treeJson.node_count >= 10, `Expected >=10 KGPUI semantics nodes, got ${treeJson.node_count}`);
+    assert.equal(treeJson.nodes[0]?.role, "Window");
+    assert.ok(JSON.stringify(treeJson.nodes).includes("app.ts"), "Expected DiffCode live file app.ts in KGPUI semantics tree");
+    const snapPath = join(repoDir, "diff_snap.png");
+    const snapOut = kactExec(["snap", "--view", "changes", "--out", snapPath, "--width", "960", "--height", "600"], repoDir);
+    assert.ok(snapOut.includes('"ok":true'), `kact snap failed: ${snapOut}`);
+    const pngBytes = readFileSync(snapPath);
+    assert.equal(pngBytes[0], 0x89);
+    assert.equal(pngBytes[1], 0x50);
+    assert.equal(pngBytes[2], 0x4e);
+    assert.equal(pngBytes[3], 0x47);
+    console.log("[PASS] E. Pure-K KGPUI Unified Dashboard & Control API E2E (zero HTML, live ui-tree, 960x600 RGBA->PNG snap)");
 
-      const mUp = await mountLivePage(`http://127.0.0.1:${upPort}/`);
-      assert.ok(mUp.html.includes('<meta name="kact-init-mode" content="dev">'));
-      const docU = mUp.dom.window.document;
-      assert.ok(docU.querySelector("#dev-shell"), "kact dev must land on #dev-shell");
-      assert.ok(docU.querySelector('[data-primary-mode="dev"]'), "Expected top-bar Dev primary mode switcher");
-      assert.ok(docU.querySelector('[data-primary-mode="changes"]'), "Expected top-bar Diff primary mode switcher");
-      assert.ok(docU.querySelector('[data-primary-mode="build"]'), "Expected top-bar Build primary mode switcher");
-      await waitUntil(
-        () => (docU.body.textContent || "").includes("api-dev") && (docU.body.textContent || "").includes("READY_MARKER_FROM_KACT_UP"),
-        10000,
-        "live api-dev resource and logs in kact dev",
-      );
-      mUp.dom.window.__spaToken = 2026;
-      clickEl(mUp.dom.window, docU.querySelector('[data-primary-mode="changes"]'));
-      await waitUntil(
-        () => !!docU.querySelector(".diff-workspace") && !!docU.querySelector(".diff-split-row") && (docU.body.textContent || "").includes("app.ts"),
-        8000,
-        "zero-reload DiffCode via top-bar switcher inside kact dev",
-      );
-      clickEl(mUp.dom.window, docU.querySelector('[data-primary-mode="build"]'));
-      await new Promise((r) => setTimeout(r, 120));
-      clickEl(mUp.dom.window, docU.querySelector('[data-primary-mode="dev"]'));
-      await new Promise((r) => setTimeout(r, 120));
-      assert.equal(mUp.dom.window.__spaToken, 2026, "Unexpected full-page reload on primary switcher");
-      assert.ok((docU.body.textContent || "").includes("READY_MARKER_FROM_KACT_UP"), "Dev logs not preserved across view switches");
-      assert.equal(mUp.errors.length, 0, `kact dev DOM errors:\n${mUp.errors.join("\n")}`);
-      mUp.dom.window.close();
-
-      // E3. Mode 1 (`kact ui`): Direct Build Overview landing + all 14 views + Cmd+K + EN toggle
-      const uiPort = diffPort + 2;
-      spawnKact(["ui", "--port", String(uiPort)], repoRoot);
-      await waitForHealth(uiPort);
-
-      const mUi = await mountLivePage(`http://127.0.0.1:${uiPort}/`);
-      assert.ok(mUi.html.includes('<meta name="kact-init-mode" content="overview">'));
-      const docI = mUi.dom.window.document;
-      assert.equal(docI.querySelectorAll("[data-tab]").length, 14, "Expected 14 sidebar tabs");
-      for (const v of [
-        "dev", "changes", "overview", "projects", "workflows", "builds",
-        "detail", "runners", "vms", "envs", "artifacts", "releases", "cache", "settings",
-      ]) {
-        clickEl(mUi.dom.window, docI.querySelector(`[data-tab="${v}"]`));
-        await new Promise((r) => setTimeout(r, 100));
-        if (v === "builds") assert.equal(docI.querySelectorAll("[data-target-card]").length, 6);
-      }
-      const cmdkBtn = Array.from(docI.querySelectorAll("button")).find((b) => (b.textContent || "").includes("快速跳转"));
-      clickEl(mUi.dom.window, cmdkBtn);
-      await new Promise((r) => setTimeout(r, 100));
-      assert.ok(docI.querySelectorAll(".cmdk-item").length >= 18, "Expected >=18 Cmd+K items");
-      const enBtn = Array.from(docI.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === "EN");
-      clickEl(mUi.dom.window, enBtn);
-      clickEl(mUi.dom.window, docI.querySelector('[data-tab="overview"]'));
-      await new Promise((r) => setTimeout(r, 100));
-      assert.ok((docI.body.textContent || "").includes("Local Cross-Platform Build Overview"));
-      assert.equal(mUi.errors.length, 0, `kact ui DOM errors:\n${mUi.errors.join("\n")}`);
-      mUi.dom.window.close();
-
-      console.log("[PASS] E. Unified 3-Mode React 19 Workbench DOM E2E (kact diff + kact up + kact ui, 14/14 views, 0 errors)");
-    }
-
-    console.log("=== ALL KACT DIFFCODE & UNIFIED WORKBENCH E2E TESTS PASSED ===");
+    console.log("=== ALL KACT DIFFCODE & PURE-K KGPUI E2E TESTS PASSED ===");
   } finally {
     for (const p of procs) {
       try { p.kill("SIGTERM"); } catch {}

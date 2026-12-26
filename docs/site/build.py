@@ -1248,6 +1248,10 @@ def build_site(out_dir: Path, run_check: bool) -> int:
     if tut_src.exists():
         shutil.copy2(tut_src, out_dir / "docs" / "dashboard-tutorial.html")
 
+    kact_tut_src = REPO_ROOT / "docs" / "kact-tutorial.html"
+    if kact_tut_src.exists():
+        shutil.copy2(kact_tut_src, out_dir / "docs" / "kact-tutorial.html")
+
     shots_src = REPO_ROOT / "docs" / "screenshots"
     if shots_src.exists():
         shutil.copytree(shots_src, out_dir / "docs" / "screenshots")

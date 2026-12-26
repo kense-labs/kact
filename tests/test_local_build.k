@@ -43,7 +43,6 @@ import kact.src.infrastructure.github_release;
 import kact.src.infrastructure.build_workspace;
 import kact.src.infrastructure.build_config;
 import kact.src.application.build_orchestrator;
-import kact.src.interfaces.web_build_console;
 import kact.src.interfaces.control_api;
 import kact.src.interfaces.remote_client;
 
@@ -288,8 +287,8 @@ fn test_store_infra_and_live_api() {
 
     var body: u8[>..] = [];
     let sc_root = remote_client::http_call("127.0.0.1", 19358, "GET", "/", "", body);
-    assert_true(sc_root == 200 && find(body[..], "Local Cross-Platform Build Console") >= 0 && find(body[..], "build-console-shell") >= 0 &&
-                find(body[..], "darwin-arm64") >= 0 && find(body[..], "win32-x64") >= 0, "GET / serves live @kense/ui Zeron Build Console");
+    assert_true(sc_root == 200 && find(body[..], "\"engine\":\"kgpui\"") >= 0 && find(body[..], "\"web\":false") >= 0 &&
+                find(body[..], "\"mode\":\"overview\"") >= 0, "GET / returns pure-JSON KGPUI Control Plane metadata (zero Web)");
 
     let sc_wfy_bad = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/workflows/yaml?project=kstudio&file=../secret.yml", "", body);
     assert_true(sc_wfy_bad == 400, "GET /api/workflows/yaml blocks path traversal with 400");

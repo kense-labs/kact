@@ -104,6 +104,15 @@ struct DevResource {
     auto_init: bool = true,
 }
 
+struct MobileAppSpec {
+    name: u8[..63] = "",
+    entry: u8[..255] = "app.k",
+    bundle_id: u8[..127] = "dev.kense.mobile",
+    device: u8[..31] = "iphone-16-pro",
+    scheme: u8[..31] = "kact",
+    platforms: u8[..31][..4] = [],
+}
+
 root struct DevWorkspace {
     name: u8[..63] = "kact-dev",
     kubeconfig: u8[..255] = "",
@@ -116,6 +125,7 @@ root struct DevWorkspace {
     arg_defs: ArgDef[>..] = [],
     images: ImageSpec[>..] = [],
     k8s_sources: K8sSourceSpec[>..] = [],
+    mobile_apps: MobileAppSpec[>..] = [],
     resources: DevResource[>..] = [],
 }
 
@@ -606,7 +616,7 @@ fn compile_kcl_doc_ex(doc: const kcl_ctx::KclDoc&,
                 ks.kustomize_dir = kboot_ddd::clip(tmp[..], 255);
             }
             ws.k8s_sources.push(ks);
-        } else if kind == "k8s_resource" || kind == "local_resource" {
+        } else if kind == "k8s_resource" || kind == "local_resource" || kind == "kgpui_app" || kind == "kui_mobile_app" {
             if !is_valid_name(lbl) {
                 return kboot_ddd::err_validation("resource", str(kind, " block requires a valid label name")[..]);
             }
@@ -616,6 +626,31 @@ fn compile_kcl_doc_ex(doc: const kcl_ctx::KclDoc&,
                 workload: kboot_ddd::clip(lbl, 63),
                 ..
             };
+            if kind == "kgpui_app" || kind == "kui_mobile_app" {
+                res.labels.push(kboot_ddd::clip(if kind == "kui_mobile_app" { "kui-mobile" } else { "kgpui" }, 63));
+                var entry_p: u8[..255] = "app.k";
+                if read_str_expanded(doc, kcl_ctx::find_child(doc, cur, "entry"), env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                    entry_p = kboot_ddd::clip(tmp[..], 255);
+                    res.cmd = kboot_ddd::clip(str("k build --locked ", tmp[..], " -o build/", lbl)[..], 511);
+                }
+                if kind == "kui_mobile_app" {
+                    var mspec = MobileAppSpec {
+                        name: kboot_ddd::clip(lbl, 63),
+                        entry: entry_p,
+                        ..
+                    };
+                    if read_str_expanded(doc, kcl_ctx::find_child(doc, cur, "bundle_id"), env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                        mspec.bundle_id = kboot_ddd::clip(tmp[..], 127);
+                    }
+                    if read_str_expanded(doc, kcl_ctx::find_child(doc, cur, "device"), env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                        mspec.device = kboot_ddd::clip(tmp[..], 31);
+                    }
+                    if read_str_expanded(doc, kcl_ctx::find_child(doc, cur, "scheme"), env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
+                        mspec.scheme = kboot_ddd::clip(tmp[..], 31);
+                    }
+                    ws.mobile_apps.push(mspec);
+                }
+            }
             if read_str_expanded(doc, kcl_ctx::find_child(doc, cur, "workload"), env_keys, env_vals, eff_ak[..], eff_av[..], tmp) {
                 res.workload = kboot_ddd::clip(tmp[..], 63);
             }

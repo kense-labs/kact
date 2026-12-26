@@ -2,11 +2,12 @@
 
 [English](README.md) | 简体中文 · [产品官网与文档](https://kense-labs.github.io/kact/) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（0 个 `.c`/`.h` 文件、0 OpenSSL）**打造的本地开发编排与跨平台 CI/CD 单文件平台，完整集成四大能力：
-1. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（`kact dev` / `kact up` / `kact diff`）**：基于纯 K **KRun CRI v1** 运行时与原生 OCI 构建器，内置同捆 [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7)、毫秒级 Live Update 热更新、纯 K TCP 端口转发、本机多服务 DAG 编排、DiffCode 本地 Git 变更视图与统一 `:10350` Web 工作台。
-2. **一台 Mac 打包 6 种平台的本地构建系统与可视化控制台（`kact ui` / `kact build`）**：在单台 Apple Silicon Mac 上编出 **macOS / Windows / Linux（ARM64 + x64）** 全部 6 种安装包，内置 32 GiB 内存防卡死波次调度（最多 2 台并行 VM、Guest 总上限 13 GiB、宿主机保底 7 GiB）。
-3. **Vagrant 风格 Git 代码化虚拟机（`kact vm`）**：通过 `.kact/vms.kcl` + `.kact/vms.lock` 将编译虚拟机纳入 Git 版本管理；三层写时复制快照盘实现 `<0.1 秒` 干净重置并完整保留 40+ GiB 独立编译缓存盘，Linux 支持 `.kbox` 团队分发，Windows 授权介质硬阻断导出（`HTTP 403`）。
-4. **100% 本地兼容 GitHub Actions 与防 404 安全发版（`kact push` / `kact release`）**：零修改运行仓库现有的 `.github/workflows/*.yml`，零云端 Runner 成本，发版前自动执行 6 平台公网下载与 SHA-256 校验门禁。
+kact 是基于 **KBoot 四层 DDD 架构**、**100% 纯 K 语言（`KGPUI 1.1.2`，Dashboard 零 WebView/HTML/JS、0 OpenSSL）**打造的原生 GPU 开发工作台与本地跨平台 CI/CD 单文件引擎，聚焦三大核心能力：
+1. **纯 K 原生 GPU 统一工作台（`kact dev` / `kact diff` / `kact ui`）**：基于 Metal/Vulkan 原生渲染，顶栏三支柱（**开发运行 | 代码变更 | 构建与系统**）零刷新切换 14 个视图，内置 JetBrains 风格 Split DiffCode、10 万行 O(1) 虚拟滚动日志、Obsidian Dark / Studio Light 双主题与 5 原语确定性 **Agent MCP**（`kact mcp`）。
+2. **声明式 KCL（`kact.kcl`）本地与 Kubernetes 开发编排引擎（`kact dev` / `kact up`）**：基于纯 K **KRun CRI v1** 运行时与原生 OCI 构建器，内置同捆 [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7)、毫秒级 Live Update 热更新、纯 K TCP 端口转发与本机多服务 DAG 编排。
+3. **6 架构本地交叉构建、Git 代码化虚拟机与本地 GHA Runner（`kact build` / `kact vm` / `kact push`）**：单台 Apple Silicon Mac 在 32 GiB 内存波次防卡死门禁下编出 **macOS / Windows / Linux（ARM64 + x64）** 全部 6 种安装包，`.kact/vms.kcl` 实现 `<0.1s` CoW 重置，零云端 Runner 成本本地跑 `.github/workflows/*.yml`。
+
+> **纯 K iOS & Android 移动端工作台（`KMOB v2`）与侧载商店已独立至 `kmobile` 项目（`../kmobile`）。**
 
 ## 快速安装
 
@@ -18,36 +19,36 @@ curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/instal
 brew install kense-labs/tap/kact
 ```
 
-## 单一统一 Dashboard 预览（`kact dev` · `kact diff` · `kact ui`）
+## 纯 K KGPUI 原生单一工作台（`kact dev` · `kact diff` · `kact ui`）
 
-`kact` 全仓严格只维护**唯一一份**单文件嵌入式 Web 控制台（`src/interfaces/web_build_console.k`，支持 `ETag`/`304` 条件缓存）。执行 `kact dev` 启动本地 `kact.kcl` 服务编排（或无配置独立工作台）时会**自动打开浏览器**进入 Dashboard（可传 `--no-open` 禁用；Ctrl+C 彻底清理整棵进程树、零僵尸残留）。
+`kact` 全仓严格只维护**唯一一套**纯 K 原生 GPU 桌面工作台（`KGPUI 1.1.2`，零 WebView / 零 HTML / 零 JS）。Ctrl+C 彻底清理整棵进程树、零僵尸残留。
 
-通过顶栏三支柱切换器（**开发运行 | 代码变更 | 构建与系统**）与左侧 4 分组导航，可在实时服务日志、DiffCode 代码变更审阅与 6 架构跨平台构建中心之间零刷新切换 —— 完整 18 图交互式指南见：[全页面图文教程 (HTML)](docs/dashboard-tutorial.html) · [控制台交互架构文档](docs/local-build-ui.md)。
+通过顶栏三支柱切换器（**开发运行 | 代码变更 | 构建与系统**）与左侧导航，可在 14 个视图之间零刷新切换 —— 完整双主题交互式指南见：[KAct 全页面图文教程 (HTML)](docs/kact-tutorial.html) · [控制台架构文档](docs/local-build-ui.md)。
 
 ```sh
-kact dev                  # 启动本地开发编排并自动打开统一 Dashboard (http://127.0.0.1:10350/)
-kact dev --no-open        # 启动但不自动打开浏览器
-kact diff                 # 直接以 DiffCode 代码变更视图打开统一 Dashboard
-kact ui                   # 直接以跨平台构建总览视图打开统一 Dashboard
+kact dev                                 # 启动本地开发编排并打开纯 K KGPUI 统一工作台
+kact diff                                # 直接以 JetBrains 风格 Split DiffCode 打开统一工作台
+kact ui                                  # 直接以 6 架构跨平台构建总览打开统一工作台
+kact mcp --dir . --view dev              # 启动 5 原语确定性 Agent MCP 服务（stdio JSON-RPC）
 ```
 
-### 开发运行工作台与资源依赖 DAG（`kact dev` 默认落点）
+### 开发运行工作台与资源依赖 DAG（`kact dev`）
 
-![KAct 开发运行工作台：顶栏三支柱切换器与多服务实时日志](docs/screenshots/dev-logs.png)
+![KAct 开发运行工作台：纯 K KGPUI 三支柱切换器与虚拟化实时日志](docs/screenshots/dev-logs.png)
 
 ![KAct 开发运行工作台：kact.kcl 资源依赖拓扑 DAG](docs/screenshots/dev-dag.png)
 
-### DiffCode 本地代码变更与 Git 分支图谱（在 `kact dev` 中一键零刷新切换）
+### DiffCode 本地代码变更与 Git 分支图谱（`kact diff`）
 
-![KAct DiffCode 分栏差异审阅：文件树、单行/Hunk 暂存与提交面板](docs/screenshots/diff-split.png)
+![KAct DiffCode：JetBrains 风格分栏差异审阅、Hunk 暂存与提交面板](docs/screenshots/diff-split.png)
 
 ![KAct DiffCode Git 提交图谱：多分支轨道与合并提交浏览](docs/screenshots/diff-graph.png)
 
-### 6 架构跨平台构建中心与深色模式
+### 6 架构跨平台构建中心与双主题预览
 
 ![KAct 跨平台构建中心：6 架构目标矩阵与 32 GiB 内存预算门禁](docs/screenshots/builds.png)
 
-![KAct 统一 Dashboard：Zeron 深色模式预览](docs/screenshots/dark-dev.png)
+![KAct 统一工作台：Studio Light 亮色主题预览](docs/screenshots/dark-dev.png)
 
 ## 管理多个 KStack 环境
 
@@ -303,6 +304,8 @@ make integration
 
 ## 形式化验证
 
+- 运行 `make verify-native`（`k v0.9.3 --solver builtin`），一次性证明全部 **9 个纯 K 领域模块 / 141 条 SMT 义务**（含 `git_diff_ctx`、`krun_dockerfile_ctx`、`resource_budget_ctx`、`vm_fsm_ctx`、`release_policy_ctx`、`dashboard_nav_ctx`、`agent_session_ctx`、`gate_plan_ctx`、`split_diff_ctx`，`0` 反例、`0` 空洞、`0` 未知）。
+- 运行 `make verify-agent`，执行 KGPUI / Agent MCP 2 个 TLA+ 规约（`AgentSessionProtocol.tla`、`KgpuiDashboardStateMachine.tla` —— **11/11 不变量**、Base + `+1` 扩展、**5/5 变异体击杀**）。
 - 运行 `make verify-local-build`，执行跨平台构建与 Git 代码化虚拟机的 19/19 TLA+ 不变量（`VmLeaseAndBudget.tla`、`VmAsCodeCoW.tla`、`ReleaseTwoPhaseGate.tla`、`WaveSchedulerDag.tla`）与 CBMC 6.11 有界模型检查（12/12 覆盖、2/2 变异体击杀）。
 - 运行 `make verify-dev`，执行 Dev 引擎 5 阶段 Fail-Closed TLA+ 验证流水线（`DevReconcileLoop.tla`、`ResourceDagAndDisable.tla`、`ControlPlaneCasAndCleanup.tla` —— 18/18 不变量、0 逃生舱口，完整报告见 [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)）。
 - 运行 `make verify`，用 TLC 检查 GitHub Actions 矩阵调度规则（`Stage.tla`），用 CBMC 检查编译器生成的签名比较代码（`src/crypto.k`），详见[验证报告](verification/README.md)。

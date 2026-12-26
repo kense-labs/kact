@@ -2,12 +2,13 @@
 
 English | [简体中文](README.zh-CN.md) · [Website & Docs](https://kense-labs.github.io/kact/en/) · [GitHub Actions](https://github.com/kense-labs/kact/actions/workflows/release.yml) · [Releases](https://github.com/kense-labs/kact/releases/latest)
 
-**100% pure-K** local full-stack dev orchestrator, **6-architecture local cross-platform build system**, **Vagrant-style Git-managed VM-as-Code**, and **local GitHub Actions runner** in a single native binary (**0 `.c`/`.h` files, 0 OpenSSL**, built on **KBoot 4-Layer DDD**):
+**100% pure-K** native GPU workbench (`KGPUI 1.1.2`), local full-stack dev orchestrator, **6-architecture local cross-platform build system**, **Vagrant-style Git-managed VM-as-Code**, and **local GitHub Actions runner** in a single native binary (**0 HTML/JS/WebView in Dashboard, 0 OpenSSL**, built on **KBoot 4-Layer DDD**):
 
-1. **Local & Kubernetes Dev Orchestrator (`kact dev` / `kact up` / `kact diff`)**: Declarative `kact.kcl` (replacing Tilt) with pure-K **KRun CRI v1** runtime + native OCI builder, bundled [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7), Live Update hot-sync, pure-K TCP Port-Forward, `local_resource` `serve_cmd` + HTTP readiness probes, DiffCode local Git viewer, and unified `:10350` Web Workbench.
-2. **6-Architecture Local Cross-Platform Build & Web Console (`kact ui` / `kact build`)**: Build and package **macOS / Windows / Linux (ARM64 & x64)** on a single Apple Silicon Mac under a TLA+/CBMC-verified 32 GiB RAM wave guard (`max_guest_ram = 13 GiB`, `reserve_host = 7 GiB`, `max_parallel_vms = 2`).
-3. **Vagrant-Style Git-Managed VM-as-Code (`kact vm`)**: Version build VMs in Git via `.kact/vms.kcl` + `.kact/vms.lock` with 3-layer CoW disk snapshots (`<100ms` reset), detached persistent compile caches, Linux `.kbox` export/import, and hard `HTTP 403` protection against exporting licensed Windows media.
-4. **100% Local GitHub Actions Runner & 3-Stage Release Gate (`kact push` / `kact release`)**: Execute standard `.github/workflows/*.yml` locally with zero cloud runner dependency, and enforce public SHA-256 readback before unlocking update feeds.
+1. **Pure-K KGPUI Single Native Dashboard (`kact dev` / `kact diff` / `kact ui`)**: Native Metal/Vulkan GPU UI with 3-pillar switching (**Dev | Diff | Build**) across 14 unified views, JetBrains-style Split DiffCode (`kact diff`), 100k-line O(1) virtualized log streaming, Obsidian Dark & Studio Light themes, and a 5-primitive deterministic **Agent MCP** server (`kact mcp`: `describe`, `probe`, `dry_run`, `invoke`, `query`).
+2. **Local & Kubernetes Dev Orchestrator (`kact dev` / `kact up`)**: Declarative `kact.kcl` (replacing Tilt) with pure-K **KRun CRI v1** runtime + native OCI builder, bundled [`k3s v1.37.7`](https://github.com/kense-labs/k3s/releases/tag/v1.37.7), Live Update hot-sync, pure-K TCP Port-Forward, and `local_resource` `serve_cmd` + HTTP readiness probes.
+3. **6-Architecture Local Cross-Platform Build, Git VM-as-Code & Local GHA Runner (`kact build` / `kact vm` / `kact push`)**: Build **macOS / Windows / Linux (ARM64 & x64)** under a TLA+/CBMC-verified 32 GiB RAM wave guard, version build VMs via `.kact/vms.kcl` + `.kact/vms.lock` with `<100ms` CoW reset, and run `.github/workflows/*.yml` locally with 3-stage SHA-256 release verification.
+
+> **Looking for Pure-K iOS & Android Mobile Studio (`KMOB v2`) & Native Sideload Store?** Mobile development and sideloading live in the dedicated sibling project **`kmobile`** (`../kmobile`).
 
 ## Install
 
@@ -19,36 +20,36 @@ curl -fsSL https://raw.githubusercontent.com/kense-labs/kact/main/scripts/instal
 brew install kense-labs/tap/kact
 ```
 
-## Unified Single Dashboard (`kact dev` · `kact diff` · `kact ui`)
+## Unified Pure-K KGPUI Native Dashboard (`kact dev` · `kact diff` · `kact ui`)
 
-`kact` ships **one single embedded Web Workbench** (`src/interfaces/web_build_console.k`, cached via `ETag`/`304 Not Modified`) shared across every mode. Running `kact dev` starts your local `kact.kcl` services (or standalone Dev Workbench) and **automatically opens the dashboard in your browser** (pass `--no-open` to disable; Ctrl+C cleanly reaps the entire process tree with zero zombie processes).
+`kact` ships **one single Pure-K KGPUI native GPU workbench** (Metal/Vulkan, zero WebView/HTML/JS) shared across every mode. Ctrl+C cleanly reaps the entire process tree with zero zombie processes.
 
-Use the top-bar 3-pillar switcher (**Dev | Diff | Build**) or sidebar groups to switch zero-reload between live service logs, DiffCode Git review, and 6-arch cross-platform builds — full 18-shot interactive guide: [Unified Dashboard Tutorial (HTML)](docs/dashboard-tutorial.html) · [Web UI Architecture](docs/local-build-ui.md).
+Use the top-bar 3-pillar switcher (**Dev | Diff | Build**) or sidebar navigation to switch zero-reload across all 14 views — full interactive guide: [Unified KGPUI Tutorial (HTML)](docs/kact-tutorial.html) · [Dashboard Architecture](docs/local-build-ui.md).
 
 ```sh
-kact dev                  # Start local dev loop & auto-open unified dashboard (http://127.0.0.1:10350/)
-kact dev --no-open        # Start without auto-opening browser
-kact diff                 # Open unified dashboard directly on DiffCode code review
-kact ui                   # Open unified dashboard directly on Cross-Platform Build Overview
+kact dev                                 # Start local dev loop & open native KGPUI Dashboard
+kact diff                                # Open native JetBrains-style Split DiffCode & Git Graph
+kact ui                                  # Open 6-Arch Cross-Platform Build Overview
+kact mcp --dir . --view dev              # Start 5-primitive deterministic Agent MCP server over stdio
 ```
 
 ### Dev Workspace & Dependency DAG (`kact dev`)
 
-![KAct Dev Workspace — Top-bar 3-pillar switcher & live streaming logs](docs/screenshots/dev-logs.png)
+![KAct Dev Workspace — Pure-K KGPUI 3-pillar switcher & virtualized live logs](docs/screenshots/dev-logs.png)
 
 ![KAct Dev Workspace — Resource Dependency Topology DAG](docs/screenshots/dev-dag.png)
 
-### DiffCode Local Git Review & Commit Graph (One-Click Switch from `kact dev`)
+### DiffCode Local Git Review & Commit Graph (`kact diff`)
 
-![KAct DiffCode — Split diff review, hunk/line staging & commit panel](docs/screenshots/diff-split.png)
+![KAct DiffCode — JetBrains-style Split Diff, hunk staging & commit panel](docs/screenshots/diff-split.png)
 
 ![KAct DiffCode — Multi-branch Git commit graph](docs/screenshots/diff-graph.png)
 
-### 6-Arch Cross-Platform Build Center & Dark Theme
+### 6-Arch Cross-Platform Build Center & Studio Light / Obsidian Dark Themes
 
 ![KAct Cross-Platform Build Center — 6-architecture matrix & 32 GiB RAM budget guard](docs/screenshots/builds.png)
 
-![KAct Unified Dashboard — Zeron Dark Theme](docs/screenshots/dark-dev.png)
+![KAct Unified Dashboard — Studio Light Theme](docs/screenshots/dark-dev.png)
 
 ## Manage KStack environments
 
@@ -285,6 +286,8 @@ The integration target covers CLI, planning, dry runs, host jobs, container jobs
 
 ## Formal verification
 
+- Run `make verify-native` (`k v0.9.3 --solver builtin`) to verify all **9 pure-K domain modules / 141 SMT obligations** (`git_diff_ctx`, `krun_dockerfile_ctx`, `resource_budget_ctx`, `vm_fsm_ctx`, `release_policy_ctx`, `dashboard_nav_ctx`, `agent_session_ctx`, `gate_plan_ctx`, `split_diff_ctx` — `0` counterexamples, `0` vacuous, `0` unknown).
+- Run `make verify-agent` to verify the 2 KGPUI / Agent MCP TLA+ specs (`AgentSessionProtocol.tla`, `KgpuiDashboardStateMachine.tla` — **11/11 invariants**, base + `+1` scaled, **5/5 planted mutants killed**).
 - Run `make verify-local-build` to run the 19/19 TLA+ local-build & VM-as-Code invariants (`VmLeaseAndBudget.tla`, `VmAsCodeCoW.tla`, `ReleaseTwoPhaseGate.tla`, `WaveSchedulerDag.tla`) and CBMC 6.11 bounded model checks (12/12 covers, 2/2 planted mutants killed).
 - Run `make verify-dev` to run the 5-stage fail-closed TLA+ verification pipeline (`DevReconcileLoop.tla`, `ResourceDagAndDisable.tla`, `ControlPlaneCasAndCleanup.tla` — 18/18 invariants, 0 escape hatches; full report in [`specs/tla/dev_tlc_report.txt`](specs/tla/dev_tlc_report.txt)).
 - Run `make verify` to check GitHub Actions matrix scheduling (`Stage.tla`) with TLC and the compiler-generated signature comparison (`src/crypto.k`) with CBMC. See the [verification report](verification/README.md) for details.

@@ -41,45 +41,11 @@ struct PendingChanges {
     paths: u8[..255][..64] = [],
 }
 
-fn browser_host(host: const u8[:]) -> const u8[:] {
-    if host.len == 0 || host == "0.0.0.0" || host == "::" { return "127.0.0.1"; }
-    return host;
-}
-
+// Browser launching removed: KAct Dashboard runs natively on pure-K KGPUI (zero Web/browser).
 fn launch_browser(host: const u8[:], port: i32) -> bool {
-    if port <= 0 { return false; }
-    var ci_env: u8[>..] = [];
-    if env("CI", ci_env) && ci_env.len > 0 { return false; }
-    let url = str("http://", browser_host(host), ":", port, "/");
-    var opener: u8[>..] = [];
-    var br_env: u8[>..] = [];
-    if env("BROWSER", br_env) && br_env.len > 0 {
-        let br = trim(br_env[..]);
-        if br == "none" { return false; }
-        if file_exists(br) { opener.append(br); }
-    }
-    if opener.len == 0 {
-        if file_exists("/usr/bin/open") {
-            opener.append("/usr/bin/open");
-        } else if file_exists("/usr/bin/xdg-open") {
-            var disp: u8[>..] = [];
-            if (env("DISPLAY", disp) && disp.len > 0) || (env("WAYLAND_DISPLAY", disp) && disp.len > 0) {
-                opener.append("/usr/bin/xdg-open");
-            }
-        }
-    }
-    if opener.len == 0 { return false; }
-    var argv: u8[>..] = [];
-    argv.append(opener[..]); argv.push(0);
-    argv.append(url[..]); argv.push(0);
-    argv.push(0);
-    // Do not tag with KACT_SESSION_ID so kact shutdown never kills the browser.
-    let h = proc_spawn_ex(argv[..], "", "", true, "", true, true);
-    if h < 0 { return false; }
-    let st = proc_poll(h, 500);
-    if st < 0 || (st & 4) != 0 { let _ = proc_wait(h); }
-    proc_close(h);
-    return true;
+    let _ = host;
+    let _ = port;
+    return false;
 }
 
 // Deterministic FNV-1a 32-bit hash -> 12 distinct ANSI 256-color codes matching the Web UI palette.
@@ -583,9 +549,8 @@ fn run_dev_loop(db: const kboot_orm::Db&, opts: const EngineOptions&,
     emit_log(db, opts.stream, "kact", "ok",
              str("started '", ws.name[..], "' (mode=", opts.mode[..], ", resources=", ws.resources.len,
                  ", control-api=http://", opts.host[..], ":", opts.port, ")")[..]);
-    if opts.open_browser && launch_browser(opts.host[..], opts.port) {
-        emit_log(db, opts.stream, "kact", "ok",
-                 str("opened browser: http://", browser_host(opts.host[..]), ":", opts.port, "/")[..]);
+    if opts.open_browser {
+        emit_log(db, opts.stream, "kact", "ok", "dashboard engine: pure-K KGPUI (zero Web)");
     }
     var ep_line: u8[>..] = [];
     var seen_urls: u8[..255][>..] = [];

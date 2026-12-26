@@ -1,12 +1,25 @@
 KLOCK	1
-project	kact	.	0.7.2	f0466fc965cc52fe4f83fd289d2cfc8e8d0da89c097e123ea771bf628f4158ca
+project	kact	.	0.7.2	45c37f9c3121302dc45cdc69bcf0fd69db695d6158f2c0785175bab30eac1350
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	ffbb7dc980ec9860e6a557982aaf6b71cf8d0a92	dfab692ac2bca402da45f3a569a557f329a472b49cd10b6f6889668da6175703	main
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe	00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb	main
 git	krun_client	https://github.com/kense-labs/krun	2.2.0	06cee15f6fc797f11fc2784aef84ee355fcef717	41d3c3041d2e96566d6f23f9293eb11e8c5f56cf4555805d58f0b450d75fe0aa	06cee15f6fc797f11fc2784aef84ee355fcef717
+git	kgpui	https://github.com/kense-labs/KGPUI	1.1.2	f61ea792c8bf672283e64e98170b00bacf19c476	903585ca643e148f2a28fbef6bc84ee26a30baad641117647b4fce828c308801	^1.1.2
+git	kui	https://github.com/kense-labs/KUI	0.2.0	5965ca407263b2993e24cf32ee529c0a0e56b0a5	db810596c72c27f0ebbf3cf703d4909b3fabdcef71245546938ee0eb04a9003a	main
+git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	3edeb2736899346bb9d468f593c4b0b09c7fe69f	d3a72115ecf9b208ddda1067368794b08cc59c3b365a0ce4cd698659bd7fd9b7	main
+git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f38e54dbe7	06c7b08653ed56d9891fd06547e14d293410491e5d23db5e11f1e73537739484	main
+git	ktui	https://github.com/kense-labs/ktui	1.0.0	c213202cc8d563563398db7155b5a961b00fed51	40330eb3ad868ed144e8816da47613e193c65114e80447a94b25dcdd82734b60	main
 edge	0	1	run	main
 edge	0	2	run	main
 edge	0	3	run	main
 edge	0	4	run	06cee15f6fc797f11fc2784aef84ee355fcef717
+edge	0	5	run	^1.1.2
+edge	0	6	run	main
+edge	0	7	run	main
+edge	0	8	run	main
+edge	0	9	run	main
 edge	2	1	run	main
-checksum	9057fb78040b09db4df2872bfb50ba8562fc74f30f39fc4863448226503ae45d
+edge	6	5	run	^1.1.2
+edge	6	7	run	main
+edge	6	8	run	main
+checksum	b3e142e55b2d7c0b6536750d442fe119f0d0d220e850b68f8eb6c1e26cee681f

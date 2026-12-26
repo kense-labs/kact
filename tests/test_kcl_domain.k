@@ -57,6 +57,9 @@ fn test_kcl_parse_and_compile() {
     src.append("    cmd = \"echo migrated\", deps = [\"./migrations\"], resource_deps = [\"db\"]\n");
     src.append("    trigger_mode = \"manual\", auto_init = \"${arg.seed}\"\n");
     src.append("}\n");
+    src.append("kgpui_app \"studio-ui\" {\n");
+    src.append("    entry = \"apps/studio/main.k\", deps = [\"./apps/studio\"]\n");
+    src.append("}\n");
 
     var doc = kcl_ctx::KclDoc { .. };
     let perr = kcl_ctx::parse(src[..], doc);
@@ -80,10 +83,13 @@ fn test_kcl_parse_and_compile() {
     assert_true(ws.images[0].build_arg_vals[1][..] == "strict", "env expansion");
     assert_true(ws.images[0].live_update.syncs.len == 2, "2 sync rules");
     assert_true(ws.images[0].live_update.runs.len == 1, "1 run rule");
-    assert_true(ws.resources.len == 3, "3 resources");
+    assert_true(ws.resources.len == 4, "4 resources");
     assert_true(ws.resources[1].image_idx == 0, "api linked to image 0");
     assert_true(ws.resources[2].cmd_timeout_sec == 420, "migrate timeout parsed");
     assert_true(ws.resources[2].auto_init == false, "migrate auto_init=false from default arg");
+    assert_true(ws.resources[3].name[..] == "studio-ui" && ws.resources[3].kind == workspace_ctx::RES_LOCAL, "kgpui_app compiled as local resource");
+    assert_true(find(ws.resources[3].cmd[..], "k build --locked apps/studio/main.k") >= 0, "kgpui_app derived build cmd");
+    assert_true(ws.resources[3].labels.len == 1 && ws.resources[3].labels[0][..] == "kgpui", "kgpui_app auto-tagged kgpui");
 
     // YAML image rewrite check
     let raw_yaml = "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: api\n        image: shop/api:latest\n";

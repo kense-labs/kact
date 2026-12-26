@@ -34,7 +34,6 @@ import src.infrastructure.k3s_admin;
 import src.infrastructure.ci_scheduler;
 import src.infrastructure.ssh_runners;
 import src.application.build_orchestrator;
-import .web_build_console;
 import .diff_api;
 
 const UI_MODE_DEV: i32 = 0;
@@ -250,16 +249,12 @@ fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
     }
 }
 
-var g_cached_html: u8[>..] = [];
-var g_cached_html_head_idx: i64 = -1;
-
-fn serve_unified_html(fd: i64, hdr_block: const u8[:], init_mode: const u8[:]) {
-    if g_cached_html.len == 0 {
-        web_build_console::render_html(g_cached_html);
-        g_cached_html_head_idx = find(g_cached_html[..], "</head>");
-    }
+fn serve_dashboard_meta(fd: i64, hdr_block: const u8[:], init_mode: const u8[:]) {
+    var body_out: u8[>..] = [];
+    format(body_out, "{\"engine\":\"kgpui\",\"web\":false,\"mode\":\"", init_mode,
+           "\",\"views\":14,\"endpoints\":{\"healthz\":\"/healthz\",\"view\":\"/api/v1alpha1/view\",\"diff\":\"/api/diff/status\",\"mcp\":\"kact mcp\"}}");
     var etag: u8[>..] = [];
-    format(etag, "W/\"kact-ui-", init_mode, "-", g_cached_html.len, "\"");
+    format(etag, "W/\"kact-kgpui-", init_mode, "-", body_out.len, "\"");
     var inm: u8[>..] = [];
     if get_hdr(hdr_block, "If-None-Match", inm) && trim(inm[..]) == etag[..] {
         var resp304: u8[>..] = [];
@@ -272,17 +267,8 @@ fn serve_unified_html(fd: i64, hdr_block: const u8[:], init_mode: const u8[:]) {
         }
         return;
     }
-
-    var body_out: u8[>..] = [];
-    if g_cached_html_head_idx >= 0 {
-        body_out.append(g_cached_html[..g_cached_html_head_idx]);
-        format(body_out, "<meta name=\"kact-init-mode\" content=\"", init_mode, "\">");
-        body_out.append(g_cached_html[g_cached_html_head_idx..]);
-    } else {
-        body_out.append(g_cached_html[..]);
-    }
     var resp: u8[>..] = [];
-    format(resp, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ", body_out.len, "\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
+    format(resp, "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ", body_out.len, "\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
     resp.append(body_out[..]);
     var off: i64 = 0;
     while off < resp.len {
@@ -298,7 +284,7 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
     let path = if qidx >= 0 { full_target[..qidx] } else { full_target };
     let qs = if qidx >= 0 { full_target[qidx + 1..] } else { "" };
 
-    // 1. Unified Single-File KAct Workbench (`/` selects Dev / Build Console / DiffCode by launch mode)
+    // 1. Pure-JSON KGPUI Control Plane Discovery (`/` — zero Web/HTML/JS served)
     if method == "GET" && (path == "/" || path == "/index.html") {
         let mode = if cfg.default_ui_mode == UI_MODE_DIFF {
             "changes"
@@ -307,22 +293,22 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         } else {
             "dev"
         };
-        serve_unified_html(fd, hdr_block, mode);
+        serve_dashboard_meta(fd, hdr_block, mode);
         return;
     }
 
     if method == "GET" && path == "/dev" {
-        serve_unified_html(fd, hdr_block, "dev");
+        serve_dashboard_meta(fd, hdr_block, "dev");
         return;
     }
 
     if method == "GET" && (path == "/build" || path == "/ui") {
-        serve_unified_html(fd, hdr_block, "overview");
+        serve_dashboard_meta(fd, hdr_block, "overview");
         return;
     }
 
     if method == "GET" && path == "/diff" {
-        serve_unified_html(fd, hdr_block, "changes");
+        serve_dashboard_meta(fd, hdr_block, "changes");
         return;
     }
 

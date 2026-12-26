@@ -92,25 +92,15 @@ fn main() {
 
     var body: u8[>..] = [];
     let sc_ui = remote_client::http_call("127.0.0.1", 19355, "GET", "/", "", body);
-    assert_true(find(body[..], "dev-shell") >= 0 && find(body[..], "id=\"actbar\"") < 0 &&
-        find(body[..], "setAppMode") < 0 && find(body[..], "kact-view") < 0 &&
-        find(body[..], "/api/ci/") < 0, "Web Dashboard opens only the development workspace");
-    assert_true(find(body[..], "--surface-base") >= 0 &&
-        find(body[..], "--surface-floating") >= 0 &&
-        find(body[..], "--app-header-height") >= 0, "KStack Zeron design tokens embedded");
-    assert_true(find(body[..], "/api/v1alpha1/view") >= 0 &&
-        find(body[..], "/api/control/") >= 0 &&
-        find(body[..], "ep-chip") >= 0 &&
-        find(body[..], "dag-flow") >= 0, "Dashboard exposes view, control API, endpoints, and DAG");
-    assert_true(find(body[..], "--kact-rc-0") >= 0 &&
-        find(body[..], "--kact-rc-11") >= 0 &&
-        find(body[..], "data-rcolor") >= 0, "Dashboard embeds 12-tone per-service log module colors");
+    assert_true(sc_ui == 200 && find(body[..], "\"engine\":\"kgpui\"") >= 0 &&
+        find(body[..], "\"web\":false") >= 0 && find(body[..], "\"mode\":\"dev\"") >= 0 &&
+        find(body[..], "/api/v1alpha1/view") >= 0 && find(body[..], "<html") < 0,
+        "GET / returns pure-JSON KGPUI discovery payload (zero Web/HTML)");
     let c_khub = dev_engine_service::resource_ansi_color("khub");
     let c_kstack = dev_engine_service::resource_ansi_color("kstack");
     let c_kreg = dev_engine_service::resource_ansi_color("kregistry");
     assert_true(c_khub == dev_engine_service::resource_ansi_color("khub"), "CLI module color is deterministic");
     assert_true(c_khub != c_kstack || c_kstack != c_kreg, "CLI distinguishes service module names by color");
-    assert_true(sc_ui == 200 && find(body[..], "kact dev dashboard") >= 0, "GET / returns Web Dashboard");
 
     let sc_h = remote_client::http_call("127.0.0.1", 19355, "GET", "/healthz", "", body);
     assert_true(sc_h == 200 && find(body[..], "\"ok\"") >= 0, "GET /healthz");

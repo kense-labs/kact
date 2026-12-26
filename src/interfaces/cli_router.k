@@ -15,6 +15,13 @@ import kcli;
 import src.cli;
 import src.krun_rt;
 import src.domain.workspace_ctx;
+import src.domain.dashboard_nav_ctx;
+import src.presentation.dashboard_model;
+import src.application.agent_runtime_service;
+import src.application.gate_service;
+import .kgpui_dashboard;
+import .ktui_dashboard;
+import .agent_mcp;
 import src.infrastructure.kcl_loader;
 import src.infrastructure.state_store;
 import src.infrastructure.build_store;
@@ -1347,6 +1354,8 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
 
     var no_stream = false;
     var no_open = false;
+    var use_tui = false;
+    var headless = false;
     var poll_ms: i32 = 300;
     var arg_kv: u8[>..] = [];
     var has_dir_pos = false;
@@ -1364,7 +1373,9 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
             write_stdout("      --port PORT         Control API & Web UI bind port [env: KACT_PORT] [default: 10350]\n");
             write_stdout("      --krun-socket PATH  KRun CRI v1 Unix socket override [env: KRUN_SOCKET]\n");
             write_stdout("      --no-stream         Disable colored stdout log streaming\n");
-            write_stdout("      --no-open           Do not auto-open the dashboard in a browser\n");
+            write_stdout("      --no-open           Do not open native KGPUI desktop window (headless control plane)\n");
+            write_stdout("      --headless          Run headless JSON control plane without GUI window\n");
+            write_stdout("      --tui               Launch pure-K ktui terminal dashboard fallback\n");
             write_stdout("      --poll-ms MS        File watch & reconciler poll interval (ms) [default: 300]\n");
             write_stdout("      --arg KV            KCL arg overrides (key=val,key2=val2)\n");
             write_stdout("  -h, --help              Show this help message\n\n");
@@ -1424,7 +1435,9 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
             i += 1; continue;
         }
         if a == "--no-stream" { no_stream = true; i += 1; continue; }
-        if a == "--no-open" { no_open = true; i += 1; continue; }
+        if a == "--no-open" { no_open = true; headless = true; i += 1; continue; }
+        if a == "--headless" || a == "--no-gui" { headless = true; i += 1; continue; }
+        if a == "--tui" { use_tui = true; i += 1; continue; }
         if a == "--poll-ms" && i + 1 < args.len {
             let mv, mok = parse_int(args[i + 1]);
             if !mok || mv < 50 || mv > 60000 {
@@ -1488,15 +1501,172 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
         return 1;
     }
     defer control_api::stop(api_srv);
-    write_stdout(str("kact dev workbench listening on http://", ws_f.host[..], ":", ws_f.port, "/ (dir: ", ws_f.dir[..], ")\n"));
-    if !no_open && dev_engine_service::launch_browser(ws_f.host[..], ws_f.port) {
-        write_stdout(str("opened browser: http://", dev_engine_service::browser_host(ws_f.host[..]), ":", ws_f.port, "/\n"));
-    }
+    write_stdout(str("kact dev workbench listening on http://", ws_f.host[..], ":", ws_f.port, "/ (engine: kgpui, dir: ", ws_f.dir[..], ")\n"));
     flush_stdout();
+    var ci_v: u8[>..] = [];
+    let in_ci = env("CI", ci_v) && ci_v.len > 0;
+    var hl_v: u8[>..] = [];
+    let env_hl = env("KACT_HEADLESS", hl_v) && hl_v.len > 0;
+    if use_tui {
+        return ktui_dashboard::run_tui(dashboard_nav_ctx::VIEW_DEV, ws_f.dir[..], "");
+    }
+    if !headless && !no_open && !in_ci && !env_hl {
+        return kgpui_dashboard::run_interactive(dashboard_nav_ctx::VIEW_DEV, ws_f.dir[..], "");
+    }
     while !is_cancelled() {
         sleep_ms(100);
     }
     return 0;
+}
+
+fn run_mcp_cli(args: const u8[:][:]) -> i32 {
+    var dir: u8[..255] = ".";
+    var view_id: i32 = dashboard_nav_ctx::VIEW_DEV;
+    var budget: i64 = 500;
+    var dev_db: u8[..255] = "";
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if a == "-h" || a == "--help" {
+            write_stdout("Start pure-K 5-primitive Agent MCP server over stdio (describe, probe, dry_run, invoke, query).\nUsage:\n  kact mcp [--dir DIR] [--view VIEW] [--budget N] [--dev-db PATH]\n");
+            return 0;
+        }
+        if (a == "-C" || a == "--dir") && i + 1 < args.len { dir = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
+        if a == "--view" && i + 1 < args.len {
+            let v = dashboard_nav_ctx::view_from_name(args[i + 1]);
+            if v >= 0 { view_id = v; }
+            i += 2; continue;
+        }
+        if a == "--budget" && i + 1 < args.len {
+            let b, ok = parse_int(args[i + 1]);
+            if ok && b > 0 { budget = b; }
+            i += 2; continue;
+        }
+        if a == "--dev-db" && i + 1 < args.len { dev_db = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
+        i += 1;
+    }
+    install_cancel_handlers();
+    return agent_mcp::run_stdio_server(dir[..], view_id, budget, dev_db[..]);
+}
+
+fn run_snap_cli(args: const u8[:][:]) -> i32 {
+    var dir: u8[..255] = ".";
+    var out_path: u8[..255] = "/tmp/kact-snap.png";
+    var view_id: i32 = dashboard_nav_ctx::VIEW_DEV;
+    var dark = true;
+    var en = true;
+    var w: i32 = 1440;
+    var h: i32 = 900;
+    var dev_tab: i32 = 0;
+    var diff_tab: i32 = 0;
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if a == "-h" || a == "--help" {
+            write_stdout("Capture native offscreen KGPUI PNG snapshot (zero browser).\nUsage:\n  kact snap [--dir DIR] [--view VIEW] [--dev-tab logs|dag] [--diff-tab workspace|graph] [--dark|--light] [--en|--zh] [--out FILE.png] [--width W] [--height H]\n");
+            return 0;
+        }
+        if (a == "-C" || a == "--dir") && i + 1 < args.len { dir = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
+        if (a == "-o" || a == "--out") && i + 1 < args.len { out_path = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
+        if a == "--view" && i + 1 < args.len {
+            let v = dashboard_nav_ctx::view_from_name(args[i + 1]);
+            if v >= 0 { view_id = v; }
+            i += 2; continue;
+        }
+        if a == "--dev-tab" && i + 1 < args.len {
+            let t = args[i + 1];
+            if t == "dag" { dev_tab = dashboard_nav_ctx::DEV_TAB_DAG; }
+            else if t == "overview" { dev_tab = dashboard_nav_ctx::DEV_TAB_OVERVIEW; }
+            else if t == "config" { dev_tab = dashboard_nav_ctx::DEV_TAB_CONFIG; }
+            else { dev_tab = dashboard_nav_ctx::DEV_TAB_LOGS; }
+            i += 2; continue;
+        }
+        if a == "--diff-tab" && i + 1 < args.len {
+            let t = args[i + 1];
+            if t == "graph" { diff_tab = 2; }
+            else if t == "compare" { diff_tab = 1; }
+            else if t == "stashes" { diff_tab = 3; }
+            else { diff_tab = 0; }
+            i += 2; continue;
+        }
+        if a == "--dark" { dark = true; i += 1; continue; }
+        if a == "--light" { dark = false; i += 1; continue; }
+        if a == "--en" { en = true; i += 1; continue; }
+        if a == "--zh" { en = false; i += 1; continue; }
+        if a == "--width" && i + 1 < args.len { let v, ok = parse_int(args[i + 1]); if ok && v >= 320 { w = v as! i32; } i += 2; continue; }
+        if a == "--height" && i + 1 < args.len { let v, ok = parse_int(args[i + 1]); if ok && v >= 200 { h = v as! i32; } i += 2; continue; }
+        i += 1;
+    }
+    var m = dashboard_model::DashboardModel { .. };
+    m.repo_dir = dir;
+    dashboard_nav_ctx::nav_select_view(m.nav, view_id);
+    m.nav.dev_tab = dev_tab;
+    m.diff_subtab = diff_tab;
+    m.nav.theme = if dark { dashboard_nav_ctx::THEME_DARK } else { dashboard_nav_ctx::THEME_LIGHT };
+    m.nav.locale = if en { dashboard_nav_ctx::LOCALE_EN } else { dashboard_nav_ctx::LOCALE_ZH };
+    // Only run heavy host toolchain / cache disk scans when snapping Envs or Cache views!
+    m.envs_probed = view_id != dashboard_nav_ctx::VIEW_ENVS;
+    m.cache_probed = view_id != dashboard_nav_ctx::VIEW_CACHE;
+    var seq: i64 = 0;
+    agent_runtime_service::refresh_host_and_builds(m);
+    agent_runtime_service::refresh_dev_from_db(m, str(dir[..], "/.kact/dev_state.db")[..], seq);
+    agent_runtime_service::refresh_diff_from_repo(m);
+    if !kgpui_dashboard::capture_snapshot_png(m, out_path[..], w, h) {
+        write_stderr(str("kact snap: failed rendering ", out_path[..], "\n"));
+        return 1;
+    }
+    write_stdout(str("{\"ok\":true,\"engine\":\"kgpui\",\"view\":\"", dashboard_nav_ctx::view_to_name(view_id),
+                     "\",\"out\":\"", out_path[..], "\",\"width\":", w, ",\"height\":", h, "}\n"));
+    return 0;
+}
+
+fn run_ui_tree_cli(args: const u8[:][:]) -> i32 {
+    var dir: u8[..255] = ".";
+    var view_id: i32 = dashboard_nav_ctx::VIEW_DEV;
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if (a == "-C" || a == "--dir") && i + 1 < args.len { dir = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
+        if a == "--view" && i + 1 < args.len {
+            let v = dashboard_nav_ctx::view_from_name(args[i + 1]);
+            if v >= 0 { view_id = v; }
+            i += 2; continue;
+        }
+        i += 1;
+    }
+    var out: u8[>..] = [];
+    if !agent_mcp::dump_ui_tree_json(dir[..], view_id, str(dir[..], "/.kact/dev_state.db")[..], out) {
+        return 1;
+    }
+    write_stdout(out[..]);
+    write_stdout("\n");
+    return 0;
+}
+
+fn run_gate_cli(args: const u8[:][:], default_changed_only: bool) -> i32 {
+    var dir: u8[..255] = ".";
+    var changed_only = default_changed_only;
+    var as_json = false;
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if a == "-h" || a == "--help" {
+            write_stdout("Run fail-closed change-aware verification gate (k lock/audit + native SMT + KGPUI headless).\nUsage:\n  kact gate [--dir DIR] [--changed-only] [--json]\n");
+            return 0;
+        }
+        if (a == "-C" || a == "--dir") && i + 1 < args.len { dir = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
+        if a == "--changed-only" { changed_only = true; i += 1; continue; }
+        if a == "--json" { as_json = true; i += 1; continue; }
+        i += 1;
+    }
+    return gate_service::run_gate(dir[..], changed_only, as_json);
+}
+
+fn run_mobile_cli(args: const u8[:][:]) -> i32 {
+    let _ = args;
+    write_stderr("kact mobile and the Sideload Store have moved to the standalone `kmobile` project (../kmobile).\n");
+    write_stderr("Run `kmobile --help` for Mobile Studio, iOS/Android builds, usbmuxd, and Sideload Store.\n");
+    return 1;
 }
 
 fn run_main(argv: const u8[:][:]) -> i32 {
@@ -1506,6 +1676,12 @@ fn run_main(argv: const u8[:][:]) -> i32 {
     if argv.len >= 2 && argv[1] == "stack" { return stack_cli::run(argv[2..]); }
     if argv.len >= 2 && argv[1] == "diff" { return run_diff_cli(argv[2..]); }
     if argv.len >= 2 && argv[1] == "dev" { return run_dev_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "mobile" { return run_mobile_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "mcp" { return run_mcp_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "snap" { return run_snap_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "ui-tree" { return run_ui_tree_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "check" { return run_gate_cli(argv[2..], true); }
+    if argv.len >= 2 && argv[1] == "gate" { return run_gate_cli(argv[2..], false); }
     // 0. Intercept `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
     if argv.len >= 3 && argv[1] == "vm" {
         let pt = handle_vm_passthrough(argv);
