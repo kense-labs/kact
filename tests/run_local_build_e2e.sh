@@ -44,7 +44,7 @@ run_one_pass() {
   export KACT_BUILD_DB="$db"
 
   echo "--- [Pass $idx/$RUNS] Starting live kact ui on 127.0.0.1:$port (DB=$db) ---"
-  "$KACT" ui --host 127.0.0.1 --port "$port" --dir "$ROOT" >"$tmp/ui.log" 2>&1 &
+  KACT_HEADLESS=1 "$KACT" ui --host 127.0.0.1 --port "$port" --dir "$ROOT" >"$tmp/ui.log" 2>&1 &
   ui_pid=$!
   ACTIVE_UI_PID="$ui_pid"
 
@@ -58,15 +58,9 @@ run_one_pass() {
   done
   [[ "$ready" -eq 1 ]] || { echo "FAIL: kact ui failed to boot"; cat "$tmp/ui.log"; exit 1; }
 
-  # 1. Verify live @kense/ui Zeron Build Console HTML + Real Headless Chrome 1440x900 visual/DOM suite
-  curl -sf "http://127.0.0.1:$port/" -o "$tmp/root.html"
-  grep -q "Local Cross-Platform Build Console" "$tmp/root.html" || { echo "FAIL: Build Console title missing in HTML"; exit 1; }
-  grep -q "build-console-shell" "$tmp/root.html" || { echo "FAIL: build-console-shell missing in HTML"; exit 1; }
-  grep -q "win32-x64" "$tmp/root.html" || { echo "FAIL: 6-arch targets missing in HTML"; exit 1; }
-  if command -v node >/dev/null 2>&1; then
-    node "$ROOT/tests/verify_ui_chrome.mjs" "http://127.0.0.1:$port/" || { echo "FAIL: verify_ui_chrome.mjs failed"; exit 1; }
-  fi
-  echo "  [OK] GET / serves live @kense/ui Zeron Build Console + 12/12 views & modals verified in Chrome"
+  # 1. Exercise the native console and its loopback JSON control plane.
+  python3 -B "$ROOT/tests/verify_native_console.py" "$KACT" "$port" "$tmp"
+  echo "  [OK] KGPUI 14 views, six target cards and 1440x900 GPU capture"
 
   # 2. Verify live host telemetry & 32 GiB budget policy
   local metrics
@@ -110,22 +104,22 @@ run_one_pass() {
   # 5b. Verify workspace project discovery, workflows, unified runners, cache telemetry, and artifact registration
   local projs wfs runners cache_res
   projs="$(curl -sf "http://127.0.0.1:$port/api/projects")"
-  echo "$projs" | grep -q '"kstudio"' || { echo "FAIL: /api/projects missing kstudio: $projs"; exit 1; }
-  wfs="$(curl -sf "http://127.0.0.1:$port/api/workflows?project=kstudio")"
+  echo "$projs" | grep -q '"kcode"' || { echo "FAIL: /api/projects missing kcode: $projs"; exit 1; }
+  wfs="$(curl -sf "http://127.0.0.1:$port/api/workflows?project=kcode")"
   echo "$wfs" | grep -q '"cross-build.yml"' || { echo "FAIL: /api/workflows missing cross-build.yml: $wfs"; exit 1; }
   local wfy wf_bad
-  wfy="$(curl -sf "http://127.0.0.1:$port/api/workflows/yaml?project=kstudio&file=cross-build.yml")"
+  wfy="$(curl -sf "http://127.0.0.1:$port/api/workflows/yaml?project=kcode&file=cross-build.yml")"
   echo "$wfy" | grep -q '"yaml":' || { echo "FAIL: /api/workflows/yaml missing yaml body: $wfy"; exit 1; }
-  wf_bad="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/api/workflows/yaml?project=kstudio&file=../secret.yml")"
+  wf_bad="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/api/workflows/yaml?project=kcode&file=../secret.yml")"
   [[ "$wf_bad" == "400" ]] || { echo "FAIL: expected 400 on workflow path traversal, got $wf_bad"; exit 1; }
   runners="$(curl -sf "http://127.0.0.1:$port/api/runners")"
   echo "$runners" | grep -q '"macos-local"' || { echo "FAIL: /api/runners missing macos-local: $runners"; exit 1; }
   cache_res="$(curl -sf "http://127.0.0.1:$port/api/cache")"
   echo "$cache_res" | grep -q '"Cargo Registry"' || { echo "FAIL: /api/cache missing Cargo Registry: $cache_res"; exit 1; }
-  echo "kact-e2e-artifact-payload" > "$tmp/kstudio-test.dmg"
+  echo "kact-e2e-artifact-payload" > "$tmp/kcode-test.dmg"
   local reg_res
   reg_res="$(curl -sf -X POST -H "Content-Type: application/json" -H "X-Kact-Control: 1" \
-    -d "{\"runId\":1,\"project\":\"kstudio\",\"version\":\"0.3.33\",\"targetId\":\"darwin-arm64\",\"kind\":\"installer\",\"path\":\"$tmp/kstudio-test.dmg\",\"signStatus\":\"notarized\"}" \
+    -d "{\"runId\":1,\"project\":\"kcode\",\"version\":\"0.3.33\",\"targetId\":\"darwin-arm64\",\"kind\":\"installer\",\"path\":\"$tmp/kcode-test.dmg\",\"signStatus\":\"notarized\"}" \
     "http://127.0.0.1:$port/api/artifacts/register")"
   echo "$reg_res" | grep -q '"sha256":"' || { echo "FAIL: /api/artifacts/register failed: $reg_res"; exit 1; }
   echo "  [OK] Projects, Workflows, Runners, Cache telemetry & SHA-256 Artifact registration verified"
@@ -146,7 +140,7 @@ run_one_pass() {
   start_res="$(curl -sf -X POST \
     -H "Content-Type: application/json" \
     -H "X-Kact-Control: 1" \
-    -d '{"project":"kstudio","version":"0.3.33","gitRef":"main","mode":"candidate","targets":"darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64","concurrency":4,"dryRun":true}' \
+    -d '{"project":"kcode","version":"0.3.33","gitRef":"main","mode":"candidate","targets":"darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64","concurrency":4,"dryRun":true}' \
     "http://127.0.0.1:$port/api/build/start")"
   echo "$start_res" | grep -q '"jobsPlanned":9' || { echo "FAIL: expected 9 planned DAG jobs, got $start_res"; exit 1; }
   echo "$start_res" | grep -q '"safeConcurrency":2' || { echo "FAIL: 32 GiB budget should clamp concurrency 4->2, got $start_res"; exit 1; }
@@ -202,12 +196,12 @@ sys.exit(0 if valid else 1)
   echo "  [OK] Parallel wave dispatch, SSE /api/build/stream, VM Wizard (+409 guard) & CoW Clone verified"
 
   # 8. Test persistent DB survival + crash recovery across kact ui daemon restart!
-  sqlite3 "$db" "INSERT INTO build_runs (project,version,git_ref,mode,targets_csv,concurrency,run_tests,code_sign,auto_release,status,exit_code,cancel_requested,started_at_ms,finished_at_ms) VALUES ('kstudio','0.3.33-crash','main','candidate','darwin-arm64',1,1,0,0,'running',0,0,1000,0);"
+  sqlite3 "$db" "INSERT INTO build_runs (project,version,git_ref,mode,targets_csv,concurrency,run_tests,code_sign,auto_release,status,exit_code,cancel_requested,started_at_ms,finished_at_ms) VALUES ('kcode','0.3.33-crash','main','candidate','darwin-arm64',1,1,0,0,'running',0,0,1000,0);"
   kill "$ui_pid" 2>/dev/null || true
   wait "$ui_pid" 2>/dev/null || true
   ui_pid=""
 
-  "$KACT" ui --host 127.0.0.1 --port "$port" --dir "$ROOT" >"$tmp/ui2.log" 2>&1 &
+  KACT_HEADLESS=1 "$KACT" ui --host 127.0.0.1 --port "$port" --dir "$ROOT" >"$tmp/ui2.log" 2>&1 &
   ui_pid=$!
   ACTIVE_UI_PID="$ui_pid"
   ready=0
@@ -225,7 +219,7 @@ sys.exit(0 if valid else 1)
 
   # 9. Test release two-phase barrier: negative (incomplete -> blocked) AND positive (all 6 platforms staged -> allowed!)
   local rver
-  rver="$(curl -sf "http://127.0.0.1:$port/api/releases/verify?project=kstudio&tag=v0.3.33&commit=abcdef1234567")"
+  rver="$(curl -sf "http://127.0.0.1:$port/api/releases/verify?project=kcode&tag=v0.3.33&commit=abcdef1234567")"
   echo "$rver" | grep -q '"phase1Allowed":false' || { echo "FAIL: incomplete release must fail phase1"; exit 1; }
   echo "$rver" | grep -q '"phase2Allowed":false' || { echo "FAIL: incomplete release must fail phase2"; exit 1; }
 
@@ -236,15 +230,15 @@ sys.exit(0 if valid else 1)
     echo "inst-$tid" > "$tmp/inst-$tid.bin"
     echo "arch-$tid" > "$tmp/arch-$tid.tar.gz"
     curl -sf -X POST -H "Content-Type: application/json" -H "X-Kact-Control: 1" \
-      -d "{\"runId\":1,\"project\":\"kstudio\",\"version\":\"0.3.34\",\"targetId\":\"$tid\",\"kind\":\"installer\",\"path\":\"$tmp/inst-$tid.bin\",\"signStatus\":\"$sstat\"}" \
+      -d "{\"runId\":1,\"project\":\"kcode\",\"version\":\"0.3.34\",\"targetId\":\"$tid\",\"kind\":\"installer\",\"path\":\"$tmp/inst-$tid.bin\",\"signStatus\":\"$sstat\"}" \
       "http://127.0.0.1:$port/api/artifacts/register" >/dev/null
     curl -sf -X POST -H "Content-Type: application/json" -H "X-Kact-Control: 1" \
-      -d "{\"runId\":1,\"project\":\"kstudio\",\"version\":\"0.3.34\",\"targetId\":\"$tid\",\"kind\":\"archive\",\"path\":\"$tmp/arch-$tid.tar.gz\",\"signStatus\":\"$sstat\"}" \
+      -d "{\"runId\":1,\"project\":\"kcode\",\"version\":\"0.3.34\",\"targetId\":\"$tid\",\"kind\":\"archive\",\"path\":\"$tmp/arch-$tid.tar.gz\",\"signStatus\":\"$sstat\"}" \
       "http://127.0.0.1:$port/api/artifacts/register" >/dev/null
   done
   local stg_res
   stg_res="$(curl -sf -X POST -H "Content-Type: application/json" -H "X-Kact-Control: 1" \
-    -d "{\"project\":\"kstudio\",\"tag\":\"v0.3.34\",\"commit\":\"abcdef1234567\",\"stageDir\":\"$tmp/stage-rel\"}" \
+    -d "{\"project\":\"kcode\",\"tag\":\"v0.3.34\",\"commit\":\"abcdef1234567\",\"stageDir\":\"$tmp/stage-rel\"}" \
     "http://127.0.0.1:$port/api/releases/stage-checksums")"
   echo "$stg_res" | grep -q '"stagedTargets":6' || { echo "FAIL: expected stagedTargets=6, got $stg_res"; exit 1; }
   echo "$stg_res" | grep -q '"phase1Allowed":true' || { echo "FAIL: complete 6-arch release must pass phase1: $stg_res"; exit 1; }
@@ -254,9 +248,9 @@ sys.exit(0 if valid else 1)
 
   # Verify live .kact/build.kcl parsed config endpoint + CLI kact vm probe
   local kcfg
-  kcfg="$(curl -sf "http://127.0.0.1:$port/api/projects/config?project=kstudio")"
-  echo "$kcfg" | grep -q '"loaded":true' || { echo "FAIL: /api/projects/config?project=kstudio not loaded: $kcfg"; exit 1; }
-  echo "$kcfg" | grep -q '"compileRunner":"krun-arm64"' || { echo "FAIL: kstudio crossRoutes missing: $kcfg"; exit 1; }
+  kcfg="$(curl -sf "http://127.0.0.1:$port/api/projects/config?project=kcode")"
+  echo "$kcfg" | grep -q '"loaded":true' || { echo "FAIL: /api/projects/config?project=kcode not loaded: $kcfg"; exit 1; }
+  echo "$kcfg" | grep -q '"compileRunner":"krun-arm64"' || { echo "FAIL: kcode crossRoutes missing: $kcfg"; exit 1; }
   if [[ -d "$VM_ROOT" ]]; then
     "$KACT" vm probe krun-arm64 | grep -q '"sshPort":22464' || { echo "FAIL: CLI kact vm probe failed"; exit 1; }
   fi

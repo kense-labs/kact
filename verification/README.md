@@ -7,9 +7,12 @@ The user approved this scope before the rules were frozen.
 
 ## Reproduce
 
-From a checkout with the [sync commit](https://github.com/kense-labs/kact/commit/5fcfe40d33a0fcf40f9ac35cde7609fd0a0f0fed)
-in its Git history, run `make verify`. The runner checks for source drift in
-`src/runner.k` and `src/crypto.k` and checks the pins without rewriting them.
+Run `make verify` with both `84eb9e7` and `93142c9` in the Git history.
+The runner pins both complete source files to `93142c9`. It also compares
+the scheduler and comparator through the ends of their files byte for byte
+with the original `84eb9e7` model baseline. The KRun migration shifted the
+scheduler by one line and a new helper shifted the comparator by twenty
+lines. The model anchors and escape-hatch checks retain the original baseline.
 It downloads [dmoka/skills at d1006e1](https://github.com/dmoka/skills/tree/d1006e14b02b3aa8ea2c4e7532eeeb6db1b41ede)
 and checksum-verified tla2tools 1.7.4 under `build/`. The first run needs
 network access. No daemon or workflow fixtures are required.

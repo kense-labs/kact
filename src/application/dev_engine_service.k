@@ -128,7 +128,7 @@ fn sync_all_states_to_db(db: const kboot_orm::Db&, sess: const session_ctx::Sess
 }
 
 fn ensure_port_forwards(db: const kboot_orm::Db&, stream: bool, r: const workspace_ctx::DevResource&,
-                        pod_ip: const u8[:], forwards: k8s_adapter::RunningForward[>..]&) {
+                        pod_ip: const u8[:], route: const workspace_ctx::PodRoute&, forwards: k8s_adapter::RunningForward[>..]&) {
     if pod_ip.len == 0 || r.port_forwards.len == 0 { return; }
     for fi in r.port_forwards.len {
         let pf = r.port_forwards[fi];
@@ -141,15 +141,18 @@ fn ensure_port_forwards(db: const kboot_orm::Db&, stream: bool, r: const workspa
             }
         }
         if existing >= 0 {
-            if forwards[existing].active && forwards[existing].target_ip[..] == pod_ip {
+            if forwards[existing].active && forwards[existing].target_ip[..] == pod_ip &&
+               forwards[existing].target_port == pf.container_port &&
+               forwards[existing].route.sandbox_id[..] == route.sandbox_id[..] &&
+               forwards[existing].route.socket_info[..] == route.socket_info[..] {
                 continue;
             }
-            if k8s_adapter::start_tcp_forward(r.name[..], pf.host[..], pf.local_port, pod_ip, pf.container_port, forwards[existing]) {
+            if k8s_adapter::start_tcp_forward(r.name[..], pf.host[..], pf.local_port, pod_ip, pf.container_port, route, forwards[existing]) {
                 emit_log(db, stream, r.name[..], "ok", str("port-forward ready: http://", pf.host[..], ":", pf.local_port, " -> ", pod_ip, ":", pf.container_port)[..]);
             }
         } else {
             var rf = k8s_adapter::RunningForward { .. };
-            if k8s_adapter::start_tcp_forward(r.name[..], pf.host[..], pf.local_port, pod_ip, pf.container_port, rf) {
+            if k8s_adapter::start_tcp_forward(r.name[..], pf.host[..], pf.local_port, pod_ip, pf.container_port, route, rf) {
                 forwards.push(rf);
                 emit_log(db, stream, r.name[..], "ok", str("port-forward ready: http://", pf.host[..], ":", pf.local_port, " -> ", pod_ip, ":", pf.container_port)[..]);
             } else {
@@ -392,8 +395,14 @@ fn poll_runtime_status(db: const kboot_orm::Db&, stream: bool,
                     emit_log(db, stream, r.name[..], "ok", str("Pod ", pname[..], " Ready (IP=", pip[..], ")")[..]);
                 }
             }
+            var route = workspace_ctx::PodRoute { .. };
+            var route_ok = true;
+            var sandbox: u8[>..] = [];
             if new_rt == session_ctx::RT_OK && has_krun {
-                if krun_builder::find_k3s_container(krun_ep, r.ns[..], pname[..], cid) {
+                if krun_builder::find_k3s_container(krun_ep, r.ns[..], pname[..], cid, sandbox) {
+                    if r.port_forwards.len > 0 && pip.len > 0 {
+                        route_ok = krun_rt::pod_route(krun_ep, sandbox[..], pip[..], route);
+                    }
                     if states[i].last_container_id[..] != cid[..] {
                         states[i].last_container_id = kboot_ddd::clip(cid[..], 127);
                         changed = true;
@@ -401,7 +410,8 @@ fn poll_runtime_status(db: const kboot_orm::Db&, stream: bool,
                 }
             }
             if new_rt == session_ctx::RT_OK && pip.len > 0 {
-                ensure_port_forwards(db, stream, r, pip[..], forwards);
+                if route_ok { ensure_port_forwards(db, stream, r, pip[..], route, forwards); }
+                else { stop_resource_forwards(r.name[..], forwards); }
             }
             if changed {
                 let _ = state_store::upsert_resource(db, states[i]);

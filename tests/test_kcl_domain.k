@@ -214,6 +214,11 @@ fn test_live_update_policy_and_session_state() {
 }
 
 fn main() {
+    assert_true(workspace_ctx::accepts_pod_route(true, true, 32, 81), "complete sandbox route");
+    assert_true(!workspace_ctx::accepts_pod_route(false, true, 32, 81), "reused pod IP");
+    assert_true(!workspace_ctx::accepts_pod_route(true, false, 32, 81), "stale pod IP");
+    assert_true(!workspace_ctx::accepts_pod_route(true, true, 33, 81), "oversize sandbox ID");
+    assert_true(!workspace_ctx::accepts_pod_route(true, true, 32, 80), "truncated socket metadata");
     test_kcl_parse_and_compile();
     test_dag_cycle_and_syntax_errors();
     reject_cmd_timeout("local_resource \"a\" { cmd_timeout_sec = 0 }");

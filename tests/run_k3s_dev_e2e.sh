@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Comprehensive 14-Stage x N-Run Live End-to-End Integration Suite:
-#   kact Pure-K Dev Engine (kact.kcl) + Pure-K ./k3s + KRun Live Update + Pure-K Port-Forward + :10350 Control API & Web UI
+#   kact Pure-K Dev Engine (kact.kcl) + Pure-K ./k3s + KRun Live Update + Pure-K Port-Forward + :10350 Control API & native UI
 set -euo pipefail
 
 KACT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +27,7 @@ CUR_CTRL_PORT=""
 CUR_TOKEN=""
 CUR_K3S_PID=""
 CUR_UP_PID=""
+CUR_CRI_PID=""
 
 cleanup_current() {
     set +e
@@ -45,6 +46,11 @@ cleanup_current() {
         wait "$CUR_K3S_PID" 2>/dev/null || true
     fi
     CUR_K3S_PID=""
+    if [ -n "$CUR_CRI_PID" ]; then
+        kill -TERM "$CUR_CRI_PID" 2>/dev/null || true
+        wait "$CUR_CRI_PID" 2>/dev/null || true
+        CUR_CRI_PID=""
+    fi
     if [ -n "$CUR_TMPDIR" ] && [ -d "$CUR_TMPDIR" ]; then
         rm -rf "$CUR_TMPDIR"
     fi
@@ -82,8 +88,27 @@ run_one_iteration() {
     echo ""
     echo "--- Run ${RUN_IDX}/${RUNS} (k3s=:${K3S_PORT}, ctrl=:${CTRL_PORT}, pf=:${PF_PORT}, serve=:${SERVE_PORT}) ---"
 
+    # Use one disposable image store and CRI endpoint for the builder and kubelet.
+    local runtime_dir="$(dirname "$K3S_BIN")/runtime"
+    export KRUN_BIN="${KRUN_BIN:-$runtime_dir/krun}"
+    export KRUN_KNIX_BIN="${KRUN_KNIX_BIN:-$runtime_dir/knix}"
+    export KRUN_SOCKET="$TMPDIR/cri.sock" KRUN_STATE_DIR="$TMPDIR/runtime"
+    local alpine="${K3S_ALPINE_TAR:-$(dirname "$K3S_BIN")/fixtures/alpine.tar}"
+    if [[ -f "$alpine" ]]; then
+        "$KRUN_BIN" cri load "$alpine" --state-dir "$KRUN_STATE_DIR" --tag alpine:3.10
+    fi
+    "$KRUN_BIN" cri serve --socket "$KRUN_SOCKET" --state-dir "$KRUN_STATE_DIR" --socket-mode 0600 >"$TMPDIR/cri.log" 2>&1 &
+    CUR_CRI_PID=$!
+    for _ in $(seq 1 100); do
+        [[ -S "$KRUN_SOCKET" ]] && break
+        kill -0 "$CUR_CRI_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    [[ -S "$KRUN_SOCKET" ]] || { cat "$TMPDIR/cri.log"; return 1; }
+
     # Stage 1: Boot live 100% Pure-K ./k3s server with native TLS 1.3
     "$K3S_BIN" server \
+        --container-runtime-endpoint "unix://$KRUN_SOCKET" \
         --data-dir "$K3S_DATA" \
         --https-listen-port "$K3S_PORT" \
         --token "$TOKEN" \
@@ -141,7 +166,7 @@ spec:
       containers:
         - name: web
           image: kact-demo/web:latest
-          command: ["/bin/sh"]
+          command: ["/bin/sh", "-c"]
           args: ["while true; do BODY=$(cat /app/static/index.txt); LEN=$(printf '%s\\n' \"$BODY\" | wc -c); printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n%s\\n' \"$LEN\" \"$BODY\" | nc -l -p 8080; done"]
           ports:
             - containerPort: 8080
@@ -278,8 +303,13 @@ KCL
         "https://127.0.0.1:${K3S_PORT}/api/v1/namespaces/default/configmaps/web-cfg" | grep -F "kact-dev" >/dev/null
     echo "  [OK] Stage  5/14: kact up built via KRun, applied Deployment+Service+ConfigMap to ./k3s & kact wait Ready"
 
-    # Stage 6: Control API endpoints + Web Dashboard + CLI get (table & -o json) / describe / logs / dump
-    curl -sf "http://127.0.0.1:${CTRL_PORT}/" | grep -F "kact dev dashboard" >/dev/null
+    # Stage 6: Control API endpoints + KGPUI discovery + CLI get (table & -o json) / describe / logs / dump
+    curl -sf "http://127.0.0.1:${CTRL_PORT}/" | python3 -c '
+import json, sys
+meta = json.load(sys.stdin)
+assert meta["engine"] == "kgpui" and meta["mode"] == "dev" and meta["web"] is False
+assert meta["views"] == 14 and meta["endpoints"]["view"] == "/api/v1alpha1/view"
+'
     curl -sf "http://127.0.0.1:${CTRL_PORT}/healthz" | grep -F '"status":"ok"' >/dev/null
     curl -sf "http://127.0.0.1:${CTRL_PORT}/api/v1alpha1/uisessions" | grep -F "k3s-live-demo" >/dev/null
     curl -sf "http://127.0.0.1:${CTRL_PORT}/api/v1alpha1/uiresources" | grep -F "smoke-check" >/dev/null
@@ -290,7 +320,7 @@ KCL
     POD_BEFORE="$("$KACT_BIN" describe web --port "$CTRL_PORT" | python3 -c 'import sys,json; print(json.load(sys.stdin)["podName"])')"
     [ -n "$POD_BEFORE" ] || { echo "FAIL: missing podName"; exit 1; }
     "$KACT_BIN" dump --port "$CTRL_PORT" | grep -F '"workspace":"k3s-live-demo"' >/dev/null
-    echo "  [OK] Stage  6/14: :${CTRL_PORT} Web Dashboard, /healthz, v1alpha1 APIs, get (-o json), describe, dump (pod=$POD_BEFORE)"
+    echo "  [OK] Stage  6/14: :${CTRL_PORT} KGPUI discovery, /healthz, v1alpha1 APIs, get (-o json), describe, dump (pod=$POD_BEFORE)"
 
     # Stage 7: Live traffic via Pure-K TCP Port-Forward AND live local_resource `serve_cmd`
     local RESP_V1 HELPER_V1
@@ -318,8 +348,17 @@ KCL
     POD_AFTER_LU="$("$KACT_BIN" describe web --port "$CTRL_PORT" | python3 -c 'import sys,json; print(json.load(sys.stdin)["podName"])')"
     [ "$POD_BEFORE" = "$POD_AFTER_LU" ] || { echo "FAIL: Pod changed during Live Update ($POD_BEFORE -> $POD_AFTER_LU)"; exit 1; }
     local RESP_V2 SHELL_OUT
-    RESP_V2="$(curl -sf "http://127.0.0.1:${PF_PORT}/index.txt")"
-    echo "$RESP_V2" | grep -F "HELLO_V2_LIVE_UPDATE_R${RUN_IDX}" >/dev/null
+    # The listener may already have read the previous body before accepting
+    # its next connection. Require the new payload on the same live endpoint.
+    RESP_V2=""
+    for _ in $(seq 1 12); do
+        RESP_V2="$(curl -sf --max-time 2 "http://127.0.0.1:${PF_PORT}/index.txt" || true)"
+        [ "$RESP_V2" = "HELLO_V2_LIVE_UPDATE_R${RUN_IDX}" ] && break
+        sleep 0.15
+    done
+    [ "$RESP_V2" = "HELLO_V2_LIVE_UPDATE_R${RUN_IDX}" ] || {
+        echo "FAIL: live update response: $RESP_V2"; tail -30 "$TMPDIR/kact-up.log"; exit 1;
+    }
     SHELL_OUT="$("$KACT_BIN" shell web --port "$CTRL_PORT" -c "cat /app/static/.synced")"
     echo "$SHELL_OUT" | grep -F "LIVE_SYNC_TOUCH_R${RUN_IDX}" >/dev/null
     echo "  [OK] Stage  8/14: In-place Live Update synced + exec'd in ${LU_MS} ms (same pod=$POD_AFTER_LU, kact shell verified)"

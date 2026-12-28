@@ -163,6 +163,20 @@ fn is_valid_name(s: const u8[:]) -> bool {
     return true;
 }
 
+// CRI supplies a quoted directory and a generation-specific sandbox ID.
+// The KRun client validates the directory contents before opening the socket.
+struct PodRoute {
+    sandbox_id: u8[..32] = "",
+    socket_info: u8[..81] = "",
+}
+
+fn accepts_pod_route(same_id: bool, same_ip: bool, id_len: i64, info_len: i64) -> bool
+    ensures identity: !result || (same_id && same_ip)
+    ensures complete: result == (same_id && same_ip && id_len == 32 && info_len == 81)
+{
+    return same_id && same_ip && id_len == 32 && info_len == 81;
+}
+
 fn parse_port_forward(spec: const u8[:], out: PortForwardSpec&) -> bool {
     let s = trim(spec);
     if s.len == 0 { return false; }

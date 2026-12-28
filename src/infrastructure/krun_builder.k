@@ -648,20 +648,16 @@ fn build_image(ep: const krun_rt::Endpoint&, ws: const workspace_ctx::DevWorkspa
 }
 
 // Find live container ID on KRun CRI v1 for a ./k3s pod (`k3s.io/namespace` + `k3s.io/pod`).
-fn find_k3s_container(ep: const krun_rt::Endpoint&, ns: const u8[:], pod_name: const u8[:], cid_out: u8[>..]&) -> bool {
-    cid_out.clear();
+fn find_k3s_container(ep: const krun_rt::Endpoint&, ns: const u8[:], pod_name: const u8[:],
+                      cid_out: u8[>..]&, sb_out: u8[>..]&) -> bool {
+    cid_out.clear(); sb_out.clear();
     if pod_name.len == 0 { return false; }
-    var sb_out: u8[>..] = [];
-    if ns.len > 0 && krun_rt::container_find_by_label(ep, "k3s.io/namespace", ns, "k3s.io/pod", pod_name, cid_out, sb_out) {
+    let namespace_key = if ns.len > 0 { "k3s.io/namespace" } else { "" };
+    if krun_rt::container_find_by_label(ep, "k3s.io/pod", pod_name, namespace_key, ns, cid_out, sb_out) {
         return true;
     }
-    if krun_rt::container_find_by_label(ep, "k3s.io/pod", pod_name, "", "", cid_out, sb_out) {
-        return true;
-    }
-    if krun_rt::container_find_by_label(ep, "io.kubernetes.pod.name", pod_name, "", "", cid_out, sb_out) {
-        return true;
-    }
-    return false;
+    let standard_key = if ns.len > 0 { "io.kubernetes.pod.namespace" } else { "" };
+    return krun_rt::container_find_by_label(ep, "io.kubernetes.pod.name", pod_name, standard_key, ns, cid_out, sb_out);
 }
 
 // Execute KRun Live Update inside a running container: sync changed files + ExecSync run commands + optional restart.

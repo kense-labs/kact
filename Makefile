@@ -1,6 +1,10 @@
 K ?= k
 K_BUILD_FLAGS ?= --locked
 PYTHON ?= python3
+# The macOS Java launcher can exist without a registered JDK.
+ifneq ($(wildcard /opt/homebrew/opt/openjdk@21/bin/java),)
+verify verify-stack: export PATH := /opt/homebrew/opt/openjdk@21/bin:$(PATH)
+endif
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/presentation/*.k src/interfaces/*.k)
 
 .PHONY: all lock audit site bundle-k3s bundle test test-dev test-local-build test-kgpui e2e-agent e2e-k3s e2e-local-build integration verify verify-native verify-dev verify-local-build verify-agent verify-admission
@@ -21,6 +25,7 @@ audit:
 	$(K) audit
 
 verify-native:
+	$(K) verify src/domain/workspace_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/git_diff_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/krun_dockerfile_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/resource_budget_ctx.k --solver builtin --no-cache --stats

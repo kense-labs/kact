@@ -11,6 +11,7 @@ namespace k8s_adapter;
 import std;
 import os;
 import net;
+import krun_client;
 import json;
 import kboot_ddd;
 import src.domain.workspace_ctx;
@@ -489,6 +490,7 @@ fn fetch_pod_logs(kubectl_bin: const u8[:], kubeconfig: const u8[:], ns: const u
 // ---- Pure-K In-Process TCP Port-Forward Proxy (Direct to ./k3s / KRun Pod IP!) ----
 
 struct TcpForwardCfg {
+    route: workspace_ctx::PodRoute = workspace_ctx::PodRoute { .. },
     listen_fd: i64 = -1,
     target_ip: u8[..63] = "",
     target_port: i32 = 0,
@@ -496,6 +498,7 @@ struct TcpForwardCfg {
 }
 
 struct RunningForward {
+    route: workspace_ctx::PodRoute = workspace_ctx::PodRoute { .. },
     resource_name: u8[..63] = "",
     local_port: i32 = 0,
     target_ip: u8[..63] = "",
@@ -506,9 +509,14 @@ struct RunningForward {
     active: bool = false,
 }
 
-thread_fn tcp_forward_conn_worker(cfd: i64, tip: u8[..63], tport: i32, cancel_slot: i64) {
+thread_fn tcp_forward_conn_worker(cfd: i64, cfg: TcpForwardCfg) {
     defer net::close(cfd);
-    let bfd = net::connect_tcp(tip[..], tport, 3000);
+    let cancel_slot = cfg.cancel_slot;
+    let bfd = if cfg.route.sandbox_id.len > 0 {
+        krun_client::dial_pod_tcp(cfg.route.socket_info[..], cfg.route.sandbox_id[..], cfg.target_port)
+    } else {
+        net::connect_tcp(cfg.target_ip[..], cfg.target_port, 3000)
+    };
     if bfd <= 0 { return; }
     defer net::close(bfd);
     let _ = net::set_timeout(cfd, 50, 2000);
@@ -547,26 +555,28 @@ thread_fn tcp_forward_accept_worker(cfg: TcpForwardCfg) {
     while !is_cancelled() && (cfg.cancel_slot < 0 || !cancel_slot_get(cfg.cancel_slot)) {
         let cfd = net::accept(cfg.listen_fd, 200);
         if cfd > 0 {
-            let _ = thread_spawn(tcp_forward_conn_worker, cfd, cfg.target_ip, cfg.target_port, cfg.cancel_slot);
+            let _ = thread_spawn(tcp_forward_conn_worker, cfd, cfg);
         }
     }
     net::close(cfg.listen_fd);
 }
 
 fn start_tcp_forward(res_name: const u8[:], host: const u8[:], local_port: i32,
-                     target_ip: const u8[:], target_port: i32, rf: RunningForward&) -> bool {
+                     target_ip: const u8[:], target_port: i32, route: const workspace_ctx::PodRoute&, rf: RunningForward&) -> bool {
     stop_tcp_forward(rf);
     if target_ip.len == 0 || local_port <= 0 || target_port <= 0 { return false; }
     let lfd = net::listen_tcp(if host.len > 0 { host } else { "127.0.0.1" }, local_port);
     if lfd <= 0 { return false; }
     let cslot = cancel_slot_alloc();
     let cfg = TcpForwardCfg {
+        route: route,
         listen_fd: lfd,
         target_ip: kboot_ddd::clip(target_ip, 63),
         target_port: target_port,
         cancel_slot: cslot,
     };
     let tid = thread_spawn(tcp_forward_accept_worker, cfg);
+    rf.route = route;
     rf.resource_name = kboot_ddd::clip(res_name, 63);
     rf.local_port = local_port;
     rf.target_ip = kboot_ddd::clip(target_ip, 63);

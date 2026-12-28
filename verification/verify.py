@@ -5,6 +5,9 @@ import shutil
 import subprocess
 
 BASE = "84eb9e7b7961cccb60ec67404af02893965d7491"
+# Last committed KRun migration and helper additions. Keep Stage anchors
+# and escape-hatch checks tied to BASE, including its original line numbers.
+SOURCE_REV = "93142c9790ea88ef7483700537c499d520d7ba3c"
 PIN = "d1006e14b02b3aa8ea2c4e7532eeeb6db1b41ede"
 TOOLS = Path("build/dmoka-skills")
 TLA = TOOLS / "skills/model-check-design/scripts"
@@ -22,6 +25,18 @@ def run(*args, expect=None):
     return out.stdout
 
 
+def check_sources():
+    run("git", "diff", "--exit-code", SOURCE_REV, "--", "src/runner.k", "src/crypto.k")
+    # The KRun import adds one line before the scheduler. The new helper
+    # adds twenty lines immediately before const_time_eq.
+    for path, start, shift in (("src/runner.k", 835, 1), ("src/crypto.k", 180, 20)):
+        frozen = subprocess.check_output(["git", "show", f"{BASE}:{path}"])
+        expected = frozen.splitlines(keepends=True)[start - 1:]
+        current = Path(path).read_bytes().splitlines(keepends=True)[start - 1 + shift:]
+        if not expected or current != expected:
+            raise SystemExit(f"Frozen verification source changed in {path} from line {start}")
+
+
 def prepare():
     if not (TOOLS / ".git").exists():
         run("git", "init", TOOLS)
@@ -30,7 +45,7 @@ def prepare():
     if run("git", "-C", TOOLS, "rev-parse", "HEAD").strip() != PIN:
         raise SystemExit("Unexpected dmoka/skills version")
     run("git", "-C", TOOLS, "diff", "--exit-code", PIN, "--", "skills")
-    run("git", "diff", "--exit-code", BASE, "--", "src/runner.k", "src/crypto.k")
+    check_sources()
     # The pinned setup script replaces mismatched jars. Keep its 1.7.4
     # installation private so it cannot overwrite a caller's TLC toolchain.
     os.environ["TLA2TOOLS_JAR"] = str(Path("build/tla2tools-1.7.4.jar").resolve())

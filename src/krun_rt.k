@@ -9,6 +9,7 @@ import os;
 import net;
 import base64;
 import krun_client;
+import src.domain.workspace_ctx;
 import krun_client.wire;
 import .val;
 import .tar;
@@ -986,6 +987,22 @@ fn container_remove(ep: const Endpoint&, cid_or_name: const u8[:], force: bool =
     if own_sb && sb_id.len > 0 && count_sandbox_containers(ep, sb_id[..]) == 0 {
         stop_and_remove_sandbox(ep, sb_id[..]);
     }
+}
+
+fn pod_route(ep: const Endpoint&, sid: const u8[:], ip: const u8[:], route: workspace_ctx::PodRoute&) -> bool {
+    var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
+    krun_cri::pb_write_string_field(req, 1, sid);
+    krun_cri::pb_write_bool_field(req, 2, true);
+    var status: u8[>..] = []; var network: u8[>..] = [];
+    var id: u8[>..] = []; var addr: u8[>..] = []; var info: u8[>..] = [];
+    if cri_call(ep, "RuntimeService", "PodSandboxStatus", req[..], resp, err, 5000) != 0 ||
+       !pb_get_bytes(resp[..], 1, status) || !pb_get_bytes(status[..], 1, id) ||
+       !pb_get_bytes(status[..], 5, network) || !pb_get_bytes(network[..], 1, addr) ||
+       !pb_get_map_val(resp[..], 2, "krun.podSocketDir", info) ||
+       !workspace_ctx::accepts_pod_route(id[..] == sid, addr[..] == ip, id.len, info.len) { return false; }
+    route.sandbox_id.clear(); route.sandbox_id.append(id[..]);
+    route.socket_info.clear(); route.socket_info.append(info[..]);
+    return true;
 }
 
 fn container_inspect(ep: const Endpoint&, cid: const u8[:], p: val::Pool&) -> i64, u8[>..] {
