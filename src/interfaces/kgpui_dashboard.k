@@ -96,11 +96,117 @@ fn paint_host_scene(elements: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui
     };
 }
 
+fn sw_clamp_i32(v: f32, lo: i32, hi: i32) -> i32 {
+    let iv = v as! i32;
+    if iv < lo { return lo; }
+    if iv > hi { return hi; }
+    return iv;
+}
+
+fn sw_blend_rect(rgba: u8[>..]&, width: i32, height: i32, clip: kgpui::Rect, rect: kgpui::Rect,
+                 c: kgpui::Color, opacity: f32) {
+    if rect.w <= 0.0 || rect.h <= 0.0 || clip.w <= 0.0 || clip.h <= 0.0 || opacity <= 0.0 { return; }
+    let ax = if opacity >= 1.0 { 255 } else { (opacity * 255.0) as! i32 };
+    if ax <= 0 { return; }
+    let x0 = sw_clamp_i32(if rect.x > clip.x { rect.x } else { clip.x }, 0, width);
+    let y0 = sw_clamp_i32(if rect.y > clip.y { rect.y } else { clip.y }, 0, height);
+    let rx1 = rect.x + rect.w;
+    let cx1 = clip.x + clip.w;
+    let ry1 = rect.y + rect.h;
+    let cy1 = clip.y + clip.h;
+    let x1 = sw_clamp_i32(if rx1 < cx1 { rx1 } else { cx1 }, 0, width);
+    let y1 = sw_clamp_i32(if ry1 < cy1 { ry1 } else { cy1 }, 0, height);
+    if x1 <= x0 || y1 <= y0 { return; }
+    let inv = 255 - ax;
+    let cr: i32 = c.r;
+    let cg: i32 = c.g;
+    let cb: i32 = c.b;
+    let stride: i64 = (width as i64) * 4;
+    var y = y0;
+    while y < y1 {
+        let row_off: i64 = y * stride;
+        var x = x0;
+        while x < x1 {
+            let off: i64 = row_off + (x as i64) * 4;
+            if ax >= 255 {
+                rgba[off] = c.r;
+                rgba[off + 1] = c.g;
+                rgba[off + 2] = c.b;
+                rgba[off + 3] = 255;
+            } else {
+                let dr: i32 = rgba[off];
+                let dg: i32 = rgba[off + 1];
+                let db: i32 = rgba[off + 2];
+                rgba[off] = ((cr * ax + dr * inv) / 255) as u8;
+                rgba[off + 1] = ((cg * ax + dg * inv) / 255) as u8;
+                rgba[off + 2] = ((cb * ax + db * inv) / 255) as u8;
+                rgba[off + 3] = 255;
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+// Pure-K CPU Scene rasterizer fallback when GPU / VK_EXT_headless_surface is unavailable (e.g. headless Linux CI).
+fn capture_snapshot_png_software(m: const dashboard_model::DashboardModel&, out_png_path: const u8[:],
+                                 width: i32 = 1440, height: i32 = 900) -> bool {
+    if width <= 0 || height <= 0 || width > 8192 || height > 8192 { return false; }
+    var app = kgpui::App<i64> { .. };
+    var driver = kgpui::TestDriver { .. };
+    if !kgpui::open_test_driver(driver, app, width, height) { return false; }
+    var tree = kgpui::Tree { .. };
+    var elements = kgpui::Elements { .. };
+    var scene = kgpui::Scene { .. };
+    var log_list = kgpui::ListState { .. };
+    var log_heights = kgpui::Heights { .. };
+    log_list.view.overscan = 2;
+    if !dashboard_view::render_headless(elements, tree, driver.state, driver.viewport, m, log_list, log_heights) {
+        return false;
+    }
+    if !paint_host_scene(elements, tree, driver.state, scene, m) { return false; }
+
+    let total: i64 = (width as i64) * height * 4;
+    var rgba: u8[>..] = [];
+    rgba.resize(total, 255);
+    for i in scene.commands.len {
+        let cmd = scene.commands[i];
+        match cmd.paint {
+            Fill _ => sw_blend_rect(rgba, width, height, cmd.clip, cmd.rect, cmd.ink, cmd.opacity),
+            Gradient _ => sw_blend_rect(rgba, width, height, cmd.clip, cmd.rect, cmd.ink, cmd.opacity),
+            Ellipse => sw_blend_rect(rgba, width, height, cmd.clip, cmd.rect, cmd.ink, cmd.opacity),
+            Line _ => sw_blend_rect(rgba, width, height, cmd.clip, cmd.rect, cmd.ink, cmd.opacity),
+            Stroke s => {
+                let bw: f32 = if s.width > 1.0 { s.width } else { 1.0 };
+                let r = cmd.rect;
+                sw_blend_rect(rgba, width, height, cmd.clip, kgpui::Rect { r.x, r.y, r.w, bw }, cmd.ink, cmd.opacity);
+                sw_blend_rect(rgba, width, height, cmd.clip, kgpui::Rect { r.x, r.y + r.h - bw, r.w, bw }, cmd.ink, cmd.opacity);
+                sw_blend_rect(rgba, width, height, cmd.clip, kgpui::Rect { r.x, r.y, bw, r.h }, cmd.ink, cmd.opacity);
+                sw_blend_rect(rgba, width, height, cmd.clip, kgpui::Rect { r.x + r.w - bw, r.y, bw, r.h }, cmd.ink, cmd.opacity);
+            },
+            Text t => {
+                if t.length > 0 {
+                    let est_w: f32 = t.length * 6.0;
+                    let tw: f32 = if est_w < cmd.rect.w { est_w } else { cmd.rect.w };
+                    let ty: f32 = cmd.rect.y + (cmd.rect.h * 0.45);
+                    sw_blend_rect(rgba, width, height, cmd.clip, kgpui::Rect { cmd.rect.x, ty, tw, 2.0 }, cmd.ink, cmd.opacity * 0.85);
+                }
+            },
+            _ => {},
+        }
+    }
+    var png: u8[>..] = [];
+    if !png_encoder::encode_rgba_png(rgba[..], width, height, png) { return false; }
+    return write_file(out_png_path, png[..]);
+}
+
 // Capture a deterministic native PNG screenshot of any KGPUI Dashboard view in ~10ms (zero browser!).
 fn capture_snapshot_png(m: const dashboard_model::DashboardModel&, out_png_path: const u8[:],
                         width: i32 = 1440, height: i32 = 900) -> bool {
     var host = desktop::Host { .. };
-    if !host.open("KAct Snapshot", width, height, true) { return false; }
+    if !host.open("KAct Snapshot", width, height, true) {
+        return capture_snapshot_png_software(m, out_png_path, width, height);
+    }
     var images = desktop::Images { .. };
     defer host.close(images);
 
