@@ -1,4 +1,4 @@
-// Presentation Layer: Full KStack Views for QEMU VMs (vms.png), 3-Stage Releases Gate (releases.png),
+// Presentation Layer: Full KStack Views for Pure-K KVMM MicroVMs (vms.png), 3-Stage Releases Gate (releases.png),
 // Projects, Workflows, Runners, Environments, Artifacts, Cache, and Settings.
 
 namespace view_infra_delivery;
@@ -12,15 +12,15 @@ import src.presentation.kstack_atoms;
 
 fn render_vms_view(draft: kgpui::Elements&, page: i64, m: const dashboard_model::DashboardModel&, pal: kstack_atoms::Palette) {
     let en = m.nav.locale == dashboard_nav_ctx::LOCALE_EN;
-    let wrap = draft.child(page, draft.keyed(page, "view.vms").flex_col().size_full().gap(12), "", "QEMU Virtual Machines");
+    let wrap = draft.child(page, draft.keyed(page, "view.vms").flex_col().size_full().gap(12), "", "KVMM / KRun Virtual Machines");
 
     // 1. Header + Card/List Switch + 7 KStack Action Buttons (exact vms.png)
     let hdr = draft.child(wrap, draft.keyed(wrap, "vm.hdr").flex_row().items_center().justify_between().w_full().flex_none(), "");
     let hl = draft.child(hdr, draft.keyed(hdr, "l").flex_col().gap(3), "");
     let trow = draft.child(hl, draft.keyed(hl, "tr").flex_row().items_center().gap(9), "");
     let _ = draft.child(trow, draft.keyed(trow, "bar").w(3).h(18).rounded(2).bg(pal.brand).flex_none(), "");
-    let _ = draft.child(trow, draft.keyed(trow, "t").text_left().text_color(pal.fg_default).text_size(17.5).line_height(22).font_weight(700), kstack_atoms::tr(en, "QEMU 虚拟机管理", "QEMU Virtual Machines"));
-    let _ = draft.child(hl, draft.keyed(hl, "s").text_left().text_color(pal.fg_subtle).text_size(11.5).line_height(16), kstack_atoms::tr(en, "HVF / TCG 全生命周期 · .kact/vms.kcl Git 代码化蓝图 · 3 层 CoW 镜像与隔离缓存盘", "HVF/TCG lifecycle · .kact/vms.kcl Git IaC blueprints · 3-layer CoW + isolated cache disk"));
+    let _ = draft.child(trow, draft.keyed(trow, "t").text_left().text_color(pal.fg_default).text_size(17.5).line_height(22).font_weight(700), kstack_atoms::tr(en, "KVMM / KRun 虚拟机管理", "KVMM / KRun Virtual Machines"));
+    let _ = draft.child(hl, draft.keyed(hl, "s").text_left().text_color(pal.fg_subtle).text_size(11.5).line_height(16), kstack_atoms::tr(en, "纯 K 零 QEMU 架构 (KVMM MicroVM + Knix 零虚拟化) · .kact/vms.kcl 蓝图 · APFS CoW & KVMS v2 热快照", "Pure-K Zero-QEMU (KVMM MicroVM + Knix Zero-HV) · .kact/vms.kcl IaC · APFS CoW & KVMS v2 Live Snapshots"));
 
     let acts = draft.child(hdr, draft.keyed(hdr, "r").flex_row().items_center().gap(6), "");
     let seg = draft.child(acts, draft.keyed(acts, "seg").flex_row().p(2).gap(2).rounded(8).bg(pal.bg_raised).border_1().border_color(pal.border), "");
@@ -50,7 +50,7 @@ fn render_vms_view(draft: kgpui::Elements&, page: i64, m: const dashboard_model:
 
     // 3. Green External NVMe Safe-to-Eject Banner (exact vms.png)
     let safe_msg = if m.vm_active == 0 {
-        kstack_atoms::tr(en, "外置 NVMe 存储处于安全可弹出状态 (无活跃 QEMU 进程持有磁盘句柄)", "External NVMe storage is safe to eject (0 active QEMU disk handles)")
+        kstack_atoms::tr(en, "外置 NVMe 存储处于安全可弹出状态 (无活跃 KVMM / VM 进程持有磁盘句柄)", "External NVMe storage is safe to eject (0 active KVMM / VM disk handles)")
     } else {
         kstack_atoms::tr(en, "外置 NVMe 存储活跃使用中 (请先点击「停止全部」再弹出磁盘)", "External NVMe in active use (click Stop All before ejecting)")
     };
@@ -60,7 +60,7 @@ fn render_vms_view(draft: kgpui::Elements&, page: i64, m: const dashboard_model:
     let body = draft.child(wrap, draft.keyed(wrap, "vm.body").flex_col().flex_1().w_full().gap(10).overflow_hidden(), "");
     if m.vms.len == 0 || m.vm_subtab == 1 {
         let ob = draft.child(body, draft.keyed(body, "ob").flex_col().flex_1().w_full().p(32).gap(12).items_center().justify_center().rounded(12).bg(pal.bg_surface).border_1().border_color(pal.border), "");
-        let _ = draft.child(ob, draft.keyed(ob, "t").text_color(pal.fg_default).text_size(15.5).line_height(22).font_weight(700), if m.vm_subtab == 1 { kstack_atoms::tr(en, "Git 代码化虚拟机蓝图 (.kact/vms.kcl)", "Git IaC VM Blueprints (.kact/vms.kcl)") } else { kstack_atoms::tr(en, "尚未注册任何 QEMU 虚拟机", "No QEMU Virtual Machines Registered") });
+        let _ = draft.child(ob, draft.keyed(ob, "t").text_color(pal.fg_default).text_size(15.5).line_height(22).font_weight(700), if m.vm_subtab == 1 { kstack_atoms::tr(en, "Git 代码化虚拟机蓝图 (.kact/vms.kcl)", "Git IaC VM Blueprints (.kact/vms.kcl)") } else { kstack_atoms::tr(en, "尚未注册任何 KVMM / KRun 虚拟机", "No KVMM / KRun Virtual Machines Registered") });
         let _ = draft.child(ob, draft.keyed(ob, "d").text_color(pal.fg_subtle).text_size(12.5).line_height(18), kstack_atoms::tr(en, "支持从 /Volumes/GXF-Q-8T/kact-vms 一键导入已有镜像，或通过 9 步向导创建 Linux / Windows 构建机。", "Import existing disks from /Volumes/GXF-Q-8T/kact-vms or launch the 9-step Linux/Windows wizard."));
         let btns = draft.child(ob, draft.keyed(ob, "bs").flex_row().items_center().gap(10).pt(6), "");
         let _ = draft.child(btns, draft.keyed(btns, "b0").px(14).py(7).rounded(9).bg(pal.brand).text_color(pal.brand_fg).text_size(12.5).font_weight(600).on_click(dashboard_model::ACT_VM_REFRESH), kstack_atoms::tr(en, "导入已有虚拟机", "Import Existing VMs"));
@@ -206,7 +206,7 @@ fn render_releases_view(draft: kgpui::Elements&, page: i64, m: const dashboard_m
     let ncard = draft.child(bot, draft.keyed(bot, "notes").flex_1().flex_col().p(12).gap(6).rounded(11).bg(pal.bg_surface).border_1().border_color(pal.border), "");
     let _ = draft.child(ncard, draft.keyed(ncard, "h").w_full().text_left().text_color(pal.fg_default).text_size(12.5).font_weight(700), kstack_atoms::tr(en, "Release Notes 编辑", "Release Notes Editor"));
     let nbox = draft.child(ncard, draft.keyed(ncard, "b").w_full().flex_1().p(10).gap(4).flex_col().items_start().justify_start().rounded(8).bg(pal.bg_base).border_1().border_color(pal.border), "");
-    let _ = draft.child(nbox, draft.keyed(nbox, "l0").w_full().text_left().text_color(pal.fg_default).text_size(11.5).line_height(17).font_weight(600), "## Highlights (v0.7.2)");
+    let _ = draft.child(nbox, draft.keyed(nbox, "l0").w_full().text_left().text_color(pal.fg_default).text_size(11.5).line_height(17).font_weight(600), "## Highlights (v0.8.0)");
     let _ = draft.child(nbox, draft.keyed(nbox, "l1").w_full().text_left().text_color(pal.fg_muted).text_size(11.5).line_height(17), "- Pure-K KUI 0.2 + KGPUI 1.1.2 unified dashboard & Mobile Studio");
     let _ = draft.child(nbox, draft.keyed(nbox, "l2").w_full().text_left().text_color(pal.fg_muted).text_size(11.5).line_height(17), "- 175/175 Native SMT proofs + 3 TLA+ specs (16 invariants)");
 

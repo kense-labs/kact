@@ -180,7 +180,7 @@ fn refresh_host_and_builds(m: dashboard_model::DashboardModel&) {
         }
     }
 
-    // Hydrate Runners (Local Host Metal/KRun + QEMU VMs + SSH Runners)
+    // Hydrate Runners (Local Host Metal/KRun + Pure-K KVMM VMs + SSH Runners)
     m.runners.clear();
     let tot_g = if m.ram_total_mb > 0 { m.ram_total_mb / 1024 } else { 32 };
     m.runners.push(dashboard_model::SimpleItemRow {
@@ -199,7 +199,7 @@ fn refresh_host_and_builds(m: dashboard_model::DashboardModel&) {
             col1: vm.name,
             col2: kboot_ddd::clip(str(vm.os[..], "/", vm.arch[..], " · ", vm.accel[..])[..], 63),
             col3: kboot_ddd::clip(if vrun { "online" } else { "standby" }, 63),
-            col4: kboot_ddd::clip(str(vm.vcpus, " vCPU · ", vm.ram_mb, "M RAM · QEMU CoW")[..], 127),
+            col4: kboot_ddd::clip(str(vm.vcpus, " vCPU · ", vm.ram_mb, "M RAM · KVMM CoW")[..], 127),
             status: kboot_ddd::clip(if vrun { "ok" } else { "pending" }, 15),
         });
     }

@@ -23,7 +23,7 @@ import src.domain.resource_budget_ctx;
 import src.infrastructure.state_store;
 import src.infrastructure.build_store;
 import src.infrastructure.host_metrics;
-import src.infrastructure.qemu_manager;
+import src.infrastructure.vm_runtime;
 import src.infrastructure.vm_iac;
 import src.infrastructure.env_manager;
 import src.infrastructure.github_release;
@@ -774,7 +774,8 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
     if path == "/api/metrics/host" {
         var tel = host_metrics::HostTelemetry { .. };
         host_metrics::sample_host(cfg.k3s_target.base_dir[..], tel);
-        let pol = resource_budget_ctx::HostBudgetPolicy { .. };
+        var pol = resource_budget_ctx::HostBudgetPolicy { .. };
+        host_metrics::resolve_host_policy(tel, pol);
         host_metrics::format_telemetry_json(tel, pol, bout);
         send_http(fd, 200, "application/json", bout[..]);
         return true;
@@ -817,7 +818,7 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
             return true;
         }
         defer kboot_orm::db_close(bdb);
-        qemu_manager::list_vms_json(bdb, bout);
+        vm_runtime::list_vms_json(bdb, bout);
         send_http(fd, 200, "application/json", bout[..]);
         return true;
     }
@@ -830,7 +831,7 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
             return true;
         }
         defer kboot_orm::db_close(bdb);
-        let st = qemu_manager::query_vm_console_json(bdb, nm[..], bout);
+        let st = vm_runtime::query_vm_console_json(bdb, nm[..], bout);
         send_http(fd, st, "application/json", bout[..]);
         return true;
     }
@@ -858,7 +859,7 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
             return true;
         }
         var raw_logs: u8[>..] = [];
-        let st = qemu_manager::vm_logs_text(bdb, nm[..], tail_n, raw_logs);
+        let st = vm_runtime::vm_logs_text(bdb, nm[..], tail_n, raw_logs);
         let is_empty = st != 200;
         bout.clear();
         bout.append("{\"ok\":true,\"name\":"); json::format_string(bout, nm[..]);
@@ -972,7 +973,7 @@ fn handle_build_get(cfg: const ControlServerCfg&, path: const u8[:], qs: const u
         if path == "/api/vms/probe" {
             var nm: u8[>..] = [];
             let _ = query_param(qs, "name", nm);
-            let st = qemu_manager::probe_vm_json(bdb, nm[..], bout);
+            let st = vm_runtime::probe_vm_json(bdb, nm[..], bout);
             send_http(fd, st, "application/json", bout[..]);
             return true;
         }
@@ -1047,7 +1048,7 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
     defer kboot_orm::db_close(bdb);
     if path == "/api/vms/import-root" {
         let vr, _ = json::as_string(json::member(root, "vmRoot"));
-        let st = qemu_manager::import_vm_root_dir(bdb, vr, bout);
+        let st = vm_runtime::import_vm_root_dir(bdb, vr, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
@@ -1061,7 +1062,7 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
         let nn, _ = json::as_string(json::member(root, "name"));
         let sp, oksp = json::as_i64(json::member(root, "sshPort"));
         let nd, _ = json::as_string(json::member(root, "vmDir"));
-        let st = qemu_manager::clone_vm_json(bdb, sn, nn, if oksp { sp as! i32 } else { 22699 }, nd, bout);
+        let st = vm_runtime::clone_vm_json(bdb, sn, nn, if oksp { sp as! i32 } else { 22699 }, nd, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
@@ -1070,7 +1071,7 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
         let rm_mb, okr = json::as_i64(json::member(root, "ramMb"));
         let wt, okw = json::as_bool(json::member(root, "wait"));
         let to, okt = json::as_i64(json::member(root, "timeoutSec"));
-        let st = qemu_manager::start_vm_opts(bdb, nm, if okr { rm_mb as! i32 } else { 0 }, okw && wt, if okt { to as! i32 } else { 180 }, bout);
+        let st = vm_runtime::start_vm_opts(bdb, nm, if okr { rm_mb as! i32 } else { 0 }, okw && wt, if okt { to as! i32 } else { 180 }, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
@@ -1079,7 +1080,7 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
         let pg, okp = json::as_bool(json::member(root, "purge"));
         let fc, okf = json::as_bool(json::member(root, "force"));
         var vm_out: u8[>..] = [];
-        let st = qemu_manager::rm_vm_json(bdb, nm, okp && pg, okf && fc, vm_out);
+        let st = vm_runtime::rm_vm_json(bdb, nm, okp && pg, okf && fc, vm_out);
         send_http(fd, st, "application/json", vm_out[..]);
         return;
     }
@@ -1117,25 +1118,55 @@ fn handle_build_post(cfg: const ControlServerCfg&, path: const u8[:], hdr_block:
     if path == "/api/vms/stop" {
         let nm, _ = json::as_string(json::member(root, "name"));
         let fc, okf = json::as_bool(json::member(root, "force"));
-        let st = qemu_manager::stop_vm(bdb, nm, okf && fc, bout);
+        let st = vm_runtime::stop_vm(bdb, nm, okf && fc, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
     if path == "/api/vms/stop-all" {
         let fc, okf = json::as_bool(json::member(root, "force"));
-        let st = qemu_manager::stop_all_vms(bdb, okf && fc, bout);
+        let st = vm_runtime::stop_all_vms(bdb, okf && fc, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
     if path == "/api/vms/snapshot" || path == "/api/vms/restore" {
         let nm, _ = json::as_string(json::member(root, "name"));
         let sn, _ = json::as_string(json::member(root, "snapshot"));
-        let st = qemu_manager::snapshot_vm(bdb, nm, sn, path == "/api/vms/restore", bout);
+        let st = vm_runtime::snapshot_vm(bdb, nm, sn, path == "/api/vms/restore", bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/snapshot-live" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let sn, _ = json::as_string(json::member(root, "snapshot"));
+        let st = vm_runtime::snapshot_live_vm(bdb, nm, sn, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/restore-live" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let sn, _ = json::as_string(json::member(root, "snapshot"));
+        let wt, okw = json::as_bool(json::member(root, "wait"));
+        let st = vm_runtime::restore_live_vm(bdb, nm, sn, okw && wt, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/migrate" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let st = vm_runtime::migrate_vm_to_kvmm(bdb, nm, bout);
+        send_http(fd, st, "application/json", bout[..]);
+        return;
+    }
+    if path == "/api/vms/exec" {
+        let nm, _ = json::as_string(json::member(root, "name"));
+        let cmd, _ = json::as_string(json::member(root, "cmd"));
+        let cwd_s, _ = json::as_string(json::member(root, "cwd"));
+        let to, okt = json::as_i64(json::member(root, "timeoutSec"));
+        let st = vm_runtime::exec_vm_json(bdb, nm, cmd, cwd_s, if okt { to as! i32 } else { 120 }, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
     if path == "/api/vms/reap-idle" {
-        let st = qemu_manager::reap_idle_vms_json(bdb, bout);
+        let st = vm_runtime::reap_idle_vms_json(bdb, bout);
         send_http(fd, st, "application/json", bout[..]);
         return;
     }
@@ -1248,21 +1279,24 @@ fn handle_vm_create_post(bdb: const kboot_orm::Db&, body: const u8[:], bout: u8[
     let nm, _ = json::as_string(json::member(root, "name"));
     let os_k, _ = json::as_string(json::member(root, "os"));
     let ar, _ = json::as_string(json::member(root, "arch"));
-    let ac, _ = json::as_string(json::member(root, "accel"));
+    let be, _ = json::as_string(json::member(root, "backend"));
     let vc, okvc = json::as_i64(json::member(root, "vcpus"));
     let rm, okrm = json::as_i64(json::member(root, "ramMb"));
     let dg, okdg = json::as_i64(json::member(root, "diskGb"));
     let sp, oksp = json::as_i64(json::member(root, "sshPort"));
-    let tp, oktp = json::as_bool(json::member(root, "tpm"));
     let vd, _ = json::as_string(json::member(root, "vmDir"));
     let bt, _ = json::as_string(json::member(root, "baseTemplate"));
-    let rl, _ = json::as_string(json::member(root, "role"));
-    return qemu_manager::create_vm_json(bdb, nm, os_k, ar, ac,
+    let lb, _ = json::as_string(json::member(root, "labels"));
+    var vm_out: u8[>..] = [];
+    let st = vm_runtime::create_vm_json(bdb, nm, os_k, ar,
         if okvc { vc as! i32 } else { 4 },
-        if okrm { rm as! i32 } else { 6144 },
+        if okrm { rm as! i32 } else { 4096 },
         if okdg { dg as! i32 } else { 40 },
         if oksp { sp as! i32 } else { 22664 },
-        oktp && tp, vd, bt, rl, bout);
+        bt, vd, lb, be, vm_out);
+    bout.clear();
+    bout.append(vm_out[..]);
+    return st;
 }
 
 fn handle_project_config_get(bdb: const kboot_orm::Db&, base_dir: const u8[:], qs: const u8[:], bout: u8[>..]&) {

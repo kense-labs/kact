@@ -13,6 +13,11 @@ let DIFF_BUILD_LAYER1: i32 = 2;
 let DIFF_BUILD_FULL: i32   = 3;
 let DIFF_MISSING_VM: i32   = 4;
 
+let BACKEND_AUTO: i32        = 0;
+let BACKEND_KVMM: i32        = 1;
+let BACKEND_KNIX: i32        = 2;
+let BACKEND_SSH_REMOTE: i32  = 3;
+
 struct VmProvisionStep {
     name: u8[..63] = "",
     layer: u8[..15] = "tools",       // os | tools
@@ -24,7 +29,11 @@ struct VmSpec {
     name: u8[..63] = "",
     os: u8[..15] = "linux",         // linux | windows
     arch: u8[..15] = "arm64",       // arm64 | x64
-    accel: u8[..15] = "hvf",        // hvf | tcg
+    backend: u8[..15] = "auto",     // auto | kvmm | knix | ssh-remote
+    disk_format: u8[..15] = "raw-cow", // raw-cow
+    x64_compat: u8[..15] = "auto",  // auto | kx86 | fex | box64 | none
+    snapshot_boot: bool = true,
+    accel: u8[..15] = "kvmm-hvf",   // kvmm-hvf | knix-zero-hv | kvmm-tso-x64 | ssh
     vcpus: i32 = 4,
     ram_mb: i32 = 6144,
     disk_gb: i32 = 40,
@@ -91,10 +100,50 @@ fn can_export_box(spec: const VmSpec&) -> bool {
     return spec.name.len > 0;
 }
 
-// Safety Invariant: Never discard/reset Layer 2 overlay while a build lease or live QEMU owns it.
+// SMT-Proved 100% Zero-QEMU Backend Resolver:
+// Every valid request resolves strictly to Pure-K `kvmm` (1), Pure-K `knix` (2), or `ssh-remote` (3).
+// Local Linux & Windows ARM64 specs default to `kvmm`; Windows specs prefer `ssh-remote` when configured.
+fn resolve_effective_backend(req_backend: i32, is_windows: bool, has_kvmm: bool, has_knix: bool, has_ssh_remote: bool) -> i32
+    requires valid_req: req_backend >= 0 && req_backend <= 3
+    ensures zero_qemu_out: result >= 1 && result <= 3
+    ensures linux_auto_uses_kvmm: !(req_backend == 0 && !is_windows && has_kvmm) || result == 1
+    ensures explicit_kvmm: !(req_backend == 1) || result == 1
+    ensures explicit_knix: !(req_backend == 2) || result == 2
+    ensures explicit_ssh: !(req_backend == 3) || result == 3
+    ensures windows_prefers_ssh: !(req_backend == 0 && is_windows && has_ssh_remote) || result == 3
+    ensures windows_local_kvmm: !(req_backend == 0 && is_windows && !has_ssh_remote && has_kvmm) || result == 1
+{
+    if req_backend == 1 { return 1; }
+    if req_backend == 2 { return 2; }
+    if req_backend == 3 { return 3; }
+    if is_windows {
+        if has_ssh_remote { return 3; }
+        if has_kvmm { return 1; }
+        return 3;
+    }
+    if has_kvmm { return 1; }
+    if has_knix { return 2; }
+    return 1;
+}
+
+fn parse_backend_code(s: const u8[:]) -> i32 {
+    if s == "kvmm" { return BACKEND_KVMM; }
+    if s == "knix" { return BACKEND_KNIX; }
+    if s == "ssh-remote" { return BACKEND_SSH_REMOTE; }
+    return BACKEND_AUTO;
+}
+
+fn backend_name(code: i32) -> const u8[:] {
+    if code == BACKEND_KVMM { return "kvmm"; }
+    if code == BACKEND_KNIX { return "knix"; }
+    if code == BACKEND_SSH_REMOTE { return "ssh-remote"; }
+    return "auto";
+}
+
+// Safety Invariant: Never discard/reset Layer 2 overlay while a build lease or live VM owns it.
 fn can_reset_overlay(active_leases: i32, vm_state: const u8[:]) -> bool {
     if active_leases > 0 { return false; }
-    if vm_state == "running" || vm_state == "busy" || vm_state == "starting" || vm_state == "stopping" {
+    if vm_state == "running" || vm_state == "busy" || vm_state == "starting" || vm_state == "stopping" || vm_state == "paused" {
         return false;
     }
     return true;

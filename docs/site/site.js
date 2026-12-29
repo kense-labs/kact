@@ -502,7 +502,7 @@ kact release stage --project kstudio --tag v0.3.32 --stage-dir ./dist`,
       lineTag: isZh ? "第 1 步 · 检查空闲内存" : "step 1 · check budget", activeLine: 0,
       hostW: 34, vm1W: 0, vm2W: 0, cursor: 35,
       readout: isZh ? "虚拟机已用 0G / 上限 13G" : "Guest 0G / 13G Cap", activeVms: "0 / 2", swap: "0.4 GiB", status: isZh ? "准备就绪" : "Ready",
-      narr: isZh ? "收到 6 个平台的打包任务后，KAct 先检查本机空闲内存：确保永远给 macOS 留出至少 7G，避免边打包边卡死。" : "Before starting any VM, KAct checks host free RAM and reserves at least 7 GiB for macOS.",
+      narr: isZh ? "收到跨平台任务后，KAct 按本机物理内存自动标定安全水位（16G 机保留 3G、32G 机保留 6G、64G+ 机自动扩容），并支持 `--ram auto` 避免卡死。" : "Before starting any VM, KAct checks host free RAM with a host-RAM-adaptive reserve (3 GiB on 16 GiB, 6 GiB on 32 GiB, 8 GiB on 64+ GiB) and supports `--ram auto`.",
     },
     {
       lineTag: isZh ? "第 2 步 · 本机 + Linux 并行编译" : "step 2 · Native + HVF", activeLine: 1,

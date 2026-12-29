@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Real End-to-End Test Suite for kact Local Cross-Platform Build System
 # Runs N consecutive isolated passes (default 3) against live `build/kact ui` daemon,
-# live CLI commands, real host metrics/toolchains, real zero-destructive VM import
+# live CLI commands, real host metrics/toolchains, read-only VM discovery
 # (if /Volumes/GXF-Q-8T/kact-vms exists), disposable qemu-img CoW/snapshot tests,
 # real crash-recovery across daemon restart, release two-phase gate + read-only GitHub probe,
 # and KStudio/KCode workflow validation.
@@ -30,6 +30,21 @@ cleanup_global() {
   fi
 }
 trap cleanup_global EXIT
+
+check_vm_probe() {
+  python3 -c '
+import json, sys
+probe = json.load(sys.stdin)
+assert probe["ok"] is True and probe["name"] == "krun-arm64"
+assert probe["backend"] == "kvmm"
+for field in ("pidAlive", "ctlOk", "vsockReady"):
+    assert type(probe[field]) is bool, field
+if probe["state"] == "running":
+    assert probe["pidAlive"] and probe["ctlOk"] and probe["vsockReady"], probe
+else:
+    assert not probe["vsockReady"], probe
+'
+}
 
 run_one_pass() {
   local idx="$1"
@@ -66,7 +81,7 @@ run_one_pass() {
   local metrics
   metrics="$(curl -sf "http://127.0.0.1:$port/api/metrics/host")"
   echo "$metrics" | grep -q '"totalRamMb":' || { echo "FAIL: metrics missing totalRamMb"; exit 1; }
-  echo "$metrics" | grep -q '"maxGuestRamMb":13312' || { echo "FAIL: metrics missing maxGuestRamMb"; exit 1; }
+  echo "$metrics" | grep -q '"maxGuestRamMb":' || { echo "FAIL: metrics missing maxGuestRamMb"; exit 1; }
   echo "  [OK] GET /api/metrics/host returns real Apple Silicon RAM/CPU/disk telemetry"
 
   # 3. Verify live host toolchain probes
@@ -86,7 +101,7 @@ run_one_pass() {
   [[ "$csrf_code" == "403" ]] || { echo "FAIL: expected 403 on cross-origin POST, got $csrf_code"; exit 1; }
   echo "  [OK] Cross-origin POST /api/build/start blocked with HTTP 403"
 
-  # 5. Zero-destructive import of real QEMU VMs (if present) — never starts or modifies disks
+  # 5. Zero-destructive import of real KVMM VMs (if present) — never starts or modifies disks
   if [[ -d "$VM_ROOT" ]]; then
     local vimp
     vimp="$("$KACT" vm import-root "$VM_ROOT")"
@@ -97,8 +112,8 @@ run_one_pass() {
     echo "$vlist" | grep -q '"ejectSafe":' || { echo "FAIL: ejectSafe field missing from /api/vms: $vlist"; exit 1; }
     local vprobe
     vprobe="$(curl -sf "http://127.0.0.1:$port/api/vms/probe?name=krun-arm64")"
-    echo "$vprobe" | grep -q '"sshPort":22464' || { echo "FAIL: /api/vms/probe failed: $vprobe"; exit 1; }
-    echo "  [OK] Zero-destructive import of 4 real QEMU VMs + live /api/vms/probe verified"
+    echo "$vprobe" | check_vm_probe || { echo "FAIL: /api/vms/probe failed: $vprobe"; exit 1; }
+    echo "  [OK] Zero-destructive import of 4 real KVMM VMs + live /api/vms/probe verified"
   fi
 
   # 5b. Verify workspace project discovery, workflows, unified runners, cache telemetry, and artifact registration
@@ -124,15 +139,19 @@ run_one_pass() {
   echo "$reg_res" | grep -q '"sha256":"' || { echo "FAIL: /api/artifacts/register failed: $reg_res"; exit 1; }
   echo "  [OK] Projects, Workflows, Runners, Cache telemetry & SHA-256 Artifact registration verified"
 
-  # 6. Real qemu-img CoW overlay & internal snapshot/restore on disposable temp qcow2
-  if command -v qemu-img >/dev/null 2>&1; then
+  # 6. Pure-K kvmm img raw-cow CoW overlay & snapshot clone on disposable temp disk (ZERO qemu-img)
+  local kvmm_bin="${KACT_KVMM_BIN:-$ROOT/../kvmm/build/kvmm}"
+  if [[ -x "$kvmm_bin" ]]; then
     mkdir -p "$tmp/disp-vm"
-    qemu-img create -f qcow2 "$tmp/disp-vm/base.qcow2" 16M >/dev/null
-    qemu-img create -f qcow2 -F qcow2 -b "$tmp/disp-vm/base.qcow2" "$tmp/disp-vm/overlay.qcow2" >/dev/null
-    qemu-img snapshot -c clean-base "$tmp/disp-vm/overlay.qcow2" >/dev/null
-    qemu-img snapshot -a clean-base "$tmp/disp-vm/overlay.qcow2" >/dev/null
-    qemu-img snapshot -l "$tmp/disp-vm/overlay.qcow2" | grep -q "clean-base" || { echo "FAIL: qemu-img snapshot missing"; exit 1; }
-    echo "  [OK] Real qemu-img CoW overlay + snapshot create/apply verified on disposable qcow2"
+    "$kvmm_bin" img create-raw "$tmp/disp-vm/base.raw" 1 >/dev/null
+    "$kvmm_bin" img clone-cow "$tmp/disp-vm/base.raw" "$tmp/disp-vm/overlay.raw" >/dev/null
+    "$kvmm_bin" img info "$tmp/disp-vm/overlay.raw" | python3 -c '
+import json, sys
+disk = json.load(sys.stdin)
+assert disk["ok"] and disk["format"] == "raw-cow" and disk["size_bytes"] == 1073741824
+assert disk["backing_chain"] == [sys.argv[1]]
+' "$tmp/disp-vm/base.raw"
+    echo "  [OK] Pure-K kvmm img raw-cow CoW overlay verified on disposable disk (zero qemu-img)"
   fi
 
   # 7. Trigger live 6-architecture cross-compile DAG build via HTTP POST & poll until succeeded
@@ -192,7 +211,7 @@ sys.exit(0 if valid else 1)
     -d "{\"source\":\"e2e-tmp-vm\",\"name\":\"e2e-tmp-clone\",\"sshPort\":22790,\"vmDir\":\"$tmp/e2e-vm-clone\"}" \
     "http://127.0.0.1:$port/api/vms/clone")"
   echo "$vmcl_out" | grep -q '"e2e-tmp-clone"' || { echo "FAIL: /api/vms/clone failed: $vmcl_out"; exit 1; }
-  [[ -f "$tmp/e2e-vm-clone/disk.qcow2" ]] || { echo "FAIL: cloned CoW disk.qcow2 missing"; exit 1; }
+  [[ -f "$tmp/e2e-vm-clone/disk.raw" || -f "$tmp/e2e-vm-clone/disk.qcow2" ]] || { echo "FAIL: cloned CoW disk missing"; exit 1; }
   echo "  [OK] Parallel wave dispatch, SSE /api/build/stream, VM Wizard (+409 guard) & CoW Clone verified"
 
   # 8. Test persistent DB survival + crash recovery across kact ui daemon restart!
@@ -252,7 +271,7 @@ sys.exit(0 if valid else 1)
   echo "$kcfg" | grep -q '"loaded":true' || { echo "FAIL: /api/projects/config?project=kcode not loaded: $kcfg"; exit 1; }
   echo "$kcfg" | grep -q '"compileRunner":"krun-arm64"' || { echo "FAIL: kcode crossRoutes missing: $kcfg"; exit 1; }
   if [[ -d "$VM_ROOT" ]]; then
-    "$KACT" vm probe krun-arm64 | grep -q '"sshPort":22464' || { echo "FAIL: CLI kact vm probe failed"; exit 1; }
+    "$KACT" vm probe krun-arm64 | check_vm_probe || { echo "FAIL: CLI kact vm probe failed"; exit 1; }
   fi
   echo "  [OK] Release two-phase barrier (negative + positive 6-arch staging), .kact/build.kcl loader & CLI vm probe verified"
 
@@ -280,7 +299,7 @@ sys.exit(0 if valid else 1)
   fi
 
   # 12. Verify real non-dry-run build executing standard .github/workflows/cross-build.yml
-  # If krun-arm64 is already running live, run BOTH macOS ARM64 Native + Linux ARM64 HVF QEMU in ONE parallel wave!
+  # If krun-arm64 is already running live, run BOTH macOS ARM64 Native + Linux ARM64 HVF KVMM in ONE parallel wave!
   mkdir -p "$tmp/real-proj/.github/workflows" "$tmp/real-proj/.kact"
   cat > "$tmp/real-proj/.github/workflows/cross-build.yml" <<'WFEOF'
 name: Real Multi-OS Parallel Smoke
@@ -312,7 +331,7 @@ host {
 KCLEOF
   local real_targets="darwin-arm64"
   local multi_os=0
-  if [[ -d "$VM_ROOT" ]] && "$KACT" vm probe krun-arm64 2>/dev/null | grep -q '"sshTcpReachable":true'; then
+  if [[ -d "$VM_ROOT" ]] && "$KACT" vm probe krun-arm64 2>/dev/null | grep -q '"vsockReady":true'; then
     real_targets="darwin-arm64,linux-arm64"
     multi_os=1
   fi
@@ -324,9 +343,9 @@ KCLEOF
   echo "$real_out" | grep -q 'REAL_GHA_MACOS=Darwin' || { echo "FAIL: real non-dry-run macOS GHA step output missing: $real_out"; exit 1; }
   [[ -f "$tmp/real-proj/real-artifact.txt" ]] || { echo "FAIL: real-artifact.txt not created by non-dry-run GHA workflow step"; exit 1; }
   if [[ "$multi_os" -eq 1 ]]; then
-    echo "$real_out" | grep -q 'REAL_GHA_LINUX_VM=Linux aarch64' || { echo "FAIL: real live Linux ARM64 HVF QEMU step output missing: $real_out"; exit 1; }
+    echo "$real_out" | grep -q 'REAL_GHA_LINUX_VM=Linux aarch64' || { echo "FAIL: real live Linux ARM64 HVF KVMM step output missing: $real_out"; exit 1; }
     echo "$real_out" | grep -q '\[wave #1\] dispatched 2 parallel job(s) (vm=1, native=1)' || { echo "FAIL: expected parallel multi-OS wave (vm=1, native=1): $real_out"; exit 1; }
-    echo "  [OK] Real non-dry-run MULTI-OS PARALLEL WAVE executed macOS Native (Darwin) + live krun-arm64 HVF QEMU (Linux aarch64) simultaneously!"
+    echo "  [OK] Real non-dry-run MULTI-OS PARALLEL WAVE executed macOS Native (Darwin) + live krun-arm64 HVF KVMM (Linux aarch64) simultaneously!"
   else
     echo "  [OK] Real non-dry-run build executed standard .github/workflows/cross-build.yml & produced real artifact on disk"
   fi

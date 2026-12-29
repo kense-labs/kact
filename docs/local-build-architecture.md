@@ -1,6 +1,6 @@
 # kact 本地跨平台构建系统：目标技术架构设计
 
-> **技术约束**：100% 纯 K（`klang >= 0.8.3`），沿用 `kact` 现有 **KBoot 4 层 DDD** 架构，零新增 Rust/Go/Node 后端服务，零新增 `vendor/` 副本（新增共享依赖经 `k.kcl` + `k.lock` 声明），不依赖 OrbStack 与 GitHub 托管 Runner。
+> **技术约束**：100% 纯 K（`klang >= 0.8.3`，当前实测 `v0.9.3`），沿用 `kact` 现有 **KBoot 4 层 DDD** 架构，零新增 Rust/Go/Node 后端服务，零新增 `vendor/` 副本（新增共享依赖经 `k.kcl` + `k.lock` 声明），**零 QEMU / 零 `swtpm` / 零 OrbStack / 零 GitHub 托管 Runner**——本地虚拟化、沙箱与容器全面由纯 K **`kvmm` + `knix`/`kx86` + `krun`** 承载。
 
 ---
 
@@ -43,9 +43,9 @@ flowchart TB
     end
 
     subgraph Infrastructure["Infrastructure Layer (src/infrastructure/)"]
-        QEMU["qemu_manager.k & qemu_qmp.k (QMP JSON + swtpm + UEFI + ssh/cp/logs/rm)"]
-        VMIAC["vm_iac.k & vm_spec_store.k (cloudimg Mirrors + seed.iso + 3-Layer CoW + GC + Win PE)"]
-        EXEC["executor.k (Host Native + UTF-8 Locale + QEMU SSH + Remote)"]
+        KVMM["vm_runtime.k, kvmm_ctl.k, kvmm_vsock.k & vm_disk.k (Pure-K KVMM + Vsock + raw-cow + in-process vTPM2)"]
+        VMIAC["vm_iac.k & vm_spec_store.k (cloudimg Mirrors + seed.iso + 3-Layer raw-cow + GC + Win PE)"]
+        EXEC["executor.k (Host Native + KVMM Hybrid-Vsock + Knix Zero-HV + KRun OCI + Remote SSH)"]
         CONT["krun_builder.k (KRun CRI OCI Container Executor)"]
         ENV["env_manager.k (Toolchain Probe Profiles + PATH Conflict + Shared Cache)"]
         STORE["build_store.k (~/.kact/build.db WAL)"]
@@ -53,17 +53,17 @@ flowchart TB
         GHREL["github_release.k (gh / REST Upload + Retry + Public Probe)"]
     end
 
-    CLI --> BORD & QEMU & VMIAC & GHREL & DEVAPP
-    API --> BORD & QEMU & VMIAC & GHREL & STORE & METRICS
+    CLI --> BORD & KVMM & VMIAC & GHREL & DEVAPP
+    API --> BORD & KVMM & VMIAC & GHREL & STORE & METRICS
     UI --> API
 
     BORD --> WF & RUN & EXEC & RMATCH & BUDGET & STORE
-    QEMU --> VMFSM & METRICS & STORE
-    VMIAC --> VMSPEC & QEMU & STORE
+    KVMM --> VMFSM & METRICS & STORE
+    VMIAC --> VMSPEC & KVMM & STORE
     GHREL --> RELPOL & STORE
 
     RUN --> EXEC & PROTO
-    EXEC --> QEMU & CONT
+    EXEC --> KVMM & CONT
     BORD --> ENV
 ```
 
@@ -85,26 +85,29 @@ flowchart TB
 4. **`workflow_dispatch` 输入与环境注入**：
    - 解析 `on.workflow_dispatch.inputs`（类型 `string`/`boolean`/`choice`/`environment` 及默认值），CLI（`--input k=v`）与 Web UI 构建中心表单统一绑定，消除目前手工拼 `--env KSTUDIO_TARGET=...` 的脆弱做法。
 
-### 2.2 Build Scheduler（资源感知调度器）
+### 2.2 Build Scheduler（宿主机自适应资源感知调度器）
 
-这是在 **32 GiB Apple Silicon Mac** 上稳定跑通六架构的核心模块（纯领域逻辑位于 `src/domain/resource_budget_ctx.k`，适合后续用 TLA+ / CBMC 验证）：
+这是在 **8–16 GiB 轻薄本（如 M5 MacBook Air）至 32–512 GiB 工作站** 上稳定跑通跨平台构建与沙箱的核心模块（纯领域逻辑位于 `src/domain/resource_budget_ctx.k`，已通过 Native K SMT、TLA+ 与 CBMC 形式化验证）：
 
-#### 宿主机 32 GiB 内存安全预算模型
+#### 宿主机物理内存自适应安全预算模型（`policy_for_host`）
 
-| 占用项 | 预留内存（默认值） | 说明 |
-|--------|-------------------|------|
-| macOS 系统与桌面常驻 | 7.0 GiB（保留水位） | 不可挤占，保证宿主机响应与 GUI 钥匙串可用 |
-| 本机 Native Rust/LLVM 编译槽位 | 6.0 GiB / 槽 | `darwin-arm64` 或 `darwin-x64`（两者串行，共享 Cargo 缓存） |
-| 单台 本地 VM 槽位 | `vm.memory_mb`（默认 6.0 GiB + 0.5 GiB 开销） | 含 跨架构模拟虚拟机 (TCG) JIT 翻译缓冲与 `swtpm` |
-| **安全并发红线** | **宿主机可用内存保留 ≥ 4 GiB，Swap 增长率 < 阈值** | 实测最多允许 **2 台 6 GiB VM 并行**（13 GiB），或 **1 台 VM + 1 个 Native 编译**（12.5 GiB）；绝不允许 4 台 VM（26 GiB）同时启动 |
+| 宿主机档位 | OS 保留水位 | 客户机总上限 | 默认单机 RAM | 最大并发 VM | 最低磁盘余量 |
+|------------|-------------|--------------|--------------|-------------|--------------|
+| **16 GiB（如 M5 MacBook Air）** | **3.0 GiB** | **10.0 GiB** | **2.0 GiB**（支持 `--ram auto`） | **4**（+ 零虚拟化 `knix` 沙箱不占 VM 槽） | 15 GiB |
+| **24 GiB** | **4.0 GiB** | **16.0 GiB** | **4.0 GiB** | **4** | 20 GiB |
+| **32 GiB** | **6.0 GiB** | **20.0 GiB** | **4.0 GiB** | **4** | 25 GiB |
+| **64–512 GiB** | **8.0 GiB** | `Total - 12 GiB` | **6.0 GiB** | `clamp(cores/2, 4, 32)` | 30 GiB |
+
+- 支持环境变量覆写：`KACT_RESERVE_RAM_MB`、`KACT_MAX_GUEST_RAM_MB`、`KACT_MAX_PARALLEL_VMS`、`KACT_SWAP_PAUSE_MB`、`KACT_MIN_FREE_DISK_GB`。
+- `knix` 零虚拟化沙箱（~32–256 MiB）不占用 VM 并发槽位与客户机 RAM 配额；KVMS v2 `MAP_PRIVATE` CoW 快照恢复享受共享页 50% 折扣。
 
 #### 调度决策算法
 
 1. **资源预留（Admission Control）**：
-   - 每个待调度 Job 携带资源画像：`ResourceClaim { cpu_cores, ram_mb, requires_vm_id, requires_gui_session, exclusive_group }`。
-   - 调度器在派发前实时查询 `host_metrics::sample()`（macOS `vm_stat` + `sysctl vm.swapusage` + `df` 外置盘可用空间）并叠加已承诺租约，内存超限时自动排队等待，而非强行拉起导致系统卡死。
+   - 每个待调度 Job 携带资源画像：`ResourceClaim { cpu_cores, ram_mb, is_vm, is_knix_sandbox, cow_shared_ram_mb }`。
+   - 调度器在派发前实时查询 `host_metrics::sample_host()`（macOS `vm_stat` + `sysctl vm.swapusage` + `df` 可用空间）并结合 `resolve_host_policy()` 自适应准入，支持 `kact vm start <name> --ram auto` 自动贴合当前可用水位。
 2. **亲和性与 VM 复用（VM Lease & Warm Reuse）**：
-   - 同一物理 VM（如 `krun-arm64`）被多个阶段复用时（`linux-arm64`、`linux-x64-cross`、`win32-arm64-stage`、`win32-x64-stage`），调度器通过 **VM Lease 计数** 保持其热态运行，避免反复冷启动；按优先级排序：先跑高加速 HVF 交叉编译产出中间包，再拉起 TCG 验证 VM，用完即进入空闲倒计时关机释放 6 GiB 内存。
+   - 同一物理 VM 被多个阶段复用时，调度器通过 **VM Lease 计数** 保持其热态运行，避免反复冷启动；Linux x64 自动启用 `kvmm --tso` 硬件 TSO + `binfmt_misc`（零 TCG），Windows x64 复用原生 HVF Windows 11 ARM64 + Prism，用完进入空闲倒计时关机释放内存。
 3. **交叉编译路径自动改写（Cross-Route Planner）**：
    - 当某目标（如 `linux-x64`、`win32-x64`、`win32-arm64`）在 `infra.kcl` 中配置了 `cross_route`，调度器自动将其逻辑构建拆分为 **Stage A（HVF 交叉编译）→ Artifact 传输 → Stage B（目标 VM 原生打包/验证）**，并在 DAG 中可视化两个子节点的依赖边。
 
@@ -113,20 +116,21 @@ flowchart TB
 以纯 K 静态分发（Tagged Struct + Dispatch Table，零虚表/GC 开销）统一五类执行器，放置在 `src/executor.k`：
 
 ```k
-// 核心类型设计（纯 K，零外部 C 依赖）
+// 核心类型设计（纯 K，零外部 C / QEMU 依赖）
 let EXEC_LOCAL_NATIVE: i32 = 1;  // 本机 macOS/Linux/Windows 原生进程（默认注入 UTF-8 Locale）
-let EXEC_QEMU_VM: i32      = 2;  // 本机托管 QEMU 虚拟机（自动管理生命周期 + SSH/QMP）
+let EXEC_KVMM_VM: i32      = 2;  // 本机托管纯 K KVMM 虚拟机（HVF + kvmm.sock + Hybrid-Vsock + --tso / --profile windows）
 let EXEC_SSH_REMOTE: i32   = 3;  // 外部或跳板 SSH 构建节点（复用 ssh_runners.k）
-let EXEC_CONTAINER: i32    = 4;  // 本地容器运行时 OCI 容器（复用 krun_builder.k）
-let EXEC_CROSS_BRIDGE: i32  = 5;  // 组合执行器：Stage A 交叉编译节点 + Stage B 目标验证节点
+let EXEC_CONTAINER: i32    = 4;  // 本地 KRun OCI 容器（复用 krun_builder.k）
+let EXEC_CROSS_BRIDGE: i32 = 5;  // 组合执行器：Stage A 交叉编译节点 + Stage B 目标验证节点
+let EXEC_KNIX_SANDBOX: i32 = 6;  // 纯 K Knix / kx86 Zero-HV 进程级沙箱与 x86_64 转译执行器
 
 struct RunnerCapabilities {
     id: u8[..63] = "",
     kind: i32 = 0,
     os: u8[..15] = "",           // macos | linux | windows
     arch: u8[..15] = "",         // arm64 | x64
-    accel: u8[..15] = "",        // native | hvf | tcg | container | cross
-    labels: u8[..255] = "",      // CSV: self-hosted,linux,arm64,vm,hvf
+    accel: u8[..15] = "",        // native | hvf | knix | container | cross
+    labels: u8[..255] = "",      // CSV: self-hosted,linux,arm64,vm,hvf,kvmm
     max_cpus: i32 = 4,
     ram_mb: i32 = 6144,
     supports_gui: bool = false,  // macOS 登录态签名 / Windows 桌面冒烟
@@ -165,12 +169,12 @@ struct ExecStepRes {
 8. `collect_artifacts(session, globs, artifact_store)`（对接 `artifacts.k` 登记 SHA-256 与元数据）
 9. `cleanup_session(session, keep_warm)`（清理临时工作目录、归还 VM Lease、触发空闲关机计时器）
 
-### 2.4 VM Manager（本地虚拟化管理）
+### 2.4 VM Manager（100% Pure-K Zero-QEMU 虚拟化管理）
 
 详细设计见独立文档 [`vm-runner.md`](./vm-runner.md)。核心职责：
-- 接管 `<vm-root>` 现有 4 台虚拟机（零破坏导入），不再依赖手工 `./vm` / `./winvm` / `./monitor` 脚本。
-- 全面升级为 **QMP JSON Unix Socket** 协议控制（精确查询运行态、内存、热插拔虚拟介质、优雅 ACPI 关机、创建/恢复快照）。
-- 统一管理 `swtpm` 生命周期、UEFI `edk2-*-code.fd` + 独立 `vars.fd`、`qcow2` 基础模板 + CoW 增量盘、SSH 端口池与空闲自动回收。
+- 零破坏纳管历史 `<vm-root>` 虚拟机并通过纯 K `kact vm migrate` 只读转换为 `kvmm` `raw-cow`（零 `qemu-img`）。
+- 统一采用 **`kvmm.sock` 零握手 JSON-RPC** 控制面与 **Hybrid-Vsock** 直连执行/传输通道，彻底移除 QMP、HMP、外部 `swtpm` 与 QEMU 依赖（由 `tests/check_zero_qemu.py` 强制门禁）。
+- 原生支持 Linux ARM64 HVF、Linux x64（`kvmm --tso` 硬件 TSO + 纯 K `kx86-linux-arm64` `binfmt_misc`）、Windows 11 ARM64 + Prism x64（`kvmm --profile windows` 原生 HVF + 纯 K PCIe NVMe 1.4 + 进程内 vTPM 2.0 CRB + ACPI 6.4 + 独立 `AAVMF_CODE.fd`）。
 
 ### 2.5 Build Environment Manager（构建环境管理）
 
@@ -246,15 +250,15 @@ flowchart LR
     SRC --> M1["macOS ARM64\nNative Host (M6)\nBuild -> Sign/Notarize -> Smoke"]
     SRC --> M2["macOS x64\nHost Cross (--target x86_64)\nBuild -> Sign/Notarize -> Rosetta Smoke"]
 
-    SRC --> L1["Linux ARM64\n本地虚拟化 krun-arm64 (HVF)\nBuild -> Package -> Smoke"]
-    SRC --> L2A["Linux x64 [Stage A]\n本地虚拟化 krun-arm64 (HVF)\nClang+Sysroot Cross Compile"]
-    L2A -->|"zstd binary (~70MB)"| L2B["Linux x64 [Stage B]\n本地虚拟化 krun-amd64 (TCG)\nnode-gyp -> AppImage/tar.gz -> Smoke"]
+    SRC --> L1["Linux ARM64\nPure-K kvmm (HVF)\nBuild -> Package -> Smoke"]
+    SRC --> L2A["Linux x64 [Stage A]\nPure-K kvmm (HVF)\nClang+Sysroot Cross Compile"]
+    L2A -->|"zstd binary (~70MB)"| L2B["Linux x64 [Stage B]\nPure-K kvmm --tso + kx86\nbinfmt_misc Transparent x64 Smoke"]
 
-    SRC --> W1A["Windows ARM64 [Stage A]\n本地虚拟化 krun-arm64 (HVF)\ncargo-xwin aarch64-msvc"]
-    W1A -->|"portable ZIP + SHA256"| W1B["Windows ARM64 [Stage B]\n本地虚拟化 win-ARM64\nISCC -> Silent Install -> Smoke -> Uninstall"]
+    SRC --> W1A["Windows ARM64 [Stage A]\nPure-K kvmm (HVF)\ncargo-xwin aarch64-msvc"]
+    W1A -->|"portable ZIP + SHA256"| W1B["Windows ARM64 [Stage B]\nPure-K kvmm --profile windows (HVF)\nNVMe + vTPM2 -> ISCC -> Smoke"]
 
-    SRC --> W2A["Windows x64 [Stage A]\n本地虚拟化 krun-arm64 (HVF)\ncargo-xwin x86_64-msvc"]
-    W2A -->|"portable ZIP + SHA256"| W2B["Windows x64 [Stage B]\n本地虚拟化 win-x64 (TCG)\nISCC -> Silent Install -> Smoke -> Uninstall"]
+    SRC --> W2A["Windows x64 [Stage A]\nPure-K kvmm (HVF)\ncargo-xwin x86_64-msvc"]
+    W2A -->|"portable ZIP + SHA256"| W2B["Windows x64 [Stage B]\nPure-K kvmm Windows 11 + Prism x64\nNative HVF -> ISCC -> Smoke"]
 
     M1 & M2 & L1 & L2B & W1B & W2B --> ART["Local Artifact Store\nSHA-256 + SBOM + Reports"]
     ART --> REL["2-Phase Release Manager\nBinaries -> Verify -> Feeds -> Public Probe"]

@@ -25,7 +25,7 @@ import .agent_mcp;
 import src.infrastructure.kcl_loader;
 import src.infrastructure.state_store;
 import src.infrastructure.build_store;
-import src.infrastructure.qemu_manager;
+import src.infrastructure.vm_runtime;
 import src.infrastructure.vm_iac;
 import src.infrastructure.env_manager;
 import src.infrastructure.github_release;
@@ -307,7 +307,7 @@ struct BuildArgs {
     @kcli::Flag("targets", "Comma-separated target architectures")
     targets: u8[..127] = "darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64",
 
-    @kcli::Flag("concurrency", "Max concurrent QEMU VMs (clamped by 32 GiB host budget)")
+    @kcli::Flag("concurrency", "Max concurrent KVMM MicroVMs (clamped by 32 GiB host budget)")
     concurrency: i32 = 2,
 
     @kcli::Flag("dir", "Project root directory")
@@ -324,7 +324,7 @@ struct BuildArgs {
     wait: bool = false,
 }
 
-@kcli::Command("vm", "Manage local QEMU VMs, SSH/CP, GC, Windows wizard, PE pre-check & Git VM-as-Code (`kact vm <subcmd> --help`).")
+@kcli::Command("vm", "Manage Pure-K KVMM MicroVMs, Knix sandboxes, Vsock Exec/CP, Live Snapshots, Migration & Git VM-as-Code (`kact vm <subcmd> --help`).")
 struct VmArgs {
     @kcli::Positional("ACTION", "VM subcommand (run `kact vm --help` or `kact vm <subcmd> --help`)")
     action: u8[..31] = "list",
@@ -341,7 +341,7 @@ struct VmArgs {
     @kcli::Flag("dir", "Project workspace directory containing .kact/vms.kcl")
     dir: u8[..255] = ".",
 
-    @kcli::Flag("vm-root", "Override local QEMU VM storage root directory")
+    @kcli::Flag("vm-root", "Override local KVMM VM storage root directory")
     vm_root: u8[..255] = "",
 
     @kcli::Flag("out", "Output archive path for box-export")
@@ -473,15 +473,22 @@ fn build_kact_app(app: kcli::AppSpec&, ids: DevCommandIds&) {
     ids.ui = kcli::register_command<UiArgs>(app, "", "  kact ui --port 10350");
     ids.build = kcli::register_command<BuildArgs>(app, "", "  kact build --project kstudio --release-version 0.3.33 --dry-run --wait");
     ids.vm = kcli::register_command<VmArgs>(app, "", "  kact vm up  |  kact vm start <name> --wait  |  kact vm ssh <name>");
-    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "wait", kind: kcli::KIND_SWITCH, summary: "Wait for QMP + SSH + cloud-init readiness on `vm start`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "wait", kind: kcli::KIND_SWITCH, summary: "Wait for KVMM Vsock / SSH readiness on `vm start`", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "timeout", kind: kcli::KIND_INTEGER, value_name: "SEC", summary: "Readiness wait timeout in seconds (default 180)", .. });
-    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "ram", kind: kcli::KIND_INTEGER, value_name: "MB", summary: "Temporary RAM override in MiB for `vm start`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "ram", kind: kcli::KIND_TEXT, value_name: "MB|auto", summary: "RAM in MiB (or `auto` to fit current host headroom)", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "purge", kind: kcli::KIND_SWITCH, summary: "Delete VM directory on `vm rm`", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "tail", kind: kcli::KIND_INTEGER, value_name: "LINES", summary: "Trailing lines for `vm logs` (default 120)", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "user", kind: kcli::KIND_TEXT, value_name: "USER", summary: "Override SSH username for `vm ssh` / `vm cp`", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "iso", kind: kcli::KIND_TEXT, value_name: "PATH", summary: "Path to user-supplied licensed Windows ISO for `vm init-windows`", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "vm", kind: kcli::KIND_TEXT, value_name: "NAME", summary: "Running Linux x64 VM name for `vm verify-win-pe`", .. });
     let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "cli-cmd", kind: kcli::KIND_TEXT, value_name: "CMD", summary: "Optional Wine CLI/ACP command for `vm verify-win-pe`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "os", kind: kcli::KIND_TEXT, value_name: "OS", summary: "Guest OS for `vm create` (linux|windows, default linux)", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "arch", kind: kcli::KIND_TEXT, value_name: "ARCH", summary: "Guest arch for `vm create` (arm64|x64, default arm64)", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "backend", kind: kcli::KIND_TEXT, value_name: "BACKEND", summary: "VM backend (auto|kvmm|knix|ssh-remote)", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "base", kind: kcli::KIND_TEXT, value_name: "IMG", summary: "Base cloud image (.img/.qcow2/.raw) for `vm create`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "vcpus", kind: kcli::KIND_INTEGER, value_name: "N", summary: "vCPU count (1..8) for `vm create`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "disk-gb", kind: kcli::KIND_INTEGER, value_name: "GB", summary: "Disk size in GiB for `vm create`", .. });
+    let _ = kcli::app_add_flag(app, kcli::FlagSpec { command: ids.vm, name: "labels", kind: kcli::KIND_TEXT, value_name: "CSV", summary: "Comma-separated runner labels for `vm create`", .. });
     ids.env_cmd = kcli::register_command<EnvArgs>(app, "", "  kact env probe");
     ids.release = kcli::register_command<ReleaseArgs>(app, "", "  kact release probe --repo kense-labs/kstudio --tag v0.3.32");
     ids.diff = kcli::register_command<DiffArgs>(app, "", "  kact diff . --stat  |  kact diff /path/to/repo --port 10350");
@@ -857,12 +864,30 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         }
         let f_wait = inv_flag_bool(spec, inv, "wait");
         let f_timeout = inv_flag_i32(spec, inv, "timeout", 180);
-        let f_ram = inv_flag_i32(spec, inv, "ram", 0);
+        let f_ram_str = inv_flag_str(spec, inv, "ram");
+        var f_ram: i32 = 0;
+        if f_ram_str == "auto" {
+            f_ram = -1;
+        } else if f_ram_str.len > 0 {
+            let rv, rok = parse_int(trim(f_ram_str));
+            if !rok || rv < 0 || rv > 131072 {
+                write_stderr("kact vm: invalid --ram value (expected MiB integer or `auto`)\n");
+                return 2;
+            }
+            f_ram = rv as! i32;
+        }
         let f_purge = inv_flag_bool(spec, inv, "purge");
         let f_tail = inv_flag_i32(spec, inv, "tail", 120);
         let f_iso = inv_flag_str(spec, inv, "iso");
         let f_exec_vm = inv_flag_str(spec, inv, "vm");
         let f_cli_cmd = inv_flag_str(spec, inv, "cli-cmd");
+        let f_os = inv_flag_str(spec, inv, "os");
+        let f_arch = inv_flag_str(spec, inv, "arch");
+        let f_backend = inv_flag_str(spec, inv, "backend");
+        let f_base = inv_flag_str(spec, inv, "base");
+        let f_vcpus = inv_flag_i32(spec, inv, "vcpus", 4);
+        let f_disk_gb = inv_flag_i32(spec, inv, "disk-gb", 0);
+        let f_labels = inv_flag_str(spec, inv, "labels");
 
         var db, derr = build_store::open_build_db();
         if kboot_ddd::is_err(derr) { write_stderr("kact vm: failed opening build.db\n"); return 1; }
@@ -870,35 +895,51 @@ fn dispatch_dev(spec: const kcli::AppSpec&, c: kcli::Context&, inv: kcli::Invoca
         var out: u8[>..] = [];
         var sc: i32 = 200;
         if a.action[..] == "list" || a.action[..] == "status" {
-            qemu_manager::list_vms_json(db, out);
+            vm_runtime::list_vms_json(db, out);
         } else if a.action[..] == "import-root" {
-            sc = qemu_manager::import_vm_root_dir(db, a.target[..], out);
+            sc = vm_runtime::import_vm_root_dir(db, a.target[..], out);
+        } else if a.action[..] == "create" {
+            var r_vr: u8[>..] = [];
+            vm_iac::resolve_vm_root(a.dir[..], a.vm_root[..], r_vr);
+            sc = vm_runtime::create_vm_json(
+                db, a.target[..],
+                if f_os.len > 0 { f_os } else { "linux" },
+                if f_arch.len > 0 { f_arch } else { "arm64" },
+                f_vcpus, if f_ram > 0 { f_ram } else { 0 }, f_disk_gb, 22664,
+                f_base, r_vr[..], f_labels, f_backend, out
+            );
         } else if a.action[..] == "start" {
-            sc = qemu_manager::start_vm_opts(db, a.target[..], f_ram, f_wait, f_timeout, out);
+            sc = vm_runtime::start_vm_opts(db, a.target[..], f_ram, f_wait, f_timeout, out);
         } else if a.action[..] == "stop" {
-            sc = qemu_manager::stop_vm(db, a.target[..], a.force, out);
+            sc = vm_runtime::stop_vm(db, a.target[..], a.force, out);
         } else if a.action[..] == "stop-all" {
-            sc = qemu_manager::stop_all_vms(db, a.force, out);
+            sc = vm_runtime::stop_all_vms(db, a.force, out);
         } else if a.action[..] == "rm" || a.action[..] == "destroy" {
-            sc = qemu_manager::rm_vm_json(db, a.target[..], f_purge, a.force, out);
+            sc = vm_runtime::rm_vm_json(db, a.target[..], f_purge, a.force, out);
         } else if a.action[..] == "gc" {
             sc = vm_iac::vm_gc_json(a.dir[..], db, a.vm_root[..], a.dry_run, out);
         } else if a.action[..] == "logs" {
-            sc = qemu_manager::vm_logs_text(db, a.target[..], f_tail, out);
+            sc = vm_runtime::vm_logs_text(db, a.target[..], f_tail, out);
             write_stdout(out[..]);
             return if sc == 200 { 0 } else { 1 };
         } else if a.action[..] == "snapshot" {
-            sc = qemu_manager::snapshot_vm(db, a.target[..], a.snap[..], false, out);
+            sc = vm_runtime::snapshot_vm(db, a.target[..], a.snap[..], false, out);
         } else if a.action[..] == "restore" {
-            sc = qemu_manager::snapshot_vm(db, a.target[..], a.snap[..], true, out);
+            sc = vm_runtime::snapshot_vm(db, a.target[..], a.snap[..], true, out);
+        } else if a.action[..] == "snapshot-live" {
+            sc = vm_runtime::snapshot_live_vm(db, a.target[..], a.snap[..], out);
+        } else if a.action[..] == "restore-live" {
+            sc = vm_runtime::restore_live_vm(db, a.target[..], a.snap[..], f_wait, out);
+        } else if a.action[..] == "migrate" {
+            sc = vm_runtime::migrate_vm_to_kvmm(db, a.target[..], out);
         } else if a.action[..] == "console" {
-            sc = qemu_manager::query_vm_console_json(db, a.target[..], out);
+            sc = vm_runtime::query_vm_console_json(db, a.target[..], out);
         } else if a.action[..] == "probe" {
-            sc = qemu_manager::probe_vm_json(db, a.target[..], out);
+            sc = vm_runtime::probe_vm_json(db, a.target[..], out);
         } else if a.action[..] == "smoke" {
             sc = executor::exec_vm_readonly_smoke_json(db, a.target[..], out);
         } else if a.action[..] == "reap-idle" {
-            sc = qemu_manager::reap_idle_vms_json(db, out);
+            sc = vm_runtime::reap_idle_vms_json(db, out);
         } else if a.action[..] == "init" {
             sc = vm_iac::vm_init_json(a.dir[..], a.force, out);
         } else if a.action[..] == "diff" {
@@ -978,17 +1019,21 @@ fn print_vm_subcommand_help(sub: const u8[:]) {
         write_stdout(str(
             "Usage: kact vm <subcommand> [args] [options]\n\n",
             "VM Lifecycle:\n",
-            "  list | status        List registered VMs and live PID/QMP status\n",
+            "  list | status        List registered VMs and live PID/KVMM status\n",
             "  start <name>         Start VM (supports --ram <MB>, --wait, --timeout <SEC>)\n",
-            "  stop <name>          Graceful ACPI/QMP shutdown (--force to override leases)\n",
+            "  stop <name>          Graceful KVMM/ACPI shutdown (--force to override leases)\n",
             "  stop-all             Stop all running VMs and report ejectSafe status\n",
             "  ssh <name> [cmd...]  Open interactive SSH or run a command inside a VM\n",
             "  cp <src> <dst>       Copy files (<local> <vm>:<remote> or <vm>:<remote> <local>)\n",
             "  logs <name>          Print serial console.log tail (--tail <LINES>)\n",
             "  rm <name>            Remove VM record + overlay (--purge removes vm_dir, --force stops first)\n",
             "  gc                   Reclaim unreferenced orphan Layer 0/1 templates (--vm-root, --dry-run)\n",
-            "  probe / smoke        Probe QMP+TCP readiness / run read-only SSH smoke\n",
-            "  snapshot / restore   Create or restore qcow2 snapshot (--snap <name>)\n",
+            "  probe / smoke        Probe KVMM/Vsock readiness / run read-only smoke\n",
+            "  create <name>        Create a zero-QEMU Pure-K KVMM raw-cow VM (--base, --ram, --vcpus, --backend)\n",
+            "  exec <name> [-- cmd] Execute command directly inside KVMM guest via Hybrid-Vsock (zero SSH)\n",
+            "  snapshot-live / restore-live  KVMS v2 SHA-256 live RAM+GICv3 snapshot & <300ms CoW restore (--snap)\n",
+            "  migrate <name>       Non-destructively migrate legacy Linux qcow2 VM -> KVMM raw-cow (keeps original)\n",
+            "  snapshot / restore   Create or restore CoW disk snapshot (--snap <name>)\n",
             "  console / reap-idle  JSON console snapshot / stop idle VMs past idle_timeout_sec\n\n",
             "Git VM-as-Code (3-Layer CoW):\n",
             "  init                 Bootstrap Git-safe .kact/vms.kcl, starter provision script & .kact/vms.lock\n",
@@ -1001,7 +1046,7 @@ fn print_vm_subcommand_help(sub: const u8[:]) {
             "  box-export/import    Export/import Linux-only .kbox.tar.zst (blocks Windows/licensed)\n",
             "  import-root <dir>    Import existing VM directories into build.db\n\n",
             "Windows Acceptance & Cross Pre-Check:\n",
-            "  init-windows <name>  Guided local-licensed-iso Windows 11 setup (swtpm, virtio-win, autounattend)\n",
+            "  init-windows <name>  Guided local-licensed-iso Windows 11 ARM64 KVMM setup (in-process vTPM2 + NVMe + autounattend)\n",
             "  verify-win-pe <file> Tier-1 PE pre-check (7z NSIS extract, COFF zero-vcruntime140, optional wine)\n\n",
             "Run `kact vm <subcommand> --help` for subcommand-specific flags and examples.\n"
         ));
@@ -1033,10 +1078,10 @@ fn print_vm_subcommand_help(sub: const u8[:]) {
     }
     if sub == "start" {
         write_stdout(str(
-            "Usage: kact vm start <name> [--ram MB] [--wait] [--timeout SEC]\n\n",
-            "Starts a registered QEMU VM under the macOS/Linux memory-pressure budget guard.\n",
-            "  --ram <MB>       Temporary RAM override in MiB for this boot (e.g. --ram 2048)\n",
-            "  --wait           Wait for QMP + TCP:22 + SSH + `cloud-init status --wait` before returning ready\n",
+            "Usage: kact vm start <name> [--ram MB|auto] [--wait] [--timeout SEC]\n\n",
+            "Starts a registered Pure-K KVMM MicroVM under the host-RAM-adaptive memory-pressure budget guard.\n",
+            "  --ram <MB|auto>  Temporary RAM override in MiB, or `auto` to fit current host headroom\n",
+            "  --wait           Wait for KVMM control socket + Hybrid-Vsock guest-agent (auto-enables x64 binfmt_misc)\n",
             "  --timeout <SEC>  Maximum wait time in seconds (default: 180)\n"
         ));
         return;
@@ -1089,7 +1134,7 @@ fn print_vm_subcommand_help(sub: const u8[:]) {
         write_stdout(str(
             "Usage: kact vm init-windows <name> --iso <win11.iso> [--vm-root DIR] [--dry-run]\n\n",
             "Guided local-licensed-iso Windows 11 VM setup:\n",
-            "  - Probes swtpm, QEMU x86_64, qemu-img, and EDK2 UEFI firmware\n",
+            "  - Probes Pure-K KVMM, in-process vTPM 2.0 CRB, NVMe 1.4, and standalone UEFI firmware\n",
             "  - Downloads official virtio-win.iso (override via KACT_VIRTIO_WIN_URL)\n",
             "  - Generates autounattend.xml (OpenSSH Server + VirtIO + WebView2 Runtime) & seed.iso\n",
             "  - Registers VM in build.db ready for `kact vm start <name>`\n"
@@ -1125,17 +1170,17 @@ fn handle_vm_passthrough(argv: const u8[:][:]) -> i32 {
         return 0;
     }
     for i in 3..argv.len {
-        if (argv[i] == "--help" || argv[i] == "-h") && sub != "ssh" {
+        if (argv[i] == "--help" || argv[i] == "-h") && sub != "ssh" && sub != "exec" {
             print_vm_subcommand_help(sub);
             return 0;
         }
-        if sub == "ssh" && i == 3 && (argv[i] == "--help" || argv[i] == "-h") {
-            print_vm_subcommand_help("ssh");
+        if (sub == "ssh" || sub == "exec") && i == 3 && (argv[i] == "--help" || argv[i] == "-h") {
+            print_vm_subcommand_help(sub);
             return 0;
         }
     }
 
-    if sub == "ssh" {
+    if sub == "ssh" || sub == "exec" {
         var user_ov: u8[>..] = [];
         var vm_name: u8[>..] = [];
         var cmd_start: i64 = argv.len;
@@ -1149,18 +1194,19 @@ fn handle_vm_passthrough(argv: const u8[:][:]) -> i32 {
             if vm_name.len == 0 {
                 vm_name.append(argv[idx]);
                 cmd_start = idx + 1;
+                if cmd_start < argv.len && argv[cmd_start] == "--" { cmd_start += 1; }
                 break;
             }
             idx += 1;
         }
         if vm_name.len == 0 {
-            print_vm_subcommand_help("ssh");
+            print_vm_subcommand_help(sub);
             return kcli::EXIT_USAGE;
         }
         var db, derr = build_store::open_build_db();
-        if kboot_ddd::is_err(derr) { write_stderr("kact vm ssh: failed opening build.db\n"); return 1; }
+        if kboot_ddd::is_err(derr) { write_stderr("kact vm exec: failed opening build.db\n"); return 1; }
         defer kboot_orm::db_close(db);
-        return qemu_manager::vm_ssh_exec(db, vm_name[..], user_ov[..], argv[cmd_start..]);
+        return vm_runtime::vm_ssh_exec(db, vm_name[..], user_ov[..], argv[cmd_start..]);
     }
 
     if sub == "cp" {
@@ -1185,7 +1231,7 @@ fn handle_vm_passthrough(argv: const u8[:][:]) -> i32 {
         var db, derr = build_store::open_build_db();
         if kboot_ddd::is_err(derr) { write_stderr("kact vm cp: failed opening build.db\n"); return 1; }
         defer kboot_orm::db_close(db);
-        return qemu_manager::vm_cp_exec(db, src[..], dst[..], user_ov[..]);
+        return vm_runtime::vm_cp_exec(db, src[..], dst[..], user_ov[..]);
     }
     return -1;
 }

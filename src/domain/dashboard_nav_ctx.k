@@ -215,7 +215,7 @@ fn view_label(v: i32, en: bool) -> const u8[:] {
     if v == VIEW_BUILDS { return if en { "Builds" } else { "构建中心" }; }
     if v == VIEW_DETAIL { return if en { "Task Detail" } else { "任务详情" }; }
     if v == VIEW_RUNNERS { return if en { "Runners" } else { "构建节点" }; }
-    if v == VIEW_VMS { return if en { "QEMU VMs" } else { "虚拟机" }; }
+    if v == VIEW_VMS { return if en { "KVMM VMs" } else { "虚拟机" }; }
     if v == VIEW_ENVS { return if en { "Environments" } else { "构建环境" }; }
     if v == VIEW_ARTIFACTS { return if en { "Artifacts" } else { "构建产物" }; }
     if v == VIEW_RELEASES { return if en { "Releases" } else { "发布管理" }; }

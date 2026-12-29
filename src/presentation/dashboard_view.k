@@ -1337,7 +1337,7 @@ fn render_overview_view(draft: kgpui::Elements&, page: i64, m: const dashboard_m
     let trow = draft.child(h_left, draft.keyed(h_left, "tr").flex_row().items_center().gap(9), "");
     let _ = draft.child(trow, draft.keyed(trow, "bar").w(3).h(18).rounded(2).bg(pal.brand).flex_none(), "");
     let _ = draft.child(trow, draft.keyed(trow, "t").text_left().text_color(pal.fg_default).text_size(18).line_height(24).font_weight(700), tr(en, "本地跨平台构建概览", "Local Cross-Platform Build Overview"));
-    let _ = draft.child(h_left, draft.keyed(h_left, "s").text_left().text_color(pal.fg_subtle).text_size(12.5).line_height(18), tr(en, "单台宿主机统一编排 6 种目标架构构建、QEMU 虚拟机调度、移动预览与发布门禁。", "Unified 6-arch local builds, QEMU VMs, Mobile Studio & Release gates."));
+    let _ = draft.child(h_left, draft.keyed(h_left, "s").text_left().text_color(pal.fg_subtle).text_size(12.5).line_height(18), tr(en, "单台宿主机统一编排 6 种目标架构构建、纯 K KVMM 虚拟机调度、移动预览与发布门禁。", "Unified 6-arch local builds, Pure-K KVMM VMs, Mobile Studio & Release gates."));
 
     let h_acts = draft.child(hdr_row, draft.keyed(hdr_row, "r").flex_row().items_center().gap(8), "");
     let _ = draft.child(h_acts, draft.keyed(h_acts, "a0").px(13).py(7).rounded(9).bg(pal.brand).text_color(pal.brand_fg).text_size(12).line_height(16).font_weight(600).on_click(dashboard_model::ACT_VIEW_BASE + dashboard_nav_ctx::VIEW_BUILDS), tr(en, "新建跨平台构建", "New 6-Arch Build"));
@@ -1422,7 +1422,7 @@ fn render_overview_view(draft: kgpui::Elements&, page: i64, m: const dashboard_m
     let rarch = draft.child(rcol, draft.keyed(rcol, "ov.arch").flex_col().w_full().p(16).gap(8).rounded(12).bg(pal.bg_surface).border_1().border_color(pal.border), "");
     let _ = draft.child(rarch, draft.keyed(rarch, "t").w_full().text_left().text_color(pal.fg_default).text_size(14).line_height(20).font_weight(700), tr(en, "6 架构目标就绪状态", "6-Arch Target Readiness"));
     let anames: const u8[:][6] = ["macOS ARM64", "macOS Intel", "Windows ARM64", "Windows x64", "Linux ARM64", "Linux x64"];
-    let amodes: const u8[:][6] = ["• Native", "• Cross Compile", "• Cross PE", "• QEMU / Cross", "• KRun / HVF", "• KRun / QEMU"];
+    let amodes: const u8[:][6] = ["• Native", "• Cross Compile", "• KVMM HVF", "• KVMM Prism", "• KVMM / Knix", "• KVMM TSO"];
     for ai in 6 {
         let ready = ai < 2 || ai == 4;
         let arow = draft.child(rarch, draft.keyed(rarch, "a", ai).w_full().h(34).px(12).rounded(9).flex_row().items_center().justify_between().bg(pal.bg_base).border_1().border_color(pal.border), "");
@@ -1445,7 +1445,7 @@ fn render_overview_view(draft: kgpui::Elements&, page: i64, m: const dashboard_m
     } else {
         let bcard = draft.child(rrel, draft.keyed(rrel, "base").w_full().p(10).gap(4).rounded(9).flex_col().bg(pal.bg_base).border_1().border_color(pal.border).on_click(dashboard_model::ACT_VIEW_BASE + dashboard_nav_ctx::VIEW_RELEASES), "");
         let bh = draft.child(bcard, draft.keyed(bcard, "h").flex_row().items_center().justify_between().w_full(), "");
-        let _ = draft.child(bh, draft.keyed(bh, "t").text_left().text_color(pal.fg_default).text_size(12.5).font_weight(600), "kact v0.7.2 · Stable");
+        let _ = draft.child(bh, draft.keyed(bh, "t").text_left().text_color(pal.fg_default).text_size(12.5).font_weight(600), "kact v0.8.0 · Stable");
         let _ = draft.child(bh, draft.keyed(bh, "b").px(7).py(1).rounded(8).bg(pal.ok_bg).text_color(pal.ok_fg).text_size(10).font_weight(600), tr(en, "• 门禁就绪", "• Gate Ready"));
         let _ = draft.child(bcard, draft.keyed(bcard, "d").w_full().text_left().text_color(pal.fg_subtle).text_size(11).line_height(16), tr(en, "三段式发布门禁 · SHA-256 签名与 6 平台回读校验", "3-stage release gate · SHA-256 + 6-arch verify"));
     }

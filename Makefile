@@ -7,7 +7,7 @@ verify verify-stack: export PATH := /opt/homebrew/opt/openjdk@21/bin:$(PATH)
 endif
 SOURCES := $(wildcard src/*.k src/domain/*.k src/infrastructure/*.k src/application/*.k src/presentation/*.k src/interfaces/*.k)
 
-.PHONY: all lock audit site bundle-k3s bundle test test-dev test-local-build test-kgpui e2e-agent e2e-k3s e2e-local-build integration verify verify-native verify-dev verify-local-build verify-agent verify-admission
+.PHONY: all lock audit site bundle-k3s bundle test test-dev test-local-build test-kgpui e2e-agent e2e-k3s e2e-local-build integration verify verify-zero-qemu verify-native verify-dev verify-local-build verify-agent verify-admission
 all: lock audit build/kact
 
 site:
@@ -35,8 +35,13 @@ verify-native:
 	$(K) verify src/domain/agent_session_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/gate_plan_ctx.k --solver builtin --no-cache --stats
 	$(K) verify src/domain/split_diff_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/runner_match_ctx.k --solver builtin --no-cache --stats
+	$(K) verify src/domain/vm_spec_ctx.k --solver builtin --no-cache --stats
 
-verify: verify-native verify-stack
+verify-zero-qemu:
+	$(PYTHON) -B tests/check_zero_qemu.py
+
+verify: verify-zero-qemu verify-native verify-stack
 	$(PYTHON) verification/verify.py
 
 verify-dev:

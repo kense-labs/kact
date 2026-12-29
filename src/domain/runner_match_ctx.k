@@ -8,16 +8,20 @@ import std;
 import kboot_ddd;
 
 let KIND_LOCAL_NATIVE: i32   = 1;
-let KIND_QEMU_VM: i32        = 2;
 let KIND_SSH_REMOTE: i32     = 3;
 let KIND_KRUN_CONTAINER: i32 = 4;
 let KIND_CROSS_BRIDGE: i32   = 5;
+let KIND_KVMM_VM: i32        = 6;
+let KIND_KNIX_SANDBOX: i32   = 7;
 
-let ACCEL_NATIVE: i32    = 1;
-let ACCEL_HVF: i32       = 2;
-let ACCEL_CONTAINER: i32 = 3;
-let ACCEL_SSH: i32       = 4;
-let ACCEL_TCG: i32       = 5;
+let ACCEL_NATIVE: i32        = 1;
+let ACCEL_HVF: i32           = 2;
+let ACCEL_CONTAINER: i32     = 3;
+let ACCEL_SSH: i32           = 4;
+let ACCEL_FALLBACK: i32      = 5;
+let ACCEL_KNIX_ZEROHV: i32   = 6;
+let ACCEL_KVMM_HVF: i32      = 7;
+let ACCEL_KVMM_TSO_X64: i32  = 8;
 
 struct RunnerProfile {
     id: u8[..63] = "",
@@ -95,12 +99,23 @@ fn runner_matches_all_labels(runner_csv: const u8[:], required_csv: const u8[:])
 }
 
 // Lower rank number = faster / more preferred execution backend.
-fn accel_rank(accel: i32) -> i32 {
+// Strictly ranks native -> knix zero-HV -> kvmm HVF -> kvmm TSO x64 -> HVF -> container -> ssh -> fallback.
+fn accel_rank(accel: i32) -> i32
+    ensures bounded: result >= 1 && result <= 8
+    ensures native_first: !(accel == 1) || result == 1
+    ensures knix_beats_kvmm: !(accel == 6) || result == 2
+    ensures kvmm_beats_hvf: !(accel == 7) || result == 3
+    ensures tso_x64_beats_fallback: !(accel == 8) || result == 4
+    ensures fallback_last: !(accel == 5) || result == 8
+{
     if accel == ACCEL_NATIVE { return 1; }
-    if accel == ACCEL_HVF { return 2; }
-    if accel == ACCEL_CONTAINER { return 3; }
-    if accel == ACCEL_SSH { return 4; }
-    return 5;
+    if accel == ACCEL_KNIX_ZEROHV { return 2; }
+    if accel == ACCEL_KVMM_HVF { return 3; }
+    if accel == ACCEL_KVMM_TSO_X64 { return 4; }
+    if accel == ACCEL_HVF { return 5; }
+    if accel == ACCEL_CONTAINER { return 6; }
+    if accel == ACCEL_SSH { return 7; }
+    return 8;
 }
 
 // Pick the best matching healthy runner for a job's `runs-on` label CSV.
@@ -135,17 +150,21 @@ fn resolve_cross_route(target_id: const u8[:], routes: const CrossRouteRule[:], 
 
 fn accel_name(accel: i32) -> const u8[:] {
     if accel == ACCEL_NATIVE { return "native"; }
+    if accel == ACCEL_KNIX_ZEROHV { return "knix-zero-hv"; }
+    if accel == ACCEL_KVMM_HVF { return "kvmm-hvf"; }
+    if accel == ACCEL_KVMM_TSO_X64 { return "kvmm-tso-x64"; }
     if accel == ACCEL_HVF { return "hvf"; }
     if accel == ACCEL_CONTAINER { return "container"; }
     if accel == ACCEL_SSH { return "ssh"; }
-    return "tcg";
+    return "fallback";
 }
 
 fn kind_name(kind: i32) -> const u8[:] {
     if kind == KIND_LOCAL_NATIVE { return "local_native"; }
-    if kind == KIND_QEMU_VM { return "qemu_vm"; }
     if kind == KIND_SSH_REMOTE { return "ssh_remote"; }
     if kind == KIND_KRUN_CONTAINER { return "krun_container"; }
     if kind == KIND_CROSS_BRIDGE { return "cross_bridge"; }
+    if kind == KIND_KVMM_VM { return "kvmm_vm"; }
+    if kind == KIND_KNIX_SANDBOX { return "knix_sandbox"; }
     return "unknown";
 }

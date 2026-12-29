@@ -577,10 +577,10 @@ fn apply_action(m: DashboardModel&, action: i64) -> bool {
         else if o == 3 { m.vm_subtab = 1; }
         else if o == 4 {
             m.pending_cmd = kboot_ddd::clip("vm.stop_all", 63);
-            m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Stopping all active QEMU VMs..." } else { "正在安全停止全部活跃 QEMU 虚拟机..." }, 127);
+            m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Stopping all active KVMM VMs..." } else { "正在安全停止全部活跃 KVMM 虚拟机..." }, 127);
         } else if o == 5 {
             m.pending_cmd = kboot_ddd::clip("vm.reap_idle", 63);
-            m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Reaping idle QEMU VMs..." } else { "已触发空闲虚拟机回收检查" }, 127);
+            m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Reaping idle KVMM VMs..." } else { "已触发空闲虚拟机回收检查" }, 127);
         } else if o == 6 {
             m.vm_subtab = 1;
             m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Switched to VM IaC Blueprints (.kact/vms.kcl)" } else { "已切至 Git 代码化虚拟机蓝图 (.kact/vms.kcl)" }, 127);
@@ -636,7 +636,7 @@ fn apply_action(m: DashboardModel&, action: i64) -> bool {
     if action == ACT_ENVS_REPROBE {
         m.envs_probed = false;
         m.pending_cmd = kboot_ddd::clip("host.refresh", 63);
-        m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Re-probing host toolchains..." } else { "正在重新探测本机纯 K / KRun / QEMU 工具链..." }, 127);
+        m.toast_msg = kboot_ddd::clip(if m.nav.locale == 1 { "Re-probing host toolchains..." } else { "正在重新探测本机纯 K / KRun / KVMM / Knix 工具链..." }, 127);
         m.checkpoint += 1;
         return true;
     }

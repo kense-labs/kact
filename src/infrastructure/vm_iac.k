@@ -1,7 +1,8 @@
-// Infrastructure Layer: Vagrant-Style Git-Managed QEMU VM-as-Code Engine.
+// Infrastructure Layer: Vagrant-Style Git-Managed Pure-K KVMM + Legacy VM-as-Code Engine.
 // Implements:
-//   - 3-Layer Content-Addressed qcow2 Backing Chain (Layer 0 OS Base [RO] -> Layer 1 Tools Template [RO] -> Layer 2 Overlay [RW])
-//   - Detached Persistent Cache Volume (`caches/<vol>.qcow2`) preserved across resets & L1 rebuilds
+//   - 3-Layer Content-Addressed CoW Backing Chain (Layer 0 OS Base [RO] -> Layer 1 Tools Template [RO] -> Layer 2 Overlay [RW])
+//     using Pure-K `kvmm img` (APFS `clonefile` / Linux `FICLONE` raw-cow) for Linux, or opt-in qcow2 for legacy Windows
+//   - Detached Persistent Cache Volume (`caches/<vol>.raw`) preserved across resets & L1 rebuilds
 //   - Dynamic cloud-init / autounattend.xml seed.iso generator (zero secrets in Git)
 //   - `diff`, `lock`, `export-spec`, `up`, `provision`, `reset`, and Linux-only `.kbox.tar.zst` export/import
 
@@ -17,7 +18,9 @@ import src.domain.vm_spec_ctx;
 import .build_store;
 import .build_config;
 import .vm_spec_store;
-import .qemu_manager;
+import .vm_disk;
+import .vm_runtime;
+import .kvmm_vsock_client;
 import .env_manager;
 import .k3s_admin;
 
@@ -57,22 +60,6 @@ fn resolve_vm_root(base_dir: const u8[:], override_root: const u8[:], out: u8[>.
         return;
     }
     format(out, base_dir, "/.kact/vm-store");
-}
-
-fn qemu_img_create_base(path: const u8[:], disk_gb: i32) -> bool {
-    var qimg: u8[>..] = [];
-    if !env_manager::find_bin("qemu-img", qimg) { return false; }
-    var sz: u8[>..] = [];
-    let eff_gb = if disk_gb >= 1 && disk_gb <= 512 { disk_gb } else { 40 };
-    format(sz, eff_gb, "G");
-    var args: u8[>..] = [];
-    k3s_admin::push_arg(args, "create");
-    k3s_admin::push_arg(args, "-f");
-    k3s_admin::push_arg(args, "qcow2");
-    k3s_admin::push_arg(args, path);
-    k3s_admin::push_arg(args, sz[..]);
-    var so: u8[>..] = []; var se: u8[>..] = [];
-    return k3s_admin::run_bin(qimg[..], args[..], "", so, se, 10000) == 0;
 }
 
 fn is_real_sha256(s: const u8[:]) -> bool {
@@ -281,48 +268,6 @@ fn download_cloud_image(vm_root: const u8[:], spec: const vm_spec_ctx::VmSpec&,
     return false;
 }
 
-fn qemu_img_convert_and_resize(src_img: const u8[:], dst_qcow2: const u8[:], disk_gb: i32, err_out: u8[>..]&) -> bool {
-    var qimg: u8[>..] = [];
-    if !env_manager::find_bin("qemu-img", qimg) {
-        err_out.append("qemu-img not found");
-        return false;
-    }
-    let tmp_dst = str(dst_qcow2, ".tmp");
-    if file_exists(tmp_dst[..]) { let _ = delete_file(tmp_dst[..]); }
-    var cargs: u8[>..] = [];
-    k3s_admin::push_arg(cargs, "convert");
-    k3s_admin::push_arg(cargs, "-O");
-    k3s_admin::push_arg(cargs, "qcow2");
-    k3s_admin::push_arg(cargs, src_img);
-    k3s_admin::push_arg(cargs, tmp_dst[..]);
-    var so: u8[>..] = []; var se: u8[>..] = [];
-    if k3s_admin::run_bin(qimg[..], cargs[..], "", so, se, 300000) != 0 {
-        let _ = delete_file(tmp_dst[..]);
-        err_out.append(str("qemu-img convert failed: ", trim(se[..]))[..]);
-        return false;
-    }
-    let eff_gb = if disk_gb >= 1 && disk_gb <= 512 { disk_gb } else { 40 };
-    var sz: u8[>..] = []; format(sz, eff_gb, "G");
-    var rargs: u8[>..] = [];
-    k3s_admin::push_arg(rargs, "resize");
-    k3s_admin::push_arg(rargs, tmp_dst[..]);
-    k3s_admin::push_arg(rargs, sz[..]);
-    so.clear(); se.clear();
-    // Ignore shrink warning if target disk_gb is smaller than source virtual size
-    let _ = k3s_admin::run_bin(qimg[..], rargs[..], "", so, se, 30000);
-    var margs: u8[>..] = [];
-    k3s_admin::push_arg(margs, "-f");
-    k3s_admin::push_arg(margs, tmp_dst[..]);
-    k3s_admin::push_arg(margs, dst_qcow2);
-    so.clear(); se.clear();
-    if k3s_admin::run_bin("/bin/mv", margs[..], "", so, se, 10000) != 0 {
-        let _ = delete_file(tmp_dst[..]);
-        err_out.append("failed moving converted Layer 0 qcow2 into place");
-        return false;
-    }
-    return true;
-}
-
 // Generate per-VM Ed25519 SSH keypair inside `<vm_dir>/id_ed25519` (never committed to Git).
 fn ensure_vm_ssh_keypair(vm_dir: const u8[:], vm_name: const u8[:], priv_out: u8[>..]&, pub_out: u8[>..]&) -> bool {
     priv_out.clear();
@@ -350,72 +295,28 @@ fn ensure_vm_ssh_keypair(vm_dir: const u8[:], vm_name: const u8[:], priv_out: u8
     return pub_out.len > 0;
 }
 
-// Discover EDK2 UEFI firmware for arm64 / x64 and copy writable vars.fd into `<vm_dir>/vars.fd`.
+// Discover standalone TianoCore AAVMF/UEFI firmware (or Pure-K kvmm-uefi.bin) independent of QEMU.
 fn resolve_uefi_firmware(arch: const u8[:], vm_dir: const u8[:], code_out: u8[>..]&, vars_out: u8[>..]&) {
     code_out.clear();
     vars_out.clear();
-    if arch == "arm64" {
-        let codes: const u8[:][3] = [
-            "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
-            "/usr/local/share/qemu/edk2-aarch64-code.fd",
-            "/usr/share/AAVMF/AAVMF_CODE.fd",
-        ];
-        for i in 3 {
-            if file_exists(codes[i]) { code_out.append(codes[i]); break; }
+    let _ = arch;
+    let _ = vm_disk::find_uefi_code(code_out);
+    let dst_v = str(vm_dir, "/vars.fd");
+    if !file_exists(dst_v[..]) {
+        var vars_src: u8[>..] = [];
+        if env("KACT_UEFI_VARS", vars_src) && vars_src.len > 0 && file_exists(vars_src[..]) {
+            var cpa: u8[>..] = [];
+            k3s_admin::push_arg(cpa, vars_src[..]);
+            k3s_admin::push_arg(cpa, dst_v[..]);
+            var so: u8[>..] = []; var se: u8[>..] = [];
+            let _ = k3s_admin::run_bin("/bin/cp", cpa[..], "", so, se, 5000);
         }
-        let vars_src: const u8[:][3] = [
-            "/opt/homebrew/share/qemu/edk2-arm-vars.fd",
-            "/usr/local/share/qemu/edk2-arm-vars.fd",
-            "/usr/share/AAVMF/AAVMF_VARS.fd",
-        ];
-        let dst_v = str(vm_dir, "/vars.fd");
-        if !file_exists(dst_v[..]) {
-            for i in 3 {
-                if file_exists(vars_src[i]) {
-                    var cpa: u8[>..] = [];
-                    k3s_admin::push_arg(cpa, vars_src[i]);
-                    k3s_admin::push_arg(cpa, dst_v[..]);
-                    var so: u8[>..] = []; var se: u8[>..] = [];
-                    let _ = k3s_admin::run_bin("/bin/cp", cpa[..], "", so, se, 5000);
-                    break;
-                }
-            }
-        }
-        if file_exists(dst_v[..]) { vars_out.append(dst_v[..]); }
-    } else {
-        let codes: const u8[:][3] = [
-            "/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
-            "/usr/local/share/qemu/edk2-x86_64-code.fd",
-            "/usr/share/OVMF/OVMF_CODE.fd",
-        ];
-        for i in 3 {
-            if file_exists(codes[i]) { code_out.append(codes[i]); break; }
-        }
-        let vars_src: const u8[:][3] = [
-            "/opt/homebrew/share/qemu/edk2-i386-vars.fd",
-            "/usr/local/share/qemu/edk2-i386-vars.fd",
-            "/usr/share/OVMF/OVMF_VARS.fd",
-        ];
-        let dst_v = str(vm_dir, "/vars.fd");
-        if !file_exists(dst_v[..]) {
-            for i in 3 {
-                if file_exists(vars_src[i]) {
-                    var cpa: u8[>..] = [];
-                    k3s_admin::push_arg(cpa, vars_src[i]);
-                    k3s_admin::push_arg(cpa, dst_v[..]);
-                    var so: u8[>..] = []; var se: u8[>..] = [];
-                    let _ = k3s_admin::run_bin("/bin/cp", cpa[..], "", so, se, 5000);
-                    break;
-                }
-            }
-        }
-        if file_exists(dst_v[..]) { vars_out.append(dst_v[..]); }
     }
+    vars_out.append(dst_v[..]);
 }
 
 // Materialize the 3-Layer Content-Addressed CoW Backing Chain + Detached Cache Volume.
-// Invariant: L0 and L1 are chmod 444 (immutable backing files); L2 is writable CoW overlay;
-// detached cache volume is NEVER wiped once created.
+// 100% Pure-K `kvmm img` (`raw-cow` via APFS clonefile / FICLONE, zero `qemu-img`).
 fn materialize_three_layer_cow(vm_root: const u8[:], spec: const vm_spec_ctx::VmSpec&,
                                dry_run: bool, force_l1: bool, force_l2: bool,
                                l0_out: u8[>..]&, l1_out: u8[>..]&, l2_out: u8[>..]&,
@@ -428,19 +329,19 @@ fn materialize_three_layer_cow(vm_root: const u8[:], spec: const vm_spec_ctx::Vm
     ensure_dir_p(vm_dir[..]);
     ensure_dir_p(cache_dir[..]);
 
-    format(l0_out, tpl_dir[..], "/os-", spec.name[..], "-", hash8(spec.os_layer_hash[..]), ".qcow2");
-    format(l1_out, tpl_dir[..], "/tpl-", spec.name[..], "-", hash8(spec.tools_layer_hash[..]), ".qcow2");
-    format(l2_out, vm_dir[..], "/overlay.qcow2");
+    format(l0_out, tpl_dir[..], "/os-", spec.name[..], "-", hash8(spec.os_layer_hash[..]), ".raw");
+    format(l1_out, tpl_dir[..], "/tpl-", spec.name[..], "-", hash8(spec.tools_layer_hash[..]), ".raw");
+    format(l2_out, vm_dir[..], "/overlay.raw");
 
-    // Layer 0: OS Base (read-only) — real cloudimg download/verify/convert when !dry_run && url is set
+    // Layer 0: OS Base (read-only) — real cloudimg download/verify/import when !dry_run && url is set
     if !file_exists(l0_out[..]) {
         if !dry_run && spec.base_kind[..] == "cloudimg" && spec.base_url.len > 0 {
             var dl_img: u8[>..] = [];
             if !download_cloud_image(vm_root, spec, dl_img, err_out) { return false; }
-            if !qemu_img_convert_and_resize(dl_img[..], l0_out[..], spec.disk_gb, err_out) { return false; }
+            if !vm_disk::import_qcow2(dl_img[..], l0_out[..], spec.disk_gb, err_out) { return false; }
         } else {
-            if !qemu_img_create_base(l0_out[..], spec.disk_gb) {
-                err_out.append("qemu-img failed creating Layer 0 base disk");
+            if !vm_disk::create_raw(l0_out[..], spec.disk_gb, err_out) {
+                if err_out.len == 0 { err_out.append("kvmm img failed creating Layer 0 base raw disk"); }
                 return false;
             }
         }
@@ -453,8 +354,8 @@ fn materialize_three_layer_cow(vm_root: const u8[:], spec: const vm_spec_ctx::Vm
         let _ = delete_file(l1_out[..]);
     }
     if !file_exists(l1_out[..]) {
-        if !qemu_manager::create_cow_overlay(l0_out[..], l1_out[..]) {
-            err_out.append("qemu-img failed creating Layer 1 CoW template");
+        if !vm_disk::clone_cow(l0_out[..], l1_out[..], l0_out[..], err_out) {
+            if err_out.len == 0 { err_out.append("kvmm img failed creating Layer 1 CoW template"); }
             return false;
         }
         chmod_mode("0444", l1_out[..]);
@@ -465,17 +366,19 @@ fn materialize_three_layer_cow(vm_root: const u8[:], spec: const vm_spec_ctx::Vm
         let _ = delete_file(l2_out[..]);
     }
     if !file_exists(l2_out[..]) {
-        if !qemu_manager::create_cow_overlay(l1_out[..], l2_out[..]) {
-            err_out.append("qemu-img failed creating Layer 2 CoW overlay");
+        if !vm_disk::clone_cow(l1_out[..], l2_out[..], l1_out[..], err_out) {
+            if err_out.len == 0 { err_out.append("kvmm img failed creating Layer 2 CoW overlay"); }
             return false;
         }
     }
 
     // Detached Persistent Cache Volume (NEVER wiped on reset or Layer 1 re-bake)
     if spec.cache_volume.len > 0 {
-        format(cache_out, cache_dir[..], "/", spec.cache_volume[..], ".qcow2");
+        format(cache_out, cache_dir[..], "/", spec.cache_volume[..], ".raw");
         if !file_exists(cache_out[..]) {
-            let _ = qemu_img_create_base(cache_out[..], if spec.cache_size_gb > 0 { spec.cache_size_gb } else { 60 });
+            let cgb = if spec.cache_size_gb > 0 { spec.cache_size_gb } else { 60 };
+            var cerr: u8[>..] = [];
+            let _ = vm_disk::create_raw(cache_out[..], cgb, cerr);
         }
     }
     return true;
@@ -689,7 +592,7 @@ fn vm_export_spec_json(base_dir: const u8[:], db: const kboot_orm::Db&, write_di
     var vms: build_store::QemuVmRecord[>..] = [];
     build_store::list_vms(db, vms);
     if vms.len == 0 {
-        out.append("{\"ok\":false,\"error\":\"no registered QEMU VMs to export\"}");
+        out.append("{\"ok\":false,\"error\":\"no registered KVMM VMs to export\"}");
         return 404;
     }
     var kcl: u8[>..] = [];
@@ -749,7 +652,9 @@ fn vm_init_json(base_dir: const u8[:], force: bool, out: u8[>..]&) -> i32 {
         "vm \"linux-arm64-builder\" {\n",
         "  os = \"linux\"\n",
         "  arch = \"arm64\"\n",
-        "  accel = \"hvf\"\n",
+        "  backend = \"kvmm\"\n",
+        "  disk_format = \"raw-cow\"\n",
+        "  accel = \"kvmm-hvf\"\n",
         "  vcpus = 4\n",
         "  ram_mb = 4096\n",
         "  disk_gb = 32\n",
@@ -757,7 +662,7 @@ fn vm_init_json(base_dir: const u8[:], force: bool, out: u8[>..]&) -> i32 {
         "  idle_timeout_sec = 900\n",
         "  ssh_user = \"kact\"\n",
         "  apt_mirror = \"https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports\"\n",
-        "  labels = [\"self-hosted\", \"linux\", \"arm64\", \"hvf\"]\n\n",
+        "  labels = [\"self-hosted\", \"linux\", \"arm64\", \"kvmm\"]\n\n",
         "  base_image {\n",
         "    kind = \"cloudimg\"\n",
         "    url = \"https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img\"\n",
@@ -825,7 +730,7 @@ fn vm_up_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: const u8
         if !materialize_three_layer_cow(vm_root[..], sp, dry_run, false, false, l0, l1, l2, cache_p, merr) {
             out.clear();
             out.append("{\"ok\":false,\"error\":");
-            jesc(out, if merr.len > 0 { merr[..] } else { "qemu-img failed materializing 3-layer CoW chain" });
+            jesc(out, if merr.len > 0 { merr[..] } else { "failed materializing 3-layer CoW chain" });
             out.push('}');
             return 500;
         }
@@ -835,7 +740,12 @@ fn vm_up_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: const u8
         var seed_iso: u8[>..] = [];
         let seed_ok = generate_seed_iso(base_dir, vm_dir[..], sp, ssh_pub[..], seed_iso);
         var uefi_c: u8[>..] = []; var uefi_v: u8[>..] = [];
-        if sp.uefi { resolve_uefi_firmware(sp.arch[..], vm_dir[..], uefi_c, uefi_v); }
+        if sp.os[..] == "windows" { resolve_uefi_firmware(sp.arch[..], vm_dir[..], uefi_c, uefi_v); }
+        var kern_p: u8[>..] = []; var initrd_p: u8[>..] = [];
+        if sp.os[..] != "windows" && !dry_run && file_exists(l2[..]) {
+            var berr: u8[>..] = [];
+            let _ = vm_disk::extract_boot_and_inject_agent(l2[..], str(vm_dir[..], "/boot")[..], kern_p, initrd_p, berr);
+        }
 
         var rec = build_store::QemuVmRecord { .. };
         let existed = build_store::find_vm(db, sp.name[..], rec);
@@ -846,19 +756,25 @@ fn vm_up_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: const u8
         }
         rec.os = sp.os;
         rec.arch = sp.arch;
-        rec.accel = sp.accel;
-        rec.machine = if sp.arch[..] == "arm64" { if sp.os[..] == "windows" { "virt,highmem=on" } else { "virt" } } else { "q35" };
-        rec.cpu = if sp.accel[..] == "hvf" { "host" } else { "max" };
+        rec.backend = if sp.backend[..] == "knix" { "knix" } else if sp.backend[..] == "ssh-remote" { "ssh-remote" } else { "kvmm" };
+        rec.disk_format = "raw-cow";
+        rec.accel = if rec.backend[..] == "knix" { "knix-zero-hv" } else if sp.os[..] == "windows" { "kvmm-hvf" } else if sp.arch[..] == "x64" { "kvmm-tso-x64" } else { "kvmm-hvf" };
+        rec.machine = "kvmm-virt";
+        rec.cpu = "host";
         rec.vcpus = sp.vcpus;
         rec.ram_mb = sp.ram_mb;
-        rec.tpm_enabled = sp.tpm;
+        rec.tpm_enabled = sp.os[..] == "windows" || sp.tpm;
         rec.vm_dir = kboot_ddd::clip(vm_dir[..], 255);
         rec.disk_path = kboot_ddd::clip(l2[..], 255);
         rec.template_path = kboot_ddd::clip(l1[..], 255);
         if key_ok { rec.ssh_key = kboot_ddd::clip(ssh_priv[..], 255); }
         if uefi_c.len > 0 { rec.uefi_code = kboot_ddd::clip(uefi_c[..], 255); }
         if uefi_v.len > 0 { rec.uefi_vars = kboot_ddd::clip(uefi_v[..], 255); }
-        rec.qmp_sock = kboot_ddd::clip(str(vm_dir[..], "/qmp.sock")[..], 255);
+        rec.ctl_sock = kboot_ddd::clip(str(vm_dir[..], "/kvmm.sock")[..], 255);
+        rec.vsock_sock = kboot_ddd::clip(str(vm_dir[..], "/vsock.sock")[..], 255);
+        if kern_p.len > 0 { rec.kernel_path = kboot_ddd::clip(kern_p[..], 255); }
+        if initrd_p.len > 0 { rec.initrd_path = kboot_ddd::clip(initrd_p[..], 255); }
+        rec.x64_compat = sp.x64_compat;
         rec.labels = sp.labels;
         rec.role = sp.role;
         rec.idle_timeout_sec = sp.idle_timeout_sec;
@@ -911,7 +827,7 @@ fn vm_provision_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: c
     var rec = build_store::QemuVmRecord { .. };
     let existed = build_store::find_vm(db, vm_name, rec);
     if existed {
-        qemu_manager::refresh_vm_liveness(db, rec);
+        vm_runtime::refresh_vm_liveness(db, rec);
         if !vm_spec_ctx::can_reset_overlay(rec.active_leases, rec.state[..]) {
             out.append("{\"ok\":false,\"error\":\"cannot re-bake Layer 1 while VM is running or leased\"}");
             return 409;
@@ -954,7 +870,7 @@ fn vm_reset_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: const
         out.append("{\"ok\":false,\"error\":\"VM not found\"}");
         return 404;
     }
-    qemu_manager::refresh_vm_liveness(db, rec);
+    vm_runtime::refresh_vm_liveness(db, rec);
     if !vm_spec_ctx::can_reset_overlay(rec.active_leases, rec.state[..]) {
         out.append("{\"ok\":false,\"error\":\"refused: cannot reset VM overlay while running or leased\"}");
         return 409;
@@ -967,8 +883,8 @@ fn vm_reset_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: const
     if rec.disk_path.len > 0 && file_exists(rec.disk_path[..]) {
         let _ = delete_file(rec.disk_path[..]);
     }
-    if !qemu_manager::create_cow_overlay(rec.template_path[..], rec.disk_path[..]) {
-        out.append("{\"ok\":false,\"error\":\"qemu-img failed recreating Layer 2 CoW overlay\"}");
+    if !vm_runtime::create_cow_overlay(rec.template_path[..], rec.disk_path[..]) {
+        out.append("{\"ok\":false,\"error\":\"failed recreating Layer 2 CoW overlay\"}");
         return 500;
     }
     let elapsed_ms = kboot_ddd::now_ms() - t0;
@@ -1031,30 +947,30 @@ fn vm_box_export_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: 
     meta.push('}');
     let _ = write_file(str(stage[..], "/metadata.json")[..], meta[..]);
 
-    // Flatten Layer 0 + Layer 1 into standalone portable template.qcow2 inside staging dir
-    var qimg: u8[>..] = [];
-    if !env_manager::find_bin("qemu-img", qimg) {
-        out.append("{\"ok\":false,\"error\":\"qemu-img not installed\"}");
-        return 500;
-    }
-    let flat_qcow = str(stage[..], "/template.qcow2");
-    if file_exists(flat_qcow[..]) { let _ = delete_file(flat_qcow[..]); }
-    var cargs: u8[>..] = [];
-    k3s_admin::push_arg(cargs, "convert");
-    k3s_admin::push_arg(cargs, "-O");
-    k3s_admin::push_arg(cargs, "qcow2");
-    k3s_admin::push_arg(cargs, rec.template_path[..]);
-    k3s_admin::push_arg(cargs, flat_qcow[..]);
+    // Flatten Layer 1 template into portable Pure-K raw-cow payload (100% zero qemu-img)
+    let tpl_file = "template.raw";
+    let flat_tpl = str(stage[..], "/", tpl_file);
+    if file_exists(flat_tpl[..]) { let _ = delete_file(flat_tpl[..]); }
     var so: u8[>..] = []; var se: u8[>..] = [];
-    if k3s_admin::run_bin(qimg[..], cargs[..], "", so, se, 60000) != 0 {
-        out.append("{\"ok\":false,\"error\":\"qemu-img convert failed\"}");
+    var cerr: u8[>..] = [];
+    if ends_with(rec.template_path[..], ".raw") {
+        if !vm_disk::clone_cow(rec.template_path[..], flat_tpl[..], "", cerr) {
+            out.append("{\"ok\":false,\"error\":\"kvmm img clone-cow failed\"}");
+            return 500;
+        }
+    } else if !vm_disk::import_qcow2(rec.template_path[..], flat_tpl[..], 0, cerr) {
+        out.append("{\"ok\":false,\"error\":\"kvmm img import-qcow2 failed\"}");
         return 500;
     }
 
-    var qraw: u8[>..] = [];
-    let _ = read_file(flat_qcow[..], qraw);
-    let sha = kact_crypto::sha256_hex(qraw[..]);
-    let _ = write_file(str(stage[..], "/SHA256SUMS")[..], str(sha[..], "  template.qcow2\n")[..]);
+    var sha: u8[>..] = [];
+    if !sha256_file_stream(flat_tpl[..], sha) {
+        var qraw: u8[>..] = [];
+        let _ = read_file(flat_tpl[..], qraw);
+        let shx = kact_crypto::sha256_hex(qraw[..]);
+        sha.append(shx[..]);
+    }
+    let _ = write_file(str(stage[..], "/SHA256SUMS")[..], str(sha[..], "  ", tpl_file, "\n")[..]);
 
     var target_box: u8[>..] = [];
     if out_file.len > 0 { target_box.append(out_file); }
@@ -1074,7 +990,7 @@ fn vm_box_export_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: 
     k3s_admin::push_arg(targs, stage[..]);
     k3s_admin::push_arg(targs, "metadata.json");
     k3s_admin::push_arg(targs, "SHA256SUMS");
-    k3s_admin::push_arg(targs, "template.qcow2");
+    k3s_admin::push_arg(targs, tpl_file);
     so.clear(); se.clear();
     if k3s_admin::run_bin("/usr/bin/tar", targs[..], "", so, se, 60000) != 0 {
         out.append("{\"ok\":false,\"error\":\"tar archive creation failed\"}");
@@ -1110,16 +1026,26 @@ fn vm_box_import_json(box_file: const u8[:], vm_root: const u8[:], db: const kbo
         out.append("{\"ok\":false,\"error\":\"failed extracting kbox archive\"}");
         return 400;
     }
-    var mraw: u8[>..] = []; var sraw: u8[>..] = []; var qraw: u8[>..] = [];
+    var mraw: u8[>..] = []; var sraw: u8[>..] = [];
+    let raw_stage_p = str(stage[..], "/template.raw");
+    let qcow_stage_p = str(stage[..], "/template.qcow2");
+    let is_raw_box = file_exists(raw_stage_p[..]);
+    let src_tpl_p = if is_raw_box { raw_stage_p[..] } else { qcow_stage_p[..] };
     if !read_file(str(stage[..], "/metadata.json")[..], mraw) ||
        !read_file(str(stage[..], "/SHA256SUMS")[..], sraw) ||
-       !read_file(str(stage[..], "/template.qcow2")[..], qraw) {
+       !file_exists(src_tpl_p) {
         out.append("{\"ok\":false,\"error\":\"incomplete kbox archive (missing metadata/SHA256SUMS/template)\"}");
         return 400;
     }
-    let actual_sha = kact_crypto::sha256_hex(qraw[..]);
+    var actual_sha: u8[>..] = [];
+    if !sha256_file_stream(src_tpl_p, actual_sha) {
+        var qraw: u8[>..] = [];
+        let _ = read_file(src_tpl_p, qraw);
+        let shx = kact_crypto::sha256_hex(qraw[..]);
+        actual_sha.append(shx[..]);
+    }
     if find(sraw[..], actual_sha[..]) < 0 {
-        out.append("{\"ok\":false,\"error\":\"SHA-256 verification failed on imported template.qcow2\"}");
+        out.append("{\"ok\":false,\"error\":\"SHA-256 verification failed on imported template\"}");
         return 400;
     }
     var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
@@ -1140,29 +1066,41 @@ fn vm_box_import_json(box_file: const u8[:], vm_root: const u8[:], db: const kbo
     let vm_dir = str(vm_root, "/vms/", vname);
     ensure_dir_p(tpl_dir[..]);
     ensure_dir_p(vm_dir[..]);
-    let dst_tpl = str(tpl_dir[..], "/tpl-", vname, "-", hash8(h1), ".qcow2");
+    let ext = if is_raw_box { ".raw" } else { ".qcow2" };
+    let dst_tpl = str(tpl_dir[..], "/tpl-", vname, "-", hash8(h1), ext);
     if file_exists(dst_tpl[..]) { chmod_mode("0644", dst_tpl[..]); let _ = delete_file(dst_tpl[..]); }
-    let _ = write_file(dst_tpl[..], qraw[..]);
+    if is_raw_box {
+        var cerr: u8[>..] = [];
+        let _ = vm_disk::clone_cow(src_tpl_p, dst_tpl[..], "", cerr);
+    } else {
+        var qraw: u8[>..] = [];
+        let _ = read_file(src_tpl_p, qraw);
+        let _ = write_file(dst_tpl[..], qraw[..]);
+    }
     chmod_mode("0444", dst_tpl[..]);
 
-    let ov = str(vm_dir[..], "/overlay.qcow2");
+    let ov = str(vm_dir[..], "/overlay", ext);
     if file_exists(ov[..]) { let _ = delete_file(ov[..]); }
-    let _ = qemu_manager::create_cow_overlay(dst_tpl[..], ov[..]);
+    let _ = vm_runtime::create_cow_overlay(dst_tpl[..], ov[..]);
 
     var rec = build_store::QemuVmRecord {
         name: kboot_ddd::clip(vname, 63),
         os: kboot_ddd::clip(if os_s.len > 0 { os_s } else { "linux" }, 15),
         arch: kboot_ddd::clip(if arch_s.len > 0 { arch_s } else { "arm64" }, 15),
-        accel: kboot_ddd::clip(if accel_s.len > 0 { accel_s } else { "hvf" }, 15),
+        accel: kboot_ddd::clip(if is_raw_box { "kvmm-hvf" } else if accel_s.len > 0 { accel_s } else { "hvf" }, 15),
         disk_path: kboot_ddd::clip(ov[..], 255),
         ssh_port: alloc_free_ssh_port(db, 10),
-        qmp_sock: kboot_ddd::clip(str(vm_dir[..], "/qmp.sock")[..], 255),
+        qmp_sock: "",
         vm_dir: kboot_ddd::clip(vm_dir[..], 255),
         state: "stopped",
         template_path: kboot_ddd::clip(dst_tpl[..], 255),
         spec_hash: kboot_ddd::clip(sh, 64),
         os_layer_hash: kboot_ddd::clip(h0, 64),
         tools_layer_hash: kboot_ddd::clip(h1, 64),
+        backend: "kvmm",
+        disk_format: "raw-cow",
+        ctl_sock: kboot_ddd::clip(str(vm_dir[..], "/kvmm.sock")[..], 255),
+        vsock_sock: kboot_ddd::clip(str(vm_dir[..], "/vsock.sock")[..], 255),
         ..
     };
     let _ = build_store::upsert_vm(db, rec);
@@ -1175,31 +1113,20 @@ fn vm_box_import_json(box_file: const u8[:], vm_root: const u8[:], db: const kbo
     return 200;
 }
 
-// Inspect backing file chain of a qcow2 via `qemu-img info --backing-chain` and collect all referenced paths.
-fn collect_backing_chain_refs(qimg_bin: const u8[:], path: const u8[:], refs: u8[..255][>..]&) {
+// Inspect backing file chain via Pure-K `kvmm img info` (100% zero qemu-img).
+fn collect_backing_chain_refs(path: const u8[:], refs: u8[..255][>..]&) {
     if path.len == 0 { return; }
     refs.push(kboot_ddd::clip(path, 255));
-    if qimg_bin.len == 0 || !file_exists(path) { return; }
-    var args: u8[>..] = [];
-    k3s_admin::push_arg(args, "info");
-    k3s_admin::push_arg(args, "--backing-chain");
-    k3s_admin::push_arg(args, path);
-    var so: u8[>..] = []; var se: u8[>..] = [];
-    if k3s_admin::run_bin(qimg_bin, args[..], "", so, se, 10000) != 0 { return; }
-    var pos: i64 = 0;
-    while pos < so.len {
-        var end = pos;
-        while end < so.len && so[end] != '\n' { end += 1; }
-        let ln = trim(so[pos..end]);
-        pos = end + 1;
-        if starts_with(ln, "backing file:") {
-            var rest = trim(ln[13..]);
-            let lp = find(rest, " (actual path:");
-            if lp > 0 { rest = trim(rest[..lp]); }
-            if rest.len > 0 { refs.push(kboot_ddd::clip(rest, 255)); }
-        } else if starts_with(ln, "image:") {
-            let rest = trim(ln[6..]);
-            if rest.len > 0 { refs.push(kboot_ddd::clip(rest, 255)); }
+    if !file_exists(path) { return; }
+    var info_j: u8[>..] = [];
+    if vm_disk::info_json(path, info_j) && info_j.len > 0 {
+        var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+        let root, jerr = json::parse(info_j[..], nodes, jbuf);
+        if jerr.len == 0 && root {
+            let bp, _ = json::as_string(json::member(root, "backing"));
+            if bp.len > 0 && bp != path {
+                refs.push(kboot_ddd::clip(bp, 255));
+            }
         }
     }
 }
@@ -1227,19 +1154,21 @@ fn vm_gc_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_root_override:
         return 200;
     }
 
-    var qimg: u8[>..] = [];
-    let _ = env_manager::find_bin("qemu-img", qimg);
     var vms: build_store::QemuVmRecord[>..] = [];
     build_store::list_vms(db, vms);
     var refs: u8[..255][>..] = [];
     for i in vms.len {
-        collect_backing_chain_refs(qimg[..], vms[i].disk_path[..], refs);
-        collect_backing_chain_refs(qimg[..], vms[i].template_path[..], refs);
+        collect_backing_chain_refs(vms[i].disk_path[..], refs);
+        collect_backing_chain_refs(vms[i].template_path[..], refs);
         if vms[i].os_layer_hash.len >= 8 {
+            let l0_raw = str(tpl_dir[..], "/os-", vms[i].name[..], "-", hash8(vms[i].os_layer_hash[..]), ".raw");
+            refs.push(kboot_ddd::clip(l0_raw[..], 255));
             let l0_expect = str(tpl_dir[..], "/os-", vms[i].name[..], "-", hash8(vms[i].os_layer_hash[..]), ".qcow2");
             refs.push(kboot_ddd::clip(l0_expect[..], 255));
         }
         if vms[i].tools_layer_hash.len >= 8 {
+            let l1_raw = str(tpl_dir[..], "/tpl-", vms[i].name[..], "-", hash8(vms[i].tools_layer_hash[..]), ".raw");
+            refs.push(kboot_ddd::clip(l1_raw[..], 255));
             let l1_expect = str(tpl_dir[..], "/tpl-", vms[i].name[..], "-", hash8(vms[i].tools_layer_hash[..]), ".qcow2");
             refs.push(kboot_ddd::clip(l1_expect[..], 255));
         }
@@ -1264,7 +1193,7 @@ fn vm_gc_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_root_override:
         while end < listing.len && listing[end] != '\n' { end += 1; }
         let fname = trim(listing[pos..end]);
         pos = end + 1;
-        if fname.len == 0 || !ends_with(fname, ".qcow2") { continue; }
+        if fname.len == 0 || (!ends_with(fname, ".qcow2") && !ends_with(fname, ".raw")) { continue; }
         if !starts_with(fname, "os-") && !starts_with(fname, "tpl-") { continue; }
         let full_p = str(tpl_dir[..], "/", fname);
         if is_path_referenced(refs[..], full_p[..], fname) {
@@ -1311,20 +1240,20 @@ fn is_safe_wine_cli_cmd(s: const u8[:]) -> bool {
     return true;
 }
 
-// `kact vm init-windows <name> --iso <win11.iso>` — Compliance-preserving Windows 11 VM wizard.
-// Validates user-supplied licensed ISO, probes swtpm/EDK2, fetches official virtio-win.iso,
-// generates autounattend.xml (OpenSSH + VirtIO + WebView2 Runtime bootstrap) + seed.iso, and registers VM.
+// `kact vm init-windows <name> --iso <win11-arm64.iso>` — Compliance-preserving Pure-K KVMM Windows 11 ARM64 wizard.
+// Zero QEMU, zero swtpm: configures Pure-K KVMM HVF + NVMe 1.4 (in-box stornvme.sys) + in-process Pure-K vTPM 2.0 CRB
+// + GOP framebuffer + autounattend.xml (OpenSSH + WebView2 Runtime) + Prism x64 acceptance!
 fn vm_init_windows_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name: const u8[:],
                         iso_path_raw: const u8[:], vm_root_override: const u8[:],
                         dry_run: bool, out: u8[>..]&) -> i32 {
     out.clear();
-    let eff_name = if vm_name.len > 0 { vm_name } else { "win11-x64" };
-    if !qemu_manager::is_safe_vm_name(eff_name) {
+    let eff_name = if vm_name.len > 0 { vm_name } else { "win11-arm64" };
+    if !vm_runtime::is_safe_vm_name(eff_name) {
         out.append("{\"ok\":false,\"error\":\"invalid VM name\"}");
         return 400;
     }
     if iso_path_raw.len == 0 {
-        out.append("{\"ok\":false,\"error\":\"compliance gate: --iso <path-to-licensed-win11.iso> is required (kact never downloads Microsoft Windows ISOs)\",\"hint\":\"Download official Windows 11 ISO from Microsoft and run: kact vm init-windows win11-x64 --iso ~/Downloads/Win11_24H2_x64.iso\"}");
+        out.append("{\"ok\":false,\"error\":\"compliance gate: --iso <path-to-licensed-win11.iso> is required (kact never downloads Microsoft Windows ISOs)\",\"hint\":\"Download official Windows 11 ARM64 ISO from Microsoft and run: kact vm init-windows win11-arm64 --iso ~/Downloads/Win11_24H2_ARM64.iso\"}");
         return 400;
     }
     var iso_exp: u8[>..] = [];
@@ -1339,76 +1268,37 @@ fn vm_init_windows_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name
         return 404;
     }
 
-    var swbin: u8[>..] = [];
-    let has_swtpm = env_manager::find_bin("swtpm", swbin);
-    var qbin: u8[>..] = [];
-    let has_qemu = env_manager::find_bin("qemu-system-x86_64", qbin);
-    var qimg: u8[>..] = [];
-    let has_qimg = env_manager::find_bin("qemu-img", qimg);
+    var kvmm_b: u8[>..] = [];
+    let has_kvmm = vm_disk::find_kvmm_bin(kvmm_b);
 
     var vm_root: u8[>..] = [];
     resolve_vm_root(base_dir, vm_root_override, vm_root);
     let vm_dir = str(vm_root[..], "/vms/", eff_name);
-    let img_dir = str(vm_root[..], "/images");
     var uefi_c: u8[>..] = []; var uefi_v: u8[>..] = [];
     if !dry_run {
         ensure_dir_p(vm_dir[..]);
-        ensure_dir_p(img_dir[..]);
     }
-    resolve_uefi_firmware("x64", vm_dir[..], uefi_c, uefi_v);
-
-    var virtio_url: u8[>..] = [];
-    if !env("KACT_VIRTIO_WIN_URL", virtio_url) || virtio_url.len == 0 {
-        virtio_url.append("https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso");
-    }
-    let virtio_cached = str(img_dir[..], "/virtio-win.iso");
-    var virtio_ready = file_exists(virtio_cached[..]) && stat_size(virtio_cached[..], true) > 0;
-    var virtio_err: u8[>..] = [];
-    if !dry_run && !virtio_ready {
-        var curl_p: u8[>..] = [];
-        if env_manager::find_bin("curl", curl_p) {
-            let vp = str(virtio_cached[..], ".part");
-            var cargs: u8[>..] = [];
-            k3s_admin::push_arg(cargs, "-fSL");
-            k3s_admin::push_arg(cargs, "--retry"); k3s_admin::push_arg(cargs, "2");
-            k3s_admin::push_arg(cargs, "--connect-timeout"); k3s_admin::push_arg(cargs, "20");
-            k3s_admin::push_arg(cargs, "-o"); k3s_admin::push_arg(cargs, vp[..]);
-            k3s_admin::push_arg(cargs, virtio_url[..]);
-            var so: u8[>..] = []; var se: u8[>..] = [];
-            if k3s_admin::run_bin(curl_p[..], cargs[..], "", so, se, 600000) == 0 && file_exists(vp[..]) {
-                var ma: u8[>..] = [];
-                k3s_admin::push_arg(ma, "-f"); k3s_admin::push_arg(ma, vp[..]); k3s_admin::push_arg(ma, virtio_cached[..]);
-                let _ = k3s_admin::run_bin("/bin/mv", ma[..], "", so, se, 10000);
-                virtio_ready = file_exists(virtio_cached[..]);
-            } else {
-                let _ = delete_file(vp[..]);
-                virtio_err.append(trim(se[..]));
-            }
-        } else {
-            virtio_err.append("curl not found for virtio-win.iso download");
-        }
-    }
+    resolve_uefi_firmware("arm64", vm_dir[..], uefi_c, uefi_v);
 
     var ssh_priv: u8[>..] = []; var ssh_pub: u8[>..] = [];
     var seed_iso: u8[>..] = [];
     let unattend_file = str(vm_dir[..], "/autounattend.xml");
-    let disk_p = str(vm_dir[..], "/disk.qcow2");
+    let disk_p = str(vm_dir[..], "/disk.raw");
     var registered = false;
 
     if !dry_run {
         let _ = ensure_vm_ssh_keypair(vm_dir[..], eff_name, ssh_priv, ssh_pub);
-        // Generate autounattend.xml with OpenSSH Server, VirtIO drivers, and WebView2 Runtime bootstrapper.
         var xml: u8[>..] = [];
         format(xml,
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
             "<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n",
             "  <settings pass=\"windowsPE\">\n",
-            "    <component name=\"Microsoft-Windows-Setup\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n",
+            "    <component name=\"Microsoft-Windows-Setup\" processorArchitecture=\"arm64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n",
             "      <UserData><AcceptEula>true</AcceptEula></UserData>\n",
             "    </component>\n",
             "  </settings>\n",
             "  <settings pass=\"oobeSystem\">\n",
-            "    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n",
+            "    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"arm64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n",
             "      <ComputerName>", eff_name, "</ComputerName>\n",
             "      <OOBE><HideEULAPage>true</HideEULAPage><SkipMachineOOBE>true</SkipMachineOOBE><SkipUserOOBE>true</SkipUserOOBE></OOBE>\n",
             "      <FirstLogonCommands>\n",
@@ -1430,26 +1320,19 @@ fn vm_init_windows_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name
         xml.append("      </FirstLogonCommands>\n    </component>\n  </settings>\n</unattend>\n");
         let _ = write_file(unattend_file[..], xml[..]);
 
-        // Stage seed.iso with autounattend.xml
         let stage = str(vm_dir[..], "/.seed-stage");
         ensure_dir_p(stage[..]);
         let _ = write_file(str(stage[..], "/autounattend.xml")[..], xml[..]);
         var dummy_sp = vm_spec_ctx::VmSpec { name: kboot_ddd::clip(eff_name, 63), os: "windows", .. };
         let _ = generate_seed_iso(base_dir, vm_dir[..], dummy_sp, ssh_pub[..], seed_iso);
 
-        // Symlink local licensed ISO and virtio-win.iso into vm_dir so `kact vm start` attaches them automatically
         let dst_iso = str(vm_dir[..], "/install.iso");
         var lna: u8[>..] = []; var so: u8[>..] = []; var se: u8[>..] = [];
         k3s_admin::push_arg(lna, "-sf"); k3s_admin::push_arg(lna, iso_path); k3s_admin::push_arg(lna, dst_iso[..]);
         let _ = k3s_admin::run_bin("/bin/ln", lna[..], "", so, se, 3000);
-        if virtio_ready {
-            let dst_vio = str(vm_dir[..], "/virtio-win.iso");
-            lna.clear();
-            k3s_admin::push_arg(lna, "-sf"); k3s_admin::push_arg(lna, virtio_cached[..]); k3s_admin::push_arg(lna, dst_vio[..]);
-            let _ = k3s_admin::run_bin("/bin/ln", lna[..], "", so, se, 3000);
-        }
-        if !file_exists(disk_p[..]) && has_qimg {
-            let _ = qemu_img_create_base(disk_p[..], 48);
+        if !file_exists(disk_p[..]) && has_kvmm {
+            var cerr: u8[>..] = [];
+            let _ = vm_disk::create_raw(disk_p[..], 48, cerr);
         }
         var rec = build_store::QemuVmRecord { .. };
         let existed = build_store::find_vm(db, eff_name, rec);
@@ -1459,11 +1342,11 @@ fn vm_init_windows_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name
             rec.state = "stopped";
         }
         rec.os = "windows";
-        rec.os_ver = "Windows 11 Pro (local-licensed-iso)";
-        rec.arch = "x64";
-        rec.accel = "tcg";
-        rec.machine = "q35";
-        rec.cpu = "max";
+        rec.os_ver = "Windows 11 Pro ARM64 (KVMM HVF + Prism x64)";
+        rec.arch = "arm64";
+        rec.accel = "kvmm-hvf";
+        rec.machine = "kvmm-virt";
+        rec.cpu = "host";
         rec.vcpus = 4;
         rec.ram_mb = 4096;
         rec.disk_path = kboot_ddd::clip(disk_p[..], 255);
@@ -1471,34 +1354,31 @@ fn vm_init_windows_json(base_dir: const u8[:], db: const kboot_orm::Db&, vm_name
         rec.uefi_vars = kboot_ddd::clip(uefi_v[..], 255);
         rec.tpm_enabled = true;
         rec.ssh_key = kboot_ddd::clip(ssh_priv[..], 255);
-        rec.qmp_sock = kboot_ddd::clip(str(vm_dir[..], "/qmp.sock")[..], 255);
         rec.vm_dir = kboot_ddd::clip(vm_dir[..], 255);
-        rec.labels = "self-hosted,windows,x64,qemu,tcg,inno";
-        rec.role = "Windows 11 x64 Acceptance & Packaging VM";
+        rec.labels = "self-hosted,windows,arm64,x64,kvmm,prism,inno";
+        rec.role = "Windows 11 ARM64 (+ Prism x64) KVMM HVF Acceptance VM";
         rec.idle_timeout_sec = 600;
         rec.vm_mode = "ephemeral";
+        rec.backend = "kvmm";
+        rec.disk_format = "raw-cow";
+        rec.ctl_sock = kboot_ddd::clip(str(vm_dir[..], "/kvmm.sock")[..], 255);
+        rec.vsock_sock = kboot_ddd::clip(str(vm_dir[..], "/vsock.sock")[..], 255);
         registered = !kboot_ddd::is_err(build_store::upsert_vm(db, rec));
     }
 
     out.append("{\"ok\":true,\"name\":"); jesc(out, eff_name);
-    out.append(",\"compliance\":\"local-licensed-iso\",\"dryRun\":"); out.append(if dry_run { "true" } else { "false" });
+    out.append(",\"backend\":\"kvmm\",\"zeroQemu\":true,\"compliance\":\"local-licensed-iso\",\"dryRun\":");
+    out.append(if dry_run { "true" } else { "false" });
     out.append(",\"isoPath\":"); jesc(out, iso_path);
     format(out, ",\"isoFound\":", if iso_exists { "true" } else { "false" },
-           ",\"prereqs\":{\"swtpm\":", if has_swtpm { "true" } else { "false" },
-           ",\"qemuX86_64\":", if has_qemu { "true" } else { "false" },
-           ",\"qemuImg\":", if has_qimg { "true" } else { "false" },
-           ",\"edk2Firmware\":", if uefi_c.len > 0 { "true" } else { "false" },
-           ",\"virtioWinIso\":", if virtio_ready { "true" } else { "false" }, "}");
-    out.append(",\"virtioWinPath\":"); jesc(out, virtio_cached[..]);
-    if virtio_err.len > 0 { out.append(",\"virtioWarning\":"); jesc(out, virtio_err[..]); }
+           ",\"prereqs\":{\"kvmm\":", if has_kvmm { "true" } else { "false" },
+           ",\"inProcessVtpm2\":true,\"nvmePciInbox\":true,\"uefiFirmware\":", if uefi_c.len > 0 { "true" } else { "false" }, "}");
     out.append(",\"autounattend\":"); jesc(out, unattend_file[..]);
     out.append(",\"seedIso\":"); jesc(out, seed_iso[..]);
     out.append(",\"sshKey\":"); jesc(out, ssh_priv[..]);
     format(out, ",\"registered\":", if registered { "true" } else { "false" });
     out.append(",\"installHints\":[");
-    var nh: i32 = 0;
-    if !has_swtpm { out.append("\"brew install swtpm\""); nh += 1; }
-    if !has_qemu || !has_qimg { if nh > 0 { out.push(','); } out.append("\"brew install qemu\""); nh += 1; }
+    if !has_kvmm { out.append("\"make -C ../kvmm all\""); }
     out.append("],\"nextStep\":");
     jesc(out, str("kact vm start ", eff_name, " --ram 4096")[..]);
     out.push('}');
@@ -1554,22 +1434,17 @@ fn vm_verify_win_pe_json(db: const kboot_orm::Db&, artifact_path_raw: const u8[:
             out.append("{\"ok\":false,\"error\":\"specified Linux x64 VM not found\"}");
             return 404;
         }
-        qemu_manager::refresh_vm_liveness(db, v);
-        if v.state[..] != "ready" && v.state[..] != "busy" {
+        vm_runtime::refresh_vm_liveness(db, v);
+        if v.state[..] != "ready" && v.state[..] != "running" && v.state[..] != "busy" {
             out.append("{\"ok\":false,\"error\":\"specified Linux x64 VM is not running; start it first\"}");
             return 409;
         }
         var bn: u8[>..] = [];
         url_basename(artifact_path, bn);
         let rem_art = str("/tmp/kact-pe-", bn[..]);
-        let cp_rc = qemu_manager::vm_cp_exec(db, artifact_path, str(linux_vm_name, ":", rem_art[..])[..], "");
+        let cp_rc = vm_runtime::vm_cp_exec(db, artifact_path, str(linux_vm_name, ":", rem_art[..])[..], "");
         if cp_rc != 0 {
             out.append("{\"ok\":false,\"error\":\"failed copying artifact into Linux VM\"}");
-            return 500;
-        }
-        var ssh_bin: u8[>..] = [];
-        if !env_manager::find_bin("ssh", ssh_bin) {
-            out.append("{\"ok\":false,\"error\":\"ssh binary not found\"}");
             return 500;
         }
         var rscript: u8[>..] = [];
@@ -1585,23 +1460,36 @@ fn vm_verify_win_pe_json(db: const kboot_orm::Db&, artifact_path_raw: const u8[:
         }
         format(rscript, "rm -rf \"$D\" '", rem_art[..], "'");
 
-        var user_b: u8[>..] = [];
-        qemu_manager::default_vm_ssh_user(v, "", user_b);
-        var tgt: u8[>..] = [];
-        if user_b.len > 0 { format(tgt, user_b[..], "@127.0.0.1"); } else { tgt.append("127.0.0.1"); }
-        var port_s: u8[>..] = []; format(port_s, v.ssh_port);
-        var sargs: u8[>..] = [];
-        k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "BatchMode=yes");
-        k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "StrictHostKeyChecking=no");
-        k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "UserKnownHostsFile=/dev/null");
-        k3s_admin::push_arg(sargs, "-p"); k3s_admin::push_arg(sargs, port_s[..]);
-        if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
-            k3s_admin::push_arg(sargs, "-i"); k3s_admin::push_arg(sargs, v.ssh_key[..]);
-        }
-        k3s_admin::push_arg(sargs, tgt[..]);
-        k3s_admin::push_arg(sargs, rscript[..]);
         var so: u8[>..] = []; var se: u8[>..] = [];
-        let rc = k3s_admin::run_bin(ssh_bin[..], sargs[..], "", so, se, 120000);
+        var rc: i32 = 1;
+        if v.backend[..] == "kvmm" {
+            var vsock_p: u8[>..] = [];
+            vm_runtime::effective_vsock_sock(v, vsock_p);
+            var verr: u8[>..] = [];
+            let _ = kvmm_vsock_client::exec_cmd(vsock_p[..], rscript[..], "", 120000, rc, so, se, verr);
+        } else {
+            var ssh_bin: u8[>..] = [];
+            if !env_manager::find_bin("ssh", ssh_bin) {
+                out.append("{\"ok\":false,\"error\":\"ssh binary not found\"}");
+                return 500;
+            }
+            var user_b: u8[>..] = [];
+            vm_runtime::default_vm_ssh_user(v, "", user_b);
+            var tgt: u8[>..] = [];
+            if user_b.len > 0 { format(tgt, user_b[..], "@127.0.0.1"); } else { tgt.append("127.0.0.1"); }
+            var port_s: u8[>..] = []; format(port_s, v.ssh_port);
+            var sargs: u8[>..] = [];
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "BatchMode=yes");
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "StrictHostKeyChecking=no");
+            k3s_admin::push_arg(sargs, "-o"); k3s_admin::push_arg(sargs, "UserKnownHostsFile=/dev/null");
+            k3s_admin::push_arg(sargs, "-p"); k3s_admin::push_arg(sargs, port_s[..]);
+            if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
+                k3s_admin::push_arg(sargs, "-i"); k3s_admin::push_arg(sargs, v.ssh_key[..]);
+            }
+            k3s_admin::push_arg(sargs, tgt[..]);
+            k3s_admin::push_arg(sargs, rscript[..]);
+            rc = k3s_admin::run_bin(ssh_bin[..], sargs[..], "", so, se, 120000);
+        }
         let zero_crt = find(so[..], "BAD_CRT=0") >= 0;
         format(out, "{\"ok\":", if rc == 0 && zero_crt { "true" } else { "false" },
                ",\"tier\":\"tier1-cross-precheck\",\"disclaimer\":\"Tier-1 cross-platform PE pre-check inside Linux VM (distinct from native Windows GUI acceptance)\",\"executorVm\":");

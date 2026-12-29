@@ -94,6 +94,31 @@ static void evaluate_admission(const HostBudgetPolicy *pol, const HostSnapshot *
     out->reason_code = 0;
 }
 
+// Exact C translation of src/domain/resource_budget_ctx.k adaptive host policy helpers
+static int64_t reserve_host_ram_for_total(int64_t total_ram_mb) {
+    if (total_ram_mb <= 8192) return 2048;
+    if (total_ram_mb <= 16384) return 3072;
+    if (total_ram_mb <= 24576) return 4096;
+    if (total_ram_mb <= 32768) return 6144;
+    return 8192;
+}
+
+static int64_t max_guest_ram_for_total(int64_t total_ram_mb) {
+    if (total_ram_mb <= 8192) return total_ram_mb - 2048;
+    if (total_ram_mb <= 16384) return total_ram_mb - 6144;
+    if (total_ram_mb <= 24576) return total_ram_mb - 8192;
+    return total_ram_mb - 12288;
+}
+
+static int64_t autofit_vm_ram_mb(int64_t requested_mb, int64_t headroom_mb, int64_t guest_left_mb) {
+    int64_t cap = requested_mb;
+    if (headroom_mb < cap) cap = headroom_mb;
+    if (guest_left_mb < cap) cap = guest_left_mb;
+    int64_t aligned = (cap / 256) * 256;
+    if (aligned < 512) return 0;
+    return aligned;
+}
+
 // Exact C translation of src/domain/resource_budget_ctx.k:105-115
 static int32_t compute_safe_vm_concurrency(const HostBudgetPolicy *pol, int32_t requested, int64_t avg_vm_ram_mb) {
     int32_t eff = requested;
@@ -173,4 +198,19 @@ void harness(void) {
     int32_t safe_c = compute_safe_vm_concurrency(&pol, req_c, vm_mb);
     __CPROVER_assert(safe_c >= 1 && safe_c <= pol.max_parallel_vms,
                      "R5: safe VM concurrency bounded in [1, max_parallel_vms]");
+
+    // R6: Adaptive host RAM policy never starves 8-16 GiB hosts or overflows up to 512 GiB
+    int64_t host_ram = 4096 + (int64_t)(nondet_u32() % 520193u);
+    int64_t ad_res = reserve_host_ram_for_total(host_ram);
+    int64_t ad_gst = max_guest_ram_for_total(host_ram);
+    __CPROVER_assert(ad_res >= 2048 && ad_res <= 8192 && ad_res < host_ram && ad_gst >= 2048 && ad_gst < host_ram,
+                     "R6: adaptive host reserve and guest ceiling strictly bounded below host RAM");
+
+    // R7: Autofit RAM never exceeds requested, headroom, or guest budget
+    int64_t af_req = 256 + (int64_t)(nondet_u32() % 65281u);
+    int64_t af_hd = (int64_t)(nondet_u32() % 524289u);
+    int64_t af_gl = (int64_t)(nondet_u32() % 524289u);
+    int64_t af_out = autofit_vm_ram_mb(af_req, af_hd, af_gl);
+    __CPROVER_assert(af_out == 0 || (af_out >= 512 && af_out <= af_req && af_out <= af_hd && af_out <= af_gl),
+                     "R7: autofit RAM bounded and safe");
 }

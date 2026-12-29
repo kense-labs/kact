@@ -186,12 +186,15 @@ jobs:
 
 host {
     data_dir = "${env.KACT_DATA_DIR}"          # 例: /Volumes/<nvme>/kact-data
-    vm_root  = "${env.KACT_VM_ROOT}"           # 兼容导入现有 /Volumes/<nvme>/kact-vms
-    reserve_host_ram_mb = 7168                 # 为 macOS + 桌面常驻保留 7 GiB
-    max_guest_ram_mb    = 13312                # 32 GiB 宿主机下最多并发 2 台 6 GiB VM
+    vm_root  = "${env.KACT_VM_ROOT}"           # 兼容只读迁移既有 /Volumes/<nvme>/kact-vms
+    # 以下参数默认由 resource_budget_ctx::policy_for_host 按宿主机物理内存自动标定
+    # （16 GiB 机自动保留 3 GiB / 默认单机 2 GiB / 4 并发；32 GiB 机保留 6 GiB / 单机 4 GiB；64+ GiB 自动扩容）
+    # 仅需手工覆写时才取消注释或设置 KACT_RESERVE_RAM_MB 等环境变量：
+    reserve_host_ram_mb = 3072                 # 示例（16 GiB 机）；32 GiB 机自动为 6144
+    max_guest_ram_mb    = 10240                # 示例（16 GiB 机）；32 GiB 机自动为 20480
     max_parallel_native = 1                    # 本机 Native 编译槽位上限
-    swap_pressure_pause_mb = 4096              # Swap 超 4 GiB 时暂停新派发重型任务
-    min_free_disk_gb = 30                      # 外置卷低于 30 GiB 拒绝启动新构建
+    swap_pressure_pause_mb = 6144              # Swap 超阈值时暂停新派发重型任务
+    min_free_disk_gb = 15                      # 低于磁盘红线拒绝启动新构建
 }
 
 cache_pool "shared-toolchains" {
@@ -227,92 +230,60 @@ runner "macos-local" {
     env_probe = ["xcrun metal --version", "arch -x86_64 /usr/bin/true"]
 }
 
-# ---- 2. 本地虚拟化 Linux ARM64 (HVF 主力编译与交叉编译机) ----
+# ---- 2. 纯 K KVMM Linux ARM64 (Apple Silicon 原生 HVF 主力机) ----
 vm "krun-arm64" {
     os = "linux"
     arch = "arm64"
-    accel = "hvf"
-    machine = "virt"
-    cpu = "host"
+    backend = "kvmm"
+    accel = "kvmm-hvf"
     vcpus = 4
-    ram_mb = 6144
-    disk = "${host.vm_root}/krun-arm64/disk.qcow2"
+    ram_mb = 4096                              # 16 GiB 宿主机默认自动取 2048，或使用 --ram auto
+    disk = "${host.vm_root}/krun-arm64/disk.raw"
     disk_mode = "persistent"
-    cache_disk = "${host.data_dir}/caches/cargo-xwin-cache.qcow2"
-    uefi_code = "/opt/homebrew/share/vm/edk2-aarch64-code.fd"
-    uefi_vars = "${host.vm_root}/krun-arm64/vars.fd"
-    ssh_port = 22464
-    ssh_key = "${host.vm_root}/krun-arm64/id_ed25519"
-    qmp_sock = "${host.vm_root}/krun-arm64/qmp.sock"
+    cache_disk = "${host.data_dir}/caches/cargo-xwin-cache.raw"
+    ctl_sock = "${host.vm_root}/krun-arm64/kvmm.sock"
+    vsock_sock = "${host.vm_root}/krun-arm64/vsock.sock"
     auto_start = true
     idle_shutdown_sec = 900
-    labels = ["self-hosted", "linux", "arm64", "vm", "hvf", "cross-linux-x64", "cross-windows-msvc"]
+    labels = ["self-hosted", "linux", "arm64", "vm", "hvf", "kvmm", "cross-linux-x64", "cross-windows-msvc"]
 }
 
-# ---- 3. 本地虚拟化 Linux x64 (TCG 轻量打包与原生冒烟机) ----
+# ---- 3. 纯 K KVMM Linux x64 (硬件 TSO + 自动 binfmt_misc，零 QEMU / 零 TCG) ----
 vm "krun-amd64" {
     os = "linux"
     arch = "x64"
-    accel = "tcg"
-    machine = "q35"
-    cpu = "max"
+    backend = "kvmm"
+    accel = "kvmm-tso-x64"                     # Apple Silicon 硬件 ACTLR_EL1.EnTSO=1 + FEX/Box64/纯K kx86
+    x64_compat = "auto"                        # auto | fex | box64 | kx86 | none
     vcpus = 4
-    ram_mb = 4096
-    disk = "${host.vm_root}/krun-amd64/disk.qcow2"
-    disk_mode = "ephemeral_cow"                # 每次任务基于模板创建 CoW 盘，保证纯净
-    base_template = "${host.data_dir}/templates/ubuntu-2404-amd64-pkg.qcow2"
-    ssh_port = 22864
-    ssh_key = "${host.vm_root}/krun-amd64/id_ed25519"
-    qmp_sock = "${host.vm_root}/krun-amd64/qmp.sock"
+    ram_mb = 2048
+    disk = "${host.vm_root}/krun-amd64/disk.raw"
+    disk_mode = "ephemeral_cow"                # APFS clonefile / FICLONE <10ms 零拷贝重置
+    ctl_sock = "${host.vm_root}/krun-amd64/kvmm.sock"
+    vsock_sock = "${host.vm_root}/krun-amd64/vsock.sock"
     auto_start = true
     idle_shutdown_sec = 300
-    labels = ["self-hosted", "linux", "x64", "vm", "tcg"]
+    labels = ["self-hosted", "linux", "x64", "vm", "kvmm", "tso"]
 }
 
-# ---- 4. 本地虚拟化 Windows ARM64 ----
+# ---- 4. 纯 K KVMM Windows 11 ARM64 + Prism x64 (原生 HVF + 进程内 vTPM 2.0) ----
 vm "win-arm64" {
     os = "windows"
     arch = "arm64"
-    accel = "tcg"                              # 经 HVF 探针验证通过后可手动切为 "hvf_experimental"
-    machine = "virt,highmem=on"
-    cpu = "max"
+    backend = "kvmm"
+    accel = "kvmm-hvf"                         # 原生 HVF + 纯 K NVMe 1.4 + 进程内 vTPM 2.0 CRB（零 swtpm）
     vcpus = 4
-    ram_mb = 6144
+    ram_mb = 4096
     tpm = true
-    disk = "${host.vm_root}/win-ARM64/disk.qcow2"
+    disk = "${host.vm_root}/win-ARM64/disk.raw"
     disk_mode = "ephemeral_cow"
-    uefi_code = "/opt/homebrew/share/vm/edk2-aarch64-code.fd"
+    uefi_code = "~/.kact/firmware/AAVMF_CODE.fd"
     uefi_vars = "${host.vm_root}/win-ARM64/vars.fd"
-    ssh_port = 22564
-    ssh_key = "${host.vm_root}/win-ARM64/id_ed25519"
-    qmp_sock = "${host.vm_root}/win-ARM64/qmp.sock"
-    transport = "ssh_ps"                       # 默认自动 SSH+PowerShell，可选 "fat32_usb" 隔离回退
+    ctl_sock = "${host.vm_root}/win-ARM64/kvmm.sock"
     auto_start = true
     idle_shutdown_sec = 300
-    labels = ["self-hosted", "windows", "arm64", "vm", "inno"]
+    labels = ["self-hosted", "windows", "arm64", "x64", "vm", "kvmm", "prism", "inno"]
 }
-
-# ---- 5. 本地虚拟化 Windows x64 ----
-vm "win-x64" {
-    os = "windows"
-    arch = "x64"
-    accel = "tcg"
-    machine = "q35"
-    cpu = "max"
-    vcpus = 4
-    ram_mb = 6144
-    tpm = true
-    disk = "${host.vm_root}/win-x64/disk.qcow2"
-    disk_mode = "ephemeral_cow"
-    uefi_code = "/opt/homebrew/share/vm/edk2-x86_64-code.fd"
-    uefi_vars = "${host.vm_root}/win-x64/vars.fd"
-    ssh_port = 22964
-    ssh_key = "${host.vm_root}/win-x64/id_ed25519"
-    qmp_sock = "${host.vm_root}/win-x64/qmp.sock"
-    transport = "ssh_ps"
-    auto_start = true
-    idle_shutdown_sec = 300
-    labels = ["self-hosted", "windows", "x64", "vm", "tcg", "inno"]
 }
 
 # ---- 6. 交叉编译路由表（供单 Job 矩阵模式与 UI 卡片展示加速路径） ----

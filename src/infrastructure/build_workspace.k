@@ -12,7 +12,8 @@ import kboot_orm;
 import src.domain.runner_match_ctx;
 import .build_store;
 import .host_metrics;
-import .qemu_manager;
+import .vm_runtime;
+import .vm_disk;
 import .github_release;
 import .k3s_admin;
 
@@ -213,19 +214,36 @@ fn query_runners_json(db: const kboot_orm::Db&, base_dir: const u8[:], out: u8[>
            ",\"vcpus\":", tel.cpu_cores, ",\"ramMb\":", tel.total_ram_mb,
            ",\"state\":\"ready\",\"healthy\":true,\"activeLeases\":0,\"labels\":\"self-hosted,macos,arm64,x64,native,rosetta,codesign\"}");
 
-    // 2. Imported QEMU VM Runners
+    // 1b. Zero-HV Knix Linux ARM64 Sandbox Runner (sub-20ms, zero Hypervisor RAM overhead)
+    var knix_p: u8[>..] = [];
+    if vm_disk::find_knix_bin(knix_p) {
+        format(out, ",{\"id\":\"knix-arm64\",\"kind\":\"knix_sandbox\",\"backend\":\"knix\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"knix-zero-hv\",\"accelRank\":",
+               runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_KNIX_ZEROHV),
+               ",\"vcpus\":", tel.cpu_cores, ",\"ramMb\":0,\"state\":\"ready\",\"healthy\":true,\"activeLeases\":0,\"labels\":\"self-hosted,linux,arm64,knix,zero-hv\"}");
+    }
+
+    // 2. Registered Pure-K MicroVM / Sandbox / Remote SSH Runners (100% Zero-QEMU)
     var vms: build_store::QemuVmRecord[>..] = [];
     build_store::list_vms(db, vms);
     for i in vms.len {
-        qemu_manager::refresh_vm_liveness(db, vms[i]);
-        let rk = if vms[i].accel[..] == "hvf" {
-            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_HVF)
+        vm_runtime::refresh_vm_liveness(db, vms[i]);
+        let is_kvmm = vms[i].backend[..] == "kvmm";
+        let rk = if vms[i].backend[..] == "knix" {
+            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_KNIX_ZEROHV)
+        } else if is_kvmm && (vms[i].accel[..] == "kvmm-tso-x64" || vms[i].arch[..] == "x64") {
+            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_KVMM_TSO_X64)
+        } else if is_kvmm {
+            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_KVMM_HVF)
+        } else if vms[i].backend[..] == "ssh-remote" {
+            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_SSH)
         } else {
-            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_TCG)
+            runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_FALLBACK)
         };
         let healthy = vms[i].state[..] != "error";
         out.append(",{\"id\":"); jesc(out, vms[i].name[..]);
-        out.append(",\"kind\":\"qemu_vm\",\"os\":"); jesc(out, vms[i].os[..]);
+        out.append(",\"kind\":"); jesc(out, if is_kvmm { "kvmm_vm" } else if vms[i].backend[..] == "knix" { "knix_sandbox" } else { "ssh_remote" });
+        out.append(",\"backend\":"); jesc(out, vms[i].backend[..]);
+        out.append(",\"os\":"); jesc(out, vms[i].os[..]);
         out.append(",\"arch\":"); jesc(out, vms[i].arch[..]);
         out.append(",\"accel\":"); jesc(out, vms[i].accel[..]);
         format(out, ",\"accelRank\":", rk, ",\"vcpus\":", vms[i].vcpus, ",\"ramMb\":", vms[i].ram_mb);

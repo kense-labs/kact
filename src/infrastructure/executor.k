@@ -12,7 +12,9 @@ import kboot_orm;
 import src.domain.runner_match_ctx;
 import .build_store;
 import .ssh_runners;
-import .qemu_manager;
+import .vm_runtime;
+import .kvmm_vsock_client;
+import .vm_disk;
 import .k3s_admin;
 import .process_guard;
 
@@ -173,8 +175,8 @@ fn has_localhost_ssh_alias(ssh_bin: const u8[:], vm_name: const u8[:]) -> bool {
     return find(so[..], "hostname 127.0.0.1\n") >= 0;
 }
 
-// Step-level SSH Executor for QEMU VMs (127.0.0.1:<port> or safe localhost SSH alias) — zero remote kact binary required!
-fn exec_qemu_ssh_step(db: const kboot_orm::Db&, v: const build_store::QemuVmRecord&, req: const ExecStepReq&, res: ExecStepRes&) {
+// Step-level SSH Executor for remote SSH VMs — zero remote kact binary required!
+fn exec_ssh_vm_step(db: const kboot_orm::Db&, v: const build_store::QemuVmRecord&, req: const ExecStepReq&, res: ExecStepRes&) {
     var ssh_bin: u8[>..] = [];
     if !ssh_runners::discover_tool("ssh", ssh_bin) {
         res = ExecStepRes { exit_code: -1, err_msg: "ssh binary not found on host", .. };
@@ -202,7 +204,7 @@ fn exec_qemu_ssh_step(db: const kboot_orm::Db&, v: const build_store::QemuVmReco
             k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=accept-new");
         }
         var u_b: u8[>..] = [];
-        qemu_manager::default_vm_ssh_user(v, "", u_b);
+        vm_runtime::default_vm_ssh_user(v, "", u_b);
         var tgt_b: u8[>..] = [];
         if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
         k3s_admin::push_arg(argv, tgt_b[..]);
@@ -220,6 +222,32 @@ fn exec_qemu_ssh_step(db: const kboot_orm::Db&, v: const build_store::QemuVmReco
     run_streaming_argv(db, req, argv[..], "", res);
 }
 
+// Pure-K Hybrid-Vsock Step Executor for KVMM MicroVMs (zero OpenSSH, zero TCP port forwards!)
+fn exec_kvmm_vsock_step(db: const kboot_orm::Db&, v: const build_store::QemuVmRecord&, req: const ExecStepReq&, res: ExecStepRes&) {
+    res = ExecStepRes { .. };
+    let t0 = kboot_ddd::now_ms();
+    var vsock_p: u8[>..] = [];
+    vm_runtime::effective_vsock_sock(v, vsock_p);
+    var ec: i32 = -1;
+    var so: u8[>..] = []; var se: u8[>..] = []; var err: u8[>..] = [];
+    let tmo_ms: i32 = if req.timeout_sec > 0 && req.timeout_sec < 3600 { req.timeout_sec * 1000 } else { 1800000 };
+    let ok = kvmm_vsock_client::exec_cmd(vsock_p[..], req.script[..], "", tmo_ms, ec, so, se, err);
+    if !ok {
+        res.exit_code = -1;
+        res.err_msg = kboot_ddd::clip(err[..], 255);
+        res.duration_ms = kboot_ddd::now_ms() - t0;
+        build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", res.err_msg[..]);
+        return;
+    }
+    var ocarry: u8[>..] = []; var ecarry: u8[>..] = [];
+    flush_stream_lines(db, req.run_id, req.job_key[..], req.step_name[..], false, ocarry, so[..]);
+    flush_stream_lines(db, req.run_id, req.job_key[..], req.step_name[..], true, ecarry, se[..]);
+    if ocarry.len > 0 { build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "info", ocarry[..]); }
+    if ecarry.len > 0 { build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", ecarry[..]); }
+    res.exit_code = ec;
+    res.duration_ms = kboot_ddd::now_ms() - t0;
+}
+
 // Spawn one step as a non-blocking OS child process handle (for multiplexed parallel wave execution).
 fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
                      out_h: i64&, out_leased_vm: u8[>..]&, out_err: u8[>..]&) -> bool {
@@ -229,59 +257,72 @@ fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
 
     var argv: u8[>..] = [];
     var cwd_dir: u8[>..] = [];
-    if req.runner_kind == runner_match_ctx::KIND_QEMU_VM {
+    if req.runner_kind == runner_match_ctx::KIND_KVMM_VM || req.runner_kind == runner_match_ctx::KIND_SSH_REMOTE {
         var v = build_store::QemuVmRecord { .. };
         if !build_store::find_vm(db, req.runner_id[..], v) {
-            out_err.append("target QEMU VM not registered");
+            out_err.append("target VM not registered");
             return false;
         }
         var start_out: u8[>..] = [];
-        let sc = qemu_manager::start_vm_opts(db, v.name[..], 0, true, 120, start_out);
+        let sc = vm_runtime::start_vm_opts(db, v.name[..], 0, true, 120, start_out);
         if sc != 200 {
             out_err.append(start_out[..]);
             return false;
         }
-        var ssh_bin: u8[>..] = [];
-        if !ssh_runners::discover_tool("ssh", ssh_bin) {
-            out_err.append("ssh binary not found on host");
-            return false;
-        }
-        if qemu_manager::acquire_vm_lease(db, v.name[..]) {
+        if vm_runtime::acquire_vm_lease(db, v.name[..]) {
             out_leased_vm.append(v.name[..]);
         }
-        k3s_admin::push_arg(argv, ssh_bin[..]);
-        k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "BatchMode=yes");
-        k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "ConnectTimeout=30");
-        k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "ClearAllForwardings=yes");
-        if has_localhost_ssh_alias(ssh_bin[..], v.name[..]) {
+        if vm_runtime::is_kvmm_backend(v) {
+            let self_argv = args();
+            let self_bin = if self_argv.len > 0 { self_argv[0] } else { "kact" };
+            k3s_admin::push_arg(argv, self_bin);
+            k3s_admin::push_arg(argv, "vm");
+            k3s_admin::push_arg(argv, "exec");
             k3s_admin::push_arg(argv, v.name[..]);
+            k3s_admin::push_arg(argv, "--");
+            k3s_admin::push_arg(argv, req.script[..]);
+            argv.push(0);
         } else {
-            var port_s: u8[>..] = []; format(port_s, v.ssh_port);
-            k3s_admin::push_arg(argv, "-p"); k3s_admin::push_arg(argv, port_s[..]);
-            if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
-                k3s_admin::push_arg(argv, "-i"); k3s_admin::push_arg(argv, v.ssh_key[..]);
+            var ssh_bin: u8[>..] = [];
+            if !ssh_runners::discover_tool("ssh", ssh_bin) {
+                if out_leased_vm.len > 0 { let _ = vm_runtime::release_vm_lease(db, out_leased_vm[..]); out_leased_vm.clear(); }
+                out_err.append("ssh binary not found on host");
+                return false;
             }
-            let kh = str(v.vm_dir[..], "/known_hosts");
-            if v.vm_dir.len > 0 && file_exists(kh[..]) {
-                k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=yes");
-                k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, str("UserKnownHostsFile=", kh[..])[..]);
+            k3s_admin::push_arg(argv, ssh_bin[..]);
+            k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "BatchMode=yes");
+            k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "ConnectTimeout=30");
+            k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "ClearAllForwardings=yes");
+            if has_localhost_ssh_alias(ssh_bin[..], v.name[..]) {
+                k3s_admin::push_arg(argv, v.name[..]);
             } else {
-                k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=accept-new");
+                var port_s: u8[>..] = []; format(port_s, v.ssh_port);
+                k3s_admin::push_arg(argv, "-p"); k3s_admin::push_arg(argv, port_s[..]);
+                if v.ssh_key.len > 0 && file_exists(v.ssh_key[..]) {
+                    k3s_admin::push_arg(argv, "-i"); k3s_admin::push_arg(argv, v.ssh_key[..]);
+                }
+                let kh = str(v.vm_dir[..], "/known_hosts");
+                if v.vm_dir.len > 0 && file_exists(kh[..]) {
+                    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=yes");
+                    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, str("UserKnownHostsFile=", kh[..])[..]);
+                } else {
+                    k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=accept-new");
+                }
+                var u_b: u8[>..] = [];
+                vm_runtime::default_vm_ssh_user(v, "", u_b);
+                var tgt_b: u8[>..] = [];
+                if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
+                k3s_admin::push_arg(argv, tgt_b[..]);
             }
-            var u_b: u8[>..] = [];
-            qemu_manager::default_vm_ssh_user(v, "", u_b);
-            var tgt_b: u8[>..] = [];
-            if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
-            k3s_admin::push_arg(argv, tgt_b[..]);
+            var remote_cmd: u8[>..] = [];
+            if v.os[..] == "windows" {
+                ssh_runners::format_ps_encoded_cmd(req.script[..], remote_cmd);
+            } else {
+                remote_cmd.append(req.script[..]);
+            }
+            k3s_admin::push_arg(argv, remote_cmd[..]);
+            argv.push(0);
         }
-        var remote_cmd: u8[>..] = [];
-        if v.os[..] == "windows" {
-            ssh_runners::format_ps_encoded_cmd(req.script[..], remote_cmd);
-        } else {
-            remote_cmd.append(req.script[..]);
-        }
-        k3s_admin::push_arg(argv, remote_cmd[..]);
-        argv.push(0);
     } else {
         k3s_admin::push_arg(argv, if req.shell[..] == "sh" { "/bin/sh" } else { "/bin/bash" });
         k3s_admin::push_arg(argv, "-c");
@@ -295,7 +336,7 @@ fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
     let h = proc_spawn_ex(argv[..], cwd_dir[..], env_buf[..], true, "", true, true);
     if h < 0 {
         if out_leased_vm.len > 0 {
-            let _ = qemu_manager::release_vm_lease(db, out_leased_vm[..]);
+            let _ = vm_runtime::release_vm_lease(db, out_leased_vm[..]);
             out_leased_vm.clear();
         }
         out_err.append("failed spawning executor process");
@@ -305,17 +346,34 @@ fn spawn_step_handle(db: const kboot_orm::Db&, req: const ExecStepReq&,
     return true;
 }
 
-// Strictly allowlisted read-only SSH smoke check against an ALREADY running QEMU VM (never cold-starts/mutates VM).
+// Strictly allowlisted read-only smoke check against an ALREADY running VM (Hybrid-Vsock for KVMM, SSH for legacy QEMU).
 fn exec_vm_readonly_smoke_json(db: const kboot_orm::Db&, vm_name: const u8[:], out: u8[>..]&) -> i32 {
     var v = build_store::QemuVmRecord { .. };
     if !build_store::find_vm(db, vm_name, v) {
         out.append("{\"ok\":false,\"error\":\"VM not found\"}");
         return 404;
     }
-    qemu_manager::refresh_vm_liveness(db, v);
-    if v.state[..] != "ready" && v.state[..] != "busy" {
+    vm_runtime::refresh_vm_liveness(db, v);
+    if v.state[..] != "ready" && v.state[..] != "busy" && v.state[..] != "running" {
         out.append("{\"ok\":false,\"error\":\"VM is not currently running (refusing cold boot for read-only smoke)\"}");
         return 409;
+    }
+    if vm_runtime::is_kvmm_backend(v) {
+        let leased = vm_runtime::acquire_vm_lease(db, v.name[..]);
+        let t0 = kboot_ddd::now_ms();
+        var vsock_p: u8[>..] = [];
+        vm_runtime::effective_vsock_sock(v, vsock_p);
+        var rc: i32 = -1;
+        var so: u8[>..] = []; var se: u8[>..] = []; var err: u8[>..] = [];
+        let ok = kvmm_vsock_client::exec_cmd(vsock_p[..], "uname -sm && whoami", "", 10000, rc, so, se, err);
+        let dur = kboot_ddd::now_ms() - t0;
+        if leased { let _ = vm_runtime::release_vm_lease(db, v.name[..]); }
+        out.append("{\"ok\":"); out.append(if ok && rc == 0 { "true" } else { "false" });
+        out.append(",\"backend\":\"kvmm\",\"name\":"); json::format_string(out, v.name[..]);
+        format(out, ",\"exitCode\":", rc, ",\"durationMs\":", dur, ",\"output\":");
+        json::format_string(out, trim(if so.len > 0 { so[..] } else if se.len > 0 { se[..] } else { err[..] }));
+        out.push('}');
+        return 200;
     }
     var ssh_bin: u8[>..] = [];
     if !ssh_runners::discover_tool("ssh", ssh_bin) {
@@ -337,7 +395,7 @@ fn exec_vm_readonly_smoke_json(db: const kboot_orm::Db&, vm_name: const u8[:], o
         }
         k3s_admin::push_arg(argv, "-o"); k3s_admin::push_arg(argv, "StrictHostKeyChecking=no");
         var u_b: u8[>..] = [];
-        qemu_manager::default_vm_ssh_user(v, "", u_b);
+        vm_runtime::default_vm_ssh_user(v, "", u_b);
         var tgt_b: u8[>..] = [];
         if u_b.len > 0 { format(tgt_b, u_b[..], "@127.0.0.1"); } else { tgt_b.append("127.0.0.1"); }
         k3s_admin::push_arg(argv, tgt_b[..]);
@@ -350,12 +408,12 @@ fn exec_vm_readonly_smoke_json(db: const kboot_orm::Db&, vm_name: const u8[:], o
         k3s_admin::push_arg(argv, "uname -sm && whoami");
     }
 
-    let leased = qemu_manager::acquire_vm_lease(db, v.name[..]);
+    let leased = vm_runtime::acquire_vm_lease(db, v.name[..]);
     let t0 = kboot_ddd::now_ms();
     var so: u8[>..] = []; var se: u8[>..] = [];
     let rc = k3s_admin::run_bin(ssh_bin[..], argv[..], "", so, se, if is_tcg { 30000 } else { 10000 });
     let dur = kboot_ddd::now_ms() - t0;
-    if leased { let _ = qemu_manager::release_vm_lease(db, v.name[..]); }
+    if leased { let _ = vm_runtime::release_vm_lease(db, v.name[..]); }
 
     out.append("{\"ok\":"); out.append(if rc == 0 { "true" } else { "false" });
     out.append(",\"name\":"); json::format_string(out, v.name[..]);
@@ -367,23 +425,28 @@ fn exec_vm_readonly_smoke_json(db: const kboot_orm::Db&, vm_name: const u8[:], o
 
 // Unified Executor Dispatch
 fn dispatch_step(db: const kboot_orm::Db&, req: const ExecStepReq&, res: ExecStepRes&) {
-    if req.runner_kind == runner_match_ctx::KIND_QEMU_VM {
+    if req.runner_kind == runner_match_ctx::KIND_KVMM_VM || req.runner_kind == runner_match_ctx::KIND_SSH_REMOTE {
         var v = build_store::QemuVmRecord { .. };
         if !build_store::find_vm(db, req.runner_id[..], v) {
-            res = ExecStepRes { exit_code: 1, err_msg: "target QEMU VM not registered", .. };
+            res = ExecStepRes { exit_code: 1, err_msg: "target VM not registered", .. };
             build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", res.err_msg[..]);
             return;
         }
         var start_out: u8[>..] = [];
-        let sc = qemu_manager::start_vm_opts(db, v.name[..], 0, true, 120, start_out);
+        let sc = vm_runtime::start_vm_opts(db, v.name[..], 0, true, 120, start_out);
         if sc != 200 {
             res = ExecStepRes { exit_code: 1, err_msg: kboot_ddd::clip(start_out[..], 255), .. };
             build_store::append_build_log(db, req.run_id, req.job_key[..], req.step_name[..], "error", start_out[..]);
             return;
         }
-        let leased = qemu_manager::acquire_vm_lease(db, v.name[..]);
-        exec_qemu_ssh_step(db, v, req, res);
-        if leased { let _ = qemu_manager::release_vm_lease(db, v.name[..]); }
+        let _ = build_store::find_vm(db, req.runner_id[..], v);
+        let leased = vm_runtime::acquire_vm_lease(db, v.name[..]);
+        if vm_runtime::is_kvmm_backend(v) {
+            exec_kvmm_vsock_step(db, v, req, res);
+        } else {
+            exec_ssh_vm_step(db, v, req, res);
+        }
+        if leased { let _ = vm_runtime::release_vm_lease(db, v.name[..]); }
         return;
     }
     exec_local_step(db, req, res);

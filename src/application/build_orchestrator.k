@@ -1,5 +1,5 @@
 // Application Layer: Cross-Platform Matrix Build Orchestrator.
-// Coordinates multi-architecture DAG planning (macOS Native/Cross, Linux HVF/TCG Cross, Windows HVF-Cross -> Win VM),
+// Coordinates multi-architecture DAG planning (macOS Native/Cross, Linux KVMM HVF/TSO Cross, Windows KVMM HVF ARM64 + Prism),
 // enforces 32 GiB RAM resource_budget_ctx wave admission, persists job/step checkpoints & streaming logs in build.db,
 // and supports single-node retry & resume from failed step.
 
@@ -15,7 +15,7 @@ import src.domain.resource_budget_ctx;
 import src.infrastructure.build_store;
 import src.infrastructure.host_metrics;
 import src.infrastructure.executor;
-import src.infrastructure.qemu_manager;
+import src.infrastructure.vm_runtime;
 import src.infrastructure.build_config;
 import src.infrastructure.k3s_admin;
 import src.infrastructure.process_guard;
@@ -218,7 +218,7 @@ fn run_wave_slots(db: const kboot_orm::Db&, run_id: i64, slots: WaveSlot[>..]&, 
                     proc_close(h);
                 }
                 if slots[i].leased_vm.len > 0 {
-                    let _ = qemu_manager::release_vm_lease(db, slots[i].leased_vm[..]);
+                    let _ = vm_runtime::release_vm_lease(db, slots[i].leased_vm[..]);
                 }
                 slots[i].active = false;
                 slots[i].exit_code = if slots[i].cancelled { 130 } else if timed_out { 124 } else { rc };
@@ -241,10 +241,11 @@ fn run_wave_slots(db: const kboot_orm::Db&, run_id: i64, slots: WaveSlot[>..]&, 
     }
 }
 
-fn load_policy_and_workflow(project_dir: const u8[:], out_pol: resource_budget_ctx::HostBudgetPolicy&, out_wf: u8[..127]&) -> bool {
+fn load_policy_and_workflow(project_dir: const u8[:], tel: const host_metrics::HostTelemetry&,
+                            out_pol: resource_budget_ctx::HostBudgetPolicy&, out_wf: u8[..127]&) -> bool {
     var bcfg = build_config::LocalBuildConfig { .. };
     if !build_config::load_for_project_dir(project_dir, bcfg) {
-        out_pol = resource_budget_ctx::HostBudgetPolicy { .. };
+        host_metrics::resolve_host_policy(tel, out_pol);
         out_wf = ".github/workflows/cross-build.yml";
         return false;
     }
@@ -297,8 +298,9 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
     host_metrics::sample_host(cfg.project_dir[..], tel);
     var pol = resource_budget_ctx::HostBudgetPolicy { .. };
     var wf_rel: u8[..127] = ".github/workflows/cross-build.yml";
-    let has_kcl = load_policy_and_workflow(cfg.project_dir[..], pol, wf_rel);
-    let safe_conc = resource_budget_ctx::compute_safe_vm_concurrency(pol, run.concurrency, 6144);
+    let has_kcl = load_policy_and_workflow(cfg.project_dir[..], tel, pol, wf_rel);
+    let def_vm_ram = resource_budget_ctx::default_vm_ram_mb_for_host(pol.total_ram_mb) as i64;
+    let safe_conc = resource_budget_ctx::compute_safe_vm_concurrency(pol, run.concurrency, def_vm_ram);
     var hdr: u8[>..] = [];
     format(hdr, "[kact-build] run #", run.id, " project=", run.project[..], " mode=", run.mode[..],
            " targets=", run.targets_csv[..], " safe_vm_conc=", safe_conc,
@@ -323,7 +325,7 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
         var wave_vm_slots: i32 = 0;
         var wave_nat_slots: i32 = 0;
         host_metrics::sample_host(cfg.project_dir[..], tel);
-        var proj_guest_mb = tel.active_qemu_rss_mb;
+        var proj_guest_mb = tel.active_kvmm_rss_mb;
         var proj_used_mb = tel.used_ram_mb;
 
         for i in jobs.len {
@@ -341,14 +343,15 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
             if is_vm && wave_vm_slots >= safe_conc { continue; }
             if !is_vm && wave_nat_slots >= pol.max_parallel_native { continue; }
 
-            let vm_warm = is_vm && !cfg.dry_run && qemu_manager::is_vm_currently_running(db, jobs[i].runner_id[..]);
-            var snap = host_metrics::to_budget_snapshot(tel, tel.active_qemu_procs + wave_vm_slots, proj_guest_mb, wave_nat_slots);
+            let vm_warm = is_vm && !cfg.dry_run && vm_runtime::is_vm_currently_running(db, jobs[i].runner_id[..]);
+            var snap = host_metrics::to_budget_snapshot(tel, tel.active_kvmm_procs + wave_vm_slots, proj_guest_mb, wave_nat_slots);
             snap.used_ram_mb = proj_used_mb;
+            let nat_ram_mb: i64 = if pol.total_ram_mb <= 16384 { 3072 } else { 5632 };
             let claim = resource_budget_ctx::JobClaim {
                 is_vm: is_vm,
                 vm_already_running: cfg.dry_run || vm_warm,
                 is_native_compile: !is_vm,
-                ram_mb: if cfg.dry_run { 256 } else if is_vm { 6144 } else { 5632 },
+                ram_mb: if cfg.dry_run { 256 } else if is_vm { def_vm_ram } else { nat_ram_mb },
                 cpu_cores: 4,
             };
             var verdict = resource_budget_ctx::AdmissionVerdict { admitted: true, projected_ram_mb: proj_used_mb, projected_guest_ram_mb: proj_guest_mb, .. };
@@ -384,7 +387,7 @@ thread_fn orchestrator_worker(cfg: OrchestratorWorkerCfg) {
                 run_id: cfg.run_id,
                 job_key: jobs[i].job_key,
                 step_name: kboot_ddd::clip(sname, 63),
-                runner_kind: if cfg.dry_run || !is_vm { runner_match_ctx::KIND_LOCAL_NATIVE } else { runner_match_ctx::KIND_QEMU_VM },
+                runner_kind: if cfg.dry_run || !is_vm { runner_match_ctx::KIND_LOCAL_NATIVE } else { runner_match_ctx::KIND_KVMM_VM },
                 runner_id: jobs[i].runner_id,
                 workdir: if cfg.project_dir.len > 0 { cfg.project_dir } else { "." },
                 shell: "bash",
@@ -467,8 +470,12 @@ fn start_cross_build_json(project: const u8[:], version: const u8[:], git_ref: c
         out.append("{\"ok\":false,\"error\":\"invalid concurrency\"}");
         return 400;
     }
-    let pol = resource_budget_ctx::HostBudgetPolicy { .. };
-    let eff_c = resource_budget_ctx::compute_safe_vm_concurrency(pol, if concurrency > 0 { concurrency as i32 } else { 2 }, 6144);
+    var tel = host_metrics::HostTelemetry { .. };
+    host_metrics::sample_host(project_dir, tel);
+    var pol = resource_budget_ctx::HostBudgetPolicy { .. };
+    host_metrics::resolve_host_policy(tel, pol);
+    let def_vm_ram = resource_budget_ctx::default_vm_ram_mb_for_host(pol.total_ram_mb) as i64;
+    let eff_c = resource_budget_ctx::compute_safe_vm_concurrency(pol, if concurrency > 0 { concurrency as i32 } else { pol.max_parallel_vms }, def_vm_ram);
 
     var db_path: u8[>..] = [];
     build_store::resolve_build_db_path(db_path);

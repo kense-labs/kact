@@ -1,9 +1,9 @@
-// Domain Layer (ZERO I/O): QEMU VM Lifecycle Finite State Machine, Lease Accounting & Safe-Eject Rules.
+// Domain Layer (ZERO I/O): Pure-K KVMM VM Lifecycle Finite State Machine, Lease Accounting & Safe-Eject Rules.
 // Guarantees:
-//   - Zero orphan swtpm / QEMU PIDs in STOPPED / ERROR states
+//   - Zero orphan vTPM / VM PIDs in STOPPED / ERROR states (vTPM runs in-process inside kvmm)
 //   - Leases only acquired when VM is READY or BUSY (never while STOPPED / STOPPING / ERROR)
 //   - Idle shutdown never fires while active_leases > 0
-//   - External NVMe safe eject requires every VM stopped with 0 leases, 0 PIDs, 0 swtpm processes
+//   - External NVMe safe eject requires every VM stopped with 0 leases, 0 PIDs, 0 active vTPM instances
 // Formally verified via specs/tla/VmLeaseAndBudget.tla.
 
 namespace vm_fsm_ctx;
@@ -20,12 +20,13 @@ let VM_BUSY: i32         = 5;
 let VM_STOPPING: i32     = 6;
 let VM_SNAPSHOTTING: i32 = 7;
 let VM_ERROR: i32        = 8;
+let VM_PAUSED: i32       = 9;
 
 struct VmFsmState {
     state: i32 = 2,          // VM_STOPPED
     active_leases: i32 = 0,
     pid_alive: bool = false,
-    swtpm_running: bool = false,
+    vtpm_active: bool = false,
     requires_tpm: bool = false,
     ram_mb: i64 = 6144,
     idle_since_ms: i64 = 0,
@@ -40,6 +41,7 @@ fn state_name(st: i32) -> const u8[:] {
     if st == VM_BUSY { return "busy"; }
     if st == VM_STOPPING { return "stopping"; }
     if st == VM_SNAPSHOTTING { return "snapshotting"; }
+    if st == VM_PAUSED { return "paused"; }
     return "error";
 }
 
@@ -50,13 +52,13 @@ fn can_start(vm: const VmFsmState&) -> bool
 }
 
 fn transition_start(vm: VmFsmState&) -> bool
-    ensures started_live: (!result) || (vm.state == 3 && vm.pid_alive && vm.active_leases == 0 && vm.swtpm_running == vm.requires_tpm)
+    ensures started_live: (!result) || (vm.state == 3 && vm.pid_alive && vm.active_leases == 0 && vm.vtpm_active == vm.requires_tpm)
 {
     if !can_start(vm) { return false; }
     vm.state = VM_STARTING;
     vm.active_leases = 0;
     vm.pid_alive = true;
-    vm.swtpm_running = vm.requires_tpm;
+    vm.vtpm_active = vm.requires_tpm;
     vm.idle_since_ms = 0;
     return true;
 }
@@ -117,36 +119,60 @@ fn transition_stop_begin(vm: VmFsmState&, force: bool) -> bool
 }
 
 fn transition_stopped(vm: VmFsmState&)
-    ensures halted_clean: vm.state == 2 && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running
+    ensures halted_clean: vm.state == 2 && vm.active_leases == 0 && !vm.pid_alive && !vm.vtpm_active
 {
     vm.state = VM_STOPPED;
     vm.active_leases = 0;
     vm.pid_alive = false;
-    vm.swtpm_running = false;
+    vm.vtpm_active = false;
     vm.idle_since_ms = 0;
 }
 
 fn transition_crash(vm: VmFsmState&)
-    ensures crashed_clean: vm.state == 8 && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running
+    ensures crashed_clean: vm.state == 8 && vm.active_leases == 0 && !vm.pid_alive && !vm.vtpm_active
 {
     vm.state = VM_ERROR;
     vm.active_leases = 0;
     vm.pid_alive = false;
-    vm.swtpm_running = false;
+    vm.vtpm_active = false;
     vm.idle_since_ms = 0;
 }
 
-fn can_snapshot(vm: const VmFsmState&) -> bool
-    ensures exact_offline: result == (vm.state == 2 && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running)
+fn transition_pause(vm: VmFsmState&) -> bool
+    requires non_neg_leases: vm.active_leases >= 0
+    ensures paused_clean: (!result) || (vm.state == 9 && vm.active_leases == 0 && vm.pid_alive)
 {
-    return vm.state == VM_STOPPED && vm.active_leases == 0 && !vm.pid_alive && !vm.swtpm_running;
+    if vm.state != VM_READY || vm.active_leases != 0 || !vm.pid_alive { return false; }
+    vm.state = VM_PAUSED;
+    return true;
+}
+
+fn transition_resume(vm: VmFsmState&, now_ms: i64) -> bool
+    ensures resumed_clean: (!result) || (vm.state == 4 && vm.active_leases == 0 && vm.pid_alive && vm.idle_since_ms == now_ms)
+{
+    if vm.state != VM_PAUSED || vm.active_leases != 0 || !vm.pid_alive { return false; }
+    vm.state = VM_READY;
+    vm.idle_since_ms = now_ms;
+    return true;
+}
+
+fn can_live_snapshot(vm: const VmFsmState&) -> bool
+    ensures exact_paused: result == (vm.state == 9 && vm.active_leases == 0 && vm.pid_alive)
+{
+    return vm.state == VM_PAUSED && vm.active_leases == 0 && vm.pid_alive;
+}
+
+fn can_snapshot(vm: const VmFsmState&) -> bool
+    ensures exact_offline: result == (vm.state == 2 && vm.active_leases == 0 && !vm.pid_alive && !vm.vtpm_active)
+{
+    return vm.state == VM_STOPPED && vm.active_leases == 0 && !vm.pid_alive && !vm.vtpm_active;
 }
 
 fn is_eject_safe(vms: const VmFsmState[:]) -> bool {
     for i in vms.len {
         let v = vms[i];
         let halted = v.state == VM_STOPPED || v.state == VM_CREATED || v.state == VM_ERROR;
-        if !halted || v.pid_alive || v.swtpm_running || v.active_leases != 0 {
+        if !halted || v.pid_alive || v.vtpm_active || v.active_leases != 0 {
             return false;
         }
     }

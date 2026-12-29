@@ -1,4 +1,4 @@
-// Infrastructure Layer: Real Host Hardware, Memory Pressure, Disk & QEMU Process Telemetry.
+// Infrastructure Layer: Real Host Hardware, Memory Pressure, Disk & Pure-K KVMM/Knix Process Telemetry.
 // Powers resource_budget_ctx admission decisions and GET /api/metrics/host.
 
 namespace host_metrics;
@@ -22,6 +22,9 @@ struct HostTelemetry {
     data_disk_free_gb: i64 = 0,
     active_qemu_procs: i32 = 0,
     active_qemu_rss_mb: i64 = 0,
+    active_kvmm_procs: i32 = 0,
+    active_kvmm_rss_mb: i64 = 0,
+    active_knix_procs: i32 = 0,
     sampled_at_ms: i64 = 0,
 }
 
@@ -185,7 +188,7 @@ fn sample_host(data_dir: const u8[:], out: HostTelemetry&) {
         out.sys_disk_free_gb
     };
 
-    // 4. Live QEMU processes & RSS
+    // 4. Live Pure-K KVMM & Knix processes & RSS (Zero QEMU)
     var p_args: u8[>..] = [];
     k3s_admin::push_arg(p_args, "-eo");
     k3s_admin::push_arg(p_args, "rss=,comm=");
@@ -196,20 +199,49 @@ fn sample_host(data_dir: const u8[:], out: HostTelemetry&) {
             var end = pos;
             while end < sout.len && sout[end] != '\n' { end += 1; }
             let ln = trim(sout[pos..end]);
-            if find(ln, "qemu-system-") >= 0 {
-                out.active_qemu_procs += 1;
-                out.active_qemu_rss_mb += parse_first_i64(ln) / 1024;
+            if ends_with(ln, "/kvmm") || ends_with(ln, " kvmm") || ln == "kvmm" {
+                out.active_kvmm_procs += 1;
+                out.active_kvmm_rss_mb += parse_first_i64(ln) / 1024;
+            } else if ends_with(ln, "/knix") || ends_with(ln, " knix") || ln == "knix" {
+                out.active_knix_procs += 1;
             }
             pos = end + 1;
         }
     }
 }
 
+fn env_i64(key: const u8[:], min_v: i64, max_v: i64, fallback: i64) -> i64 {
+    var ev: u8[>..] = [];
+    if env(key, ev) && ev.len > 0 {
+        let v, ok = parse_int(trim(ev[..]));
+        if ok && v >= min_v && v <= max_v { return v; }
+    }
+    return fallback;
+}
+
+// Compute host-RAM-adaptive budget policy with optional environment overrides (works on 8–512 GiB hosts).
+fn resolve_host_policy(t: const HostTelemetry&, out: resource_budget_ctx::HostBudgetPolicy&) {
+    out = resource_budget_ctx::policy_for_host(t.total_ram_mb, t.cpu_cores);
+    out.reserve_host_ram_mb = env_i64("KACT_RESERVE_RAM_MB", 1024, 131072, out.reserve_host_ram_mb);
+    out.max_guest_ram_mb = env_i64("KACT_MAX_GUEST_RAM_MB", 1024, 524288, out.max_guest_ram_mb);
+    out.max_parallel_vms = env_i64("KACT_MAX_PARALLEL_VMS", 1, 32, out.max_parallel_vms) as! i32;
+    out.swap_pause_mb = env_i64("KACT_SWAP_PAUSE_MB", 1024, 65536, out.swap_pause_mb);
+    out.min_free_disk_gb = env_i64("KACT_MIN_FREE_DISK_GB", 5, 1024, out.min_free_disk_gb);
+}
+
 fn to_budget_snapshot(t: const HostTelemetry&, active_vms: i32, active_guest_ram_mb: i64,
                       active_native: i32) -> resource_budget_ctx::HostSnapshot {
-    // On macOS under NORMAL pressure (level 1), historical cold swap files stay allocated lazily
-    // even with abundant free RAM; discount cold swap by 50% until kernel reports WARN/CRITICAL pressure.
-    let eff_swap_mb = if t.vm_pressure_level <= 1 { t.swap_used_mb / 2 } else { t.swap_used_mb };
+    // Historical cold swap files can remain allocated lazily after a burst of compilation.
+    // Scale the headroom threshold proportionally to host RAM (4 GiB on 16 GiB Macs, 8 GiB on 32+ GiB)
+    // so stale swap alone never starves a 16 GiB laptop that has healthy free/reclaimable RAM.
+    let cold_swap_floor: i64 = if t.total_ram_mb <= 16384 { 4096 } else if t.total_ram_mb <= 24576 { 6144 } else { 8192 };
+    let eff_swap_mb = if t.available_ram_mb >= cold_swap_floor && t.vm_pressure_level <= 1 {
+        0
+    } else if t.vm_pressure_level <= 1 {
+        t.swap_used_mb / 2
+    } else {
+        t.swap_used_mb
+    };
     return resource_budget_ctx::HostSnapshot {
         total_ram_mb: t.total_ram_mb,
         used_ram_mb: t.used_ram_mb,
@@ -234,6 +266,11 @@ fn format_telemetry_json(t: const HostTelemetry&, pol: const resource_budget_ctx
            ",\"dataDiskFreeGb\":", t.data_disk_free_gb,
            ",\"activeQemuProcs\":", t.active_qemu_procs,
            ",\"activeQemuRssMb\":", t.active_qemu_rss_mb,
+           ",\"activeKvmmProcs\":", t.active_kvmm_procs,
+           ",\"activeKvmmRssMb\":", t.active_kvmm_rss_mb,
+           ",\"activeKnixProcs\":", t.active_knix_procs,
+           ",\"activeVmProcs\":", t.active_kvmm_procs + t.active_qemu_procs,
+           ",\"activeVmRssMb\":", t.active_kvmm_rss_mb + t.active_qemu_rss_mb,
            ",\"sampledAtMs\":", t.sampled_at_ms,
            ",\"policy\":{\"reserveHostRamMb\":", pol.reserve_host_ram_mb,
            ",\"maxGuestRamMb\":", pol.max_guest_ram_mb,
@@ -264,7 +301,7 @@ fn format_budget_rejection_json(pol: const resource_budget_ctx::HostBudgetPolicy
            ",\"swapPauseMb\":", pol.swap_pause_mb,
            ",\"vmPressureLevel\":", t.vm_pressure_level,
            ",\"freeDiskGb\":", t.data_disk_free_gb,
-           "},\"hint\":\"retry with `kact vm start <name> --ram ",
+           "},\"hint\":\"retry with `kact vm start <name> --ram auto` or `--ram ",
            if max_allow >= 1024 { max_allow } else { 1024 },
-           "` or stop idle VMs\"}");
+           "` (or run lightweight tasks via Zero-HV `knix` / set KACT_RESERVE_RAM_MB)\"}");
 }

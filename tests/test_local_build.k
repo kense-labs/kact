@@ -2,7 +2,7 @@
 // Covers:
 //   1. Domain: runner_match_ctx, resource_budget_ctx, vm_fsm_ctx, release_policy_ctx
 //   2. Infrastructure: persistent build_store + redaction + restart recovery, host_metrics,
-//      env_manager, qemu_manager (CoW overlay via qemu-img), github_release (SHA-256 + Phase 1/2 gates)
+//      env_manager, vm_disk & vm_runtime (Pure-K raw-cow, zero QEMU), github_release (SHA-256 + Phase 1/2 gates)
 //   3. Live HTTP Control Plane: control_api::start_build_console (GET /, /api/metrics/host,
 //      /api/envs, /api/build/overview, POST /api/build/start, POST /api/build/retry, CSRF 403 guard)
 
@@ -33,9 +33,9 @@ import kact.src.infrastructure.ssh_runners;
 import kact.src.infrastructure.krun_builder;
 import kact.src.infrastructure.build_store;
 import kact.src.infrastructure.host_metrics;
-import kact.src.infrastructure.qemu_qmp;
 import kact.src.infrastructure.env_manager;
-import kact.src.infrastructure.qemu_manager;
+import kact.src.infrastructure.vm_disk;
+import kact.src.infrastructure.vm_runtime;
 import kact.src.infrastructure.vm_spec_store;
 import kact.src.infrastructure.vm_iac;
 import kact.src.infrastructure.executor;
@@ -60,11 +60,18 @@ fn test_runner_match_domain() {
     assert_true(!runner_match_ctx::runner_matches_all_labels("self-hosted,linux", ""), "reject empty required labels");
 
     var runners: runner_match_ctx::RunnerProfile[>..] = [];
-    runners.push(runner_match_ctx::RunnerProfile { id: "win-tcg", kind: runner_match_ctx::KIND_QEMU_VM, os: "linux", arch: "arm64", accel: runner_match_ctx::ACCEL_TCG, labels: "self-hosted,linux,arm64", healthy: true, .. });
-    runners.push(runner_match_ctx::RunnerProfile { id: "krun-hvf", kind: runner_match_ctx::KIND_QEMU_VM, os: "linux", arch: "arm64", accel: runner_match_ctx::ACCEL_HVF, labels: "self-hosted,linux,arm64,hvf", healthy: true, .. });
+    runners.push(runner_match_ctx::RunnerProfile { id: "win-fallback", kind: runner_match_ctx::KIND_SSH_REMOTE, os: "linux", arch: "arm64", accel: runner_match_ctx::ACCEL_FALLBACK, labels: "self-hosted,linux,arm64", healthy: true, .. });
+    runners.push(runner_match_ctx::RunnerProfile { id: "krun-hvf", kind: runner_match_ctx::KIND_SSH_REMOTE, os: "linux", arch: "arm64", accel: runner_match_ctx::ACCEL_HVF, labels: "self-hosted,linux,arm64,hvf", healthy: true, .. });
     var idx: i32 = -1;
     assert_true(runner_match_ctx::select_best_runner("self-hosted,linux,arm64", false, runners[..], idx), "select best runner");
-    assert_true(idx == 1, "prefers HVF over TCG");
+    assert_true(idx == 1, "prefers HVF over fallback");
+
+    // Verify Pure-K acceleration ranking: knix-zero-hv > kvmm-hvf > kvmm-tso-x64 > hvf > fallback
+    runners.push(runner_match_ctx::RunnerProfile { id: "kvmm-arm64", kind: runner_match_ctx::KIND_KVMM_VM, os: "linux", arch: "arm64", accel: runner_match_ctx::ACCEL_KVMM_HVF, labels: "self-hosted,linux,arm64,kvmm", healthy: true, .. });
+    assert_true(runner_match_ctx::select_best_runner("self-hosted,linux,arm64", false, runners[..], idx) && idx == 2, "prefers KVMM HVF over HVF");
+    runners.push(runner_match_ctx::RunnerProfile { id: "knix-arm64", kind: runner_match_ctx::KIND_KNIX_SANDBOX, os: "linux", arch: "arm64", accel: runner_match_ctx::ACCEL_KNIX_ZEROHV, labels: "self-hosted,linux,arm64,knix", healthy: true, .. });
+    assert_true(runner_match_ctx::select_best_runner("self-hosted,linux,arm64", false, runners[..], idx) && idx == 3, "prefers Knix zero-HV over KVMM HVF");
+    assert_true(runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_KVMM_TSO_X64) < runner_match_ctx::accel_rank(runner_match_ctx::ACCEL_FALLBACK), "KVMM Hardware TSO outranks fallback");
 
     var routes: runner_match_ctx::CrossRouteRule[>..] = [];
     routes.push(runner_match_ctx::CrossRouteRule { target_id: "win32-x64", compile_runner: "krun-arm64", verify_runner: "win-x64", artifact_glob: "*.exe" });
@@ -113,6 +120,31 @@ fn test_resource_budget_domain() {
 
     assert_true(resource_budget_ctx::compute_safe_vm_concurrency(pol, 4, 6144) == 2, "clamp concurrency to 2 on 32 GiB host");
     assert_true(resource_budget_ctx::estimate_matrix_peak_ram_mb(pol, true, 4, 2, 6144) == 25088, "peak RAM estimate matches policy");
+
+    // Knix zero-HV sandbox consumes 0 guest RAM & CoW snapshot restore discounts shared RAM pages
+    snap.active_vms = 2; snap.active_guest_ram_mb = 12288; snap.used_ram_mb = 16384; snap.swap_used_mb = 0; snap.free_disk_gb = 200;
+    let knix_claim = resource_budget_ctx::JobClaim { is_vm: false, is_knix_sandbox: true, ram_mb: 512, cpu_cores: 2, .. };
+    resource_budget_ctx::evaluate_admission(pol, snap, knix_claim, v);
+    assert_true(v.admitted && v.projected_guest_ram_mb == 12288, "Knix zero-HV sandbox admitted without consuming VM slot");
+    snap.active_vms = 1; snap.active_guest_ram_mb = 8192; snap.used_ram_mb = 14000;
+    let cow_claim = resource_budget_ctx::JobClaim { is_vm: true, vm_already_running: false, cow_shared_ram_mb: 2048, ram_mb: 6144, cpu_cores: 4, .. };
+    resource_budget_ctx::evaluate_admission(pol, snap, cow_claim, v);
+    assert_true(v.admitted && v.projected_guest_ram_mb == 12288, "CoW snapshot restore accounts for shared RAM pages");
+
+    // Host-RAM-adaptive policy: 16 GiB M5 MacBook Air (must NOT be starved by 7 GiB reserve / 6 GiB VM default!)
+    let pol16 = resource_budget_ctx::policy_for_host(16384, 10);
+    assert_true(pol16.reserve_host_ram_mb == 3072 && pol16.max_guest_ram_mb == 10240 && pol16.max_parallel_vms == 4, "16 GiB MacBook Air adaptive policy");
+    assert_true(resource_budget_ctx::default_vm_ram_mb_for_host(16384) == 2048, "16 GiB default VM RAM is 2 GiB");
+    let snap16_busy = resource_budget_ctx::HostSnapshot { total_ram_mb: 16384, used_ram_mb: 7680, swap_used_mb: 0, free_disk_gb: 60, active_vms: 0, active_guest_ram_mb: 0, active_native_jobs: 0 };
+    let claim_4g = resource_budget_ctx::JobClaim { is_vm: true, ram_mb: 4096, cpu_cores: 4, .. };
+    resource_budget_ctx::evaluate_admission(pol16, snap16_busy, claim_4g, v);
+    assert_true(v.admitted, "16 GiB MacBook Air with 7.5 GiB used admits 4 GiB VM (was 0 VMs before fix)");
+    let snap16_idle = resource_budget_ctx::HostSnapshot { total_ram_mb: 16384, used_ram_mb: 4608, swap_used_mb: 0, free_disk_gb: 60, active_vms: 1, active_guest_ram_mb: 4096, active_native_jobs: 0 };
+    resource_budget_ctx::evaluate_admission(pol16, snap16_idle, claim_4g, v);
+    assert_true(v.admitted && v.projected_guest_ram_mb == 8192, "16 GiB MacBook Air admits 2nd 4 GiB VM when 4.5 GiB used");
+    assert_true(resource_budget_ctx::autofit_vm_ram_mb(6144, 5300, 10240) == 5300, "autofit bounds 6 GiB request to 5300 MiB headroom");
+    let pol64 = resource_budget_ctx::policy_for_host(65536, 16);
+    assert_true(pol64.total_ram_mb == 65536 && pol64.max_guest_ram_mb == 53248 && pol64.max_parallel_vms == 8, "64 GiB host scales beyond 32 GiB cap");
     print("[PASS] resource_budget_ctx");
 }
 
@@ -122,13 +154,20 @@ fn test_vm_fsm_domain() {
     assert_true(vm_fsm_ctx::can_snapshot(vm), "stopped VM can snapshot");
     assert_true(!vm_fsm_ctx::acquire_lease(vm), "cannot acquire lease while stopped");
 
-    assert_true(vm_fsm_ctx::transition_start(vm) && vm.pid_alive && vm.swtpm_running, "start sets pid + swtpm");
+    assert_true(vm_fsm_ctx::transition_start(vm) && vm.pid_alive && vm.vtpm_active, "start sets pid + in-process vtpm");
     assert_true(vm_fsm_ctx::transition_ready(vm, 1000), "ready transition");
     assert_true(vm_fsm_ctx::acquire_lease(vm) && vm.state == vm_fsm_ctx::VM_BUSY && vm.active_leases == 1, "acquire lease");
     assert_true(!vm_fsm_ctx::should_idle_shutdown(vm, 999999, 1000), "never idle-shutdown with active lease");
     assert_true(!vm_fsm_ctx::transition_stop_begin(vm, false), "graceful stop blocked by active lease");
 
     assert_true(vm_fsm_ctx::release_lease(vm, 2000) && vm.state == vm_fsm_ctx::VM_READY && vm.active_leases == 0, "release lease -> ready");
+    assert_true(!vm_fsm_ctx::can_live_snapshot(vm), "ready unpaused VM refuses live snapshot");
+    assert_true(vm_fsm_ctx::transition_pause(vm) && vm.state == vm_fsm_ctx::VM_PAUSED, "pause transition for KVMS v2 snapshot");
+    assert_true(vm_fsm_ctx::can_live_snapshot(vm), "paused VM with 0 leases allows live snapshot");
+    var plist: vm_fsm_ctx::VmFsmState[>..] = [];
+    plist.push(vm);
+    assert_true(!vm_fsm_ctx::is_eject_safe(plist[..]), "eject unsafe while VM paused");
+    assert_true(vm_fsm_ctx::transition_resume(vm, 2000) && vm.state == vm_fsm_ctx::VM_READY, "resume transition restores ready");
     assert_true(!vm_fsm_ctx::should_idle_shutdown(vm, 2500, 1000), "not idle long enough");
     assert_true(vm_fsm_ctx::should_idle_shutdown(vm, 3000, 1000), "idle timeout triggers shutdown");
 
@@ -138,7 +177,7 @@ fn test_vm_fsm_domain() {
 
     assert_true(vm_fsm_ctx::transition_stop_begin(vm, false), "graceful stop allowed when idle");
     vm_fsm_ctx::transition_stopped(vm);
-    assert_true(!vm.pid_alive && !vm.swtpm_running && vm.active_leases == 0, "stopped clears pid + swtpm");
+    assert_true(!vm.pid_alive && !vm.vtpm_active && vm.active_leases == 0, "stopped clears pid + vtpm");
     list[0] = vm;
     assert_true(vm_fsm_ctx::is_eject_safe(list[..]), "eject safe once all halted");
     print("[PASS] vm_fsm_ctx");
@@ -263,19 +302,16 @@ fn test_store_infra_and_live_api() {
     var hex: u8[>..] = [];
     assert_true(github_release::sha256_file_hex(sample_file[..], hex) && hex.len == 64, "pure-K SHA-256 produces 64-char hex");
 
-    // 4. Real qemu-img CoW overlay test on a disposable qcow2 in /tmp
-    var qimg: u8[>..] = [];
-    if env_manager::find_bin("qemu-img", qimg) {
-        let base_img = str(tmp_dir[..], "/base.qcow2");
-        let ovl_img = str(tmp_dir[..], "/overlay.qcow2");
-        var qa: u8[>..] = [];
-        k3s_admin::push_arg(qa, "create"); k3s_admin::push_arg(qa, "-f"); k3s_admin::push_arg(qa, "qcow2");
-        k3s_admin::push_arg(qa, base_img[..]); k3s_admin::push_arg(qa, "16M");
-        var so: u8[>..] = []; var se: u8[>..] = [];
-        assert_true(k3s_admin::run_bin(qimg[..], qa[..], "", so, se, 10000) == 0, "qemu-img create base.qcow2");
-        assert_true(qemu_manager::create_cow_overlay(base_img[..], ovl_img[..]), "create_cow_overlay succeeds");
-        assert_true(file_exists(ovl_img[..]), "overlay qcow2 exists");
-        print("[PASS] qemu_manager CoW overlay (real qemu-img)");
+    // 4. Real Pure-K kvmm raw-cow overlay test on a disposable disk in /tmp (ZERO qemu-img)
+    var kvmm_bin: u8[>..] = [];
+    if vm_disk::find_kvmm_bin(kvmm_bin) {
+        let base_img = str(tmp_dir[..], "/base.raw");
+        let ovl_img = str(tmp_dir[..], "/overlay.raw");
+        var derr_img: u8[>..] = [];
+        assert_true(vm_disk::create_raw(base_img[..], 1, derr_img), "kvmm img create-raw base.raw");
+        assert_true(vm_runtime::create_cow_overlay(base_img[..], ovl_img[..]), "Pure-K create_cow_overlay succeeds");
+        assert_true(file_exists(ovl_img[..]), "overlay raw-cow exists");
+        print("[PASS] Pure-K vm_runtime CoW overlay (zero qemu-img)");
     }
 
     kboot_orm::db_close(db);
@@ -294,7 +330,7 @@ fn test_store_infra_and_live_api() {
     assert_true(sc_wfy_bad == 400, "GET /api/workflows/yaml blocks path traversal with 400");
 
     let sc_m = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/metrics/host", "", body);
-    assert_true(sc_m == 200 && find(body[..], "\"totalRamMb\":") >= 0 && find(body[..], "\"maxGuestRamMb\":13312") >= 0, "GET /api/metrics/host");
+    assert_true(sc_m == 200 && find(body[..], "\"totalRamMb\":") >= 0 && find(body[..], "\"maxGuestRamMb\":") >= 0 && find(body[..], "\"reserveHostRamMb\":") >= 0, "GET /api/metrics/host");
 
     let sc_e = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/envs", "", body);
     assert_true(sc_e == 200 && find(body[..], "\"tools\":[") >= 0, "GET /api/envs");
@@ -332,13 +368,13 @@ fn test_store_infra_and_live_api() {
     let sc_art = remote_client::http_call("127.0.0.1", 19358, "GET", "/api/artifacts?runId=1", "", body);
     assert_true(sc_art == 200 && find(body[..], "sample.bin") >= 0, "GET /api/artifacts");
 
-    // Verify VM Creation Wizard backend + SSH port collision 409 guard + CoW clone when qemu-img is installed
-    var qimg_api: u8[>..] = [];
-    if env_manager::find_bin("qemu-img", qimg_api) {
+    // Verify VM Creation Wizard backend + SSH port collision 409 guard + Pure-K CoW clone (zero qemu-img)
+    var kvmm_api: u8[>..] = [];
+    if vm_disk::find_kvmm_bin(kvmm_api) {
         var vm_create_body: u8[>..] = [];
         format(vm_create_body, "{\"name\":\"disp-arm64\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"hvf\",\"vcpus\":4,\"ramMb\":4096,\"diskGb\":1,\"sshPort\":22777,\"vmDir\":\"", tmp_dir[..], "/disp-vm\"}");
         let sc_vmc = remote_client::http_call("127.0.0.1", 19358, "POST", "/api/vms/create", vm_create_body[..], body);
-        assert_true(sc_vmc == 200 && find(body[..], "\"disp-arm64\"") >= 0, "POST /api/vms/create creates disposable qcow2 VM");
+        assert_true(sc_vmc == 200 && find(body[..], "\"disp-arm64\"") >= 0, "POST /api/vms/create creates disposable Pure-K raw-cow VM");
 
         var vm_dup_port: u8[>..] = [];
         format(vm_dup_port, "{\"name\":\"disp-dup\",\"os\":\"linux\",\"arch\":\"arm64\",\"accel\":\"hvf\",\"vcpus\":4,\"ramMb\":4096,\"diskGb\":1,\"sshPort\":22777,\"vmDir\":\"", tmp_dir[..], "/disp-vm2\"}");
@@ -438,6 +474,12 @@ fn test_vm_as_code() {
     assert_true(vm_spec_ctx::can_reset_overlay(0, "stopped"), "stopped VM with 0 leases can reset Layer 2");
     assert_true(!vm_spec_ctx::can_reset_overlay(1, "stopped"), "leased VM refuses Layer 2 reset");
     assert_true(!vm_spec_ctx::can_reset_overlay(0, "busy"), "busy VM refuses Layer 2 reset");
+    assert_true(!vm_spec_ctx::can_reset_overlay(0, "paused"), "paused VM refuses Layer 2 reset");
+    assert_true(vm_spec_ctx::resolve_effective_backend(vm_spec_ctx::BACKEND_AUTO, false, true, true, false) == vm_spec_ctx::BACKEND_KVMM, "Linux auto resolves to KVMM");
+    assert_true(vm_spec_ctx::resolve_effective_backend(vm_spec_ctx::BACKEND_AUTO, true, true, true, true) == vm_spec_ctx::BACKEND_SSH_REMOTE, "Windows auto resolves to ssh-remote when remote host configured");
+    assert_true(vm_spec_ctx::resolve_effective_backend(vm_spec_ctx::BACKEND_AUTO, true, true, true, false) == vm_spec_ctx::BACKEND_KVMM, "Windows auto resolves to local Pure-K KVMM HVF when no remote host configured (zero QEMU)");
+    assert_true(vm_spec_ctx::resolve_effective_backend(vm_spec_ctx::BACKEND_KVMM, true, true, true, false) == vm_spec_ctx::BACKEND_KVMM, "Explicit kvmm preserved for Windows");
+    assert_true(vm_spec_ctx::resolve_effective_backend(vm_spec_ctx::BACKEND_KNIX, false, true, true, false) == vm_spec_ctx::BACKEND_KNIX, "Linux explicit knix resolves to knix");
 
     // 2. Domain Git hygiene validation
     var h_ok = vm_spec_ctx::HygieneReport { .. };
@@ -480,8 +522,8 @@ fn test_vm_as_code() {
     var out: u8[>..] = [];
     assert_true(vm_iac::vm_lock_json(tmp[..], out) == 200 && find(out[..], "\"locked\":2") >= 0, "vm_lock_json locks 2 VMs");
 
-    var qimg_iac: u8[>..] = [];
-    if env_manager::find_bin("qemu-img", qimg_iac) {
+    var kvmm_iac: u8[>..] = [];
+    if vm_disk::find_kvmm_bin(kvmm_iac) {
         assert_true(vm_iac::vm_up_json(tmp[..], db, "", vm_root[..], true, out) == 200 && find(out[..], "\"converged\":2") >= 0, "vm_up_json converges 3-layer CoW chain");
         assert_true(vm_iac::vm_diff_json(tmp[..], db, out) == 200 && find(out[..], "\"inSync\":2") >= 0, "vm_diff_json reports 2/2 inSync after up");
 
@@ -569,15 +611,12 @@ fn test_v06_optimizations() {
     assert_true(!kboot_ddd::is_err(derr), "open opt6 db");
     defer kboot_orm::db_close(db);
 
-    var qimg_p: u8[>..] = [];
-    if env_manager::find_bin("qemu-img", qimg_p) {
-        // Create a real tiny qcow2 image to serve over file:// URL and compute its real SHA-256
+    var kvmm_p: u8[>..] = [];
+    if vm_disk::find_kvmm_bin(kvmm_p) {
+        // Create a real tiny Pure-K raw disk image to serve over file:// URL and compute its real SHA-256 (ZERO qemu-img)
         let src_img = str(tmp[..], "/ubuntu-test-cloudimg.img");
-        var qa: u8[>..] = [];
-        k3s_admin::push_arg(qa, "create"); k3s_admin::push_arg(qa, "-f"); k3s_admin::push_arg(qa, "qcow2");
-        k3s_admin::push_arg(qa, src_img[..]); k3s_admin::push_arg(qa, "8M");
-        var so: u8[>..] = []; var se: u8[>..] = [];
-        assert_true(k3s_admin::run_bin(qimg_p[..], qa[..], "", so, se, 10000) == 0, "create local cloudimg fixture");
+        var derr_s: u8[>..] = [];
+        assert_true(vm_disk::create_raw(src_img[..], 1, derr_s), "create local cloudimg fixture via Pure-K kvmm img");
         var img_sha: u8[>..] = [];
         assert_true(vm_iac::sha256_file_stream(src_img[..], img_sha) && img_sha.len == 64, "hash local cloudimg fixture");
 
@@ -626,8 +665,8 @@ fn test_v06_optimizations() {
                     "DB updates ram_mb/vcpus without changing os_layer_hash or tools_layer_hash");
 
         // P1 #3: vm gc reclaims orphan template while preserving active Layer 0 & Layer 1
-        let orphan_tpl = str(vm_root[..], "/templates/tpl-dev-lin-deadbeef.qcow2");
-        assert_true(write_file(orphan_tpl[..], "orphan-qcow2-bytes"), "plant orphan template");
+        let orphan_tpl = str(vm_root[..], "/templates/tpl-dev-lin-deadbeef.raw");
+        assert_true(write_file(orphan_tpl[..], "orphan-raw-bytes"), "plant orphan template");
         assert_true(vm_iac::vm_gc_json(tmp[..], db, vm_root[..], true, out) == 200 &&
                     find(out[..], "\"removedCount\":1") >= 0 && file_exists(orphan_tpl[..]),
                     "vm gc --dry-run reports 1 orphan without deleting");
@@ -638,16 +677,19 @@ fn test_v06_optimizations() {
 
         // P1 #3: vm logs prints trailing console.log lines
         let _ = write_file(str(rec2.vm_dir[..], "/console.log")[..], "line1\nline2\nline3\nBOOT_OK\n");
-        assert_true(qemu_manager::vm_logs_text(db, "dev-lin", 2, out) == 200 && find(out[..], "BOOT_OK") >= 0 && find(out[..], "line1") < 0,
+        out.clear();
+        assert_true(vm_runtime::vm_logs_text(db, "dev-lin", 2, out) == 200 && find(out[..], "BOOT_OK") >= 0 && find(out[..], "line1") < 0,
                     "vm_logs_text returns requested tail lines");
 
         // P1 #3: vm rm refuses while leased, succeeds with --purge when stopped
         rec2.active_leases = 1; rec2.pid = getpid(); rec2.state = "busy";
         let _ = build_store::upsert_vm(db, rec2);
-        assert_true(qemu_manager::rm_vm_json(db, "dev-lin", true, false, out) == 409, "vm rm refuses 409 while leased");
+        out.clear();
+        assert_true(vm_runtime::rm_vm_json(db, "dev-lin", true, false, out) == 409, "vm rm refuses 409 while leased");
         rec2.active_leases = 0; rec2.pid = 0; rec2.state = "stopped";
         let _ = build_store::upsert_vm(db, rec2);
-        assert_true(qemu_manager::rm_vm_json(db, "dev-lin", true, false, out) == 200 &&
+        out.clear();
+        assert_true(vm_runtime::rm_vm_json(db, "dev-lin", true, false, out) == 200 &&
                     find(out[..], "\"purgedDir\":true") >= 0 && !build_store::find_vm(db, "dev-lin", rec2),
                     "vm rm --purge removes DB record and VM directory");
     }
@@ -692,22 +734,13 @@ fn test_v06_optimizations() {
         }
     }
 
-    // 5. Deterministic Linux VM MAC resolution (netplan MAC matching for imported VMs & <vm_dir>/mac override)
-    var mac_buf: u8[>..] = [];
-    let vm_arm = build_store::QemuVmRecord { name: "krun-arm64", .. };
-    assert_true(qemu_manager::resolve_linux_vm_mac(vm_arm, mac_buf) && mac_buf[..] == "52:54:00:ac:64:01", "krun-arm64 deterministic MAC");
-    let vm_amd = build_store::QemuVmRecord { name: "krun-amd64", .. };
-    assert_true(qemu_manager::resolve_linux_vm_mac(vm_amd, mac_buf) && mac_buf[..] == "52:54:00:ac:64:02", "krun-amd64 deterministic MAC");
+    // 5. Cloud-init SSH user parsing & GHA alias mapping (zero QEMU)
     let mac_dir = str(tmp[..], "/mac_vm");
     let _ = make_dir(mac_dir[..]);
-    assert_true(write_file(str(mac_dir[..], "/mac")[..], "52:54:00:aa:bb:cc\n"), "write custom mac file");
     let vm_custom = build_store::QemuVmRecord { name: "custom-lin", vm_dir: kboot_ddd::clip(mac_dir[..], 255), .. };
-    assert_true(qemu_manager::resolve_linux_vm_mac(vm_custom, mac_buf) && mac_buf[..] == "52:54:00:aa:bb:cc", "custom <vm_dir>/mac override");
-    assert_true(write_file(str(mac_dir[..], "/mac")[..], "not-a-mac"), "write invalid mac file");
-    assert_true(!qemu_manager::resolve_linux_vm_mac(vm_custom, mac_buf), "invalid <vm_dir>/mac rejected");
     assert_true(write_file(str(mac_dir[..], "/user-data")[..], "#cloud-config\nusers:\n  - name: roylin\n"), "write user-data");
     var user_buf: u8[>..] = [];
-    qemu_manager::default_vm_ssh_user(vm_custom, "", user_buf);
+    vm_runtime::default_vm_ssh_user(vm_custom, "", user_buf);
     assert_true(user_buf[..] == "roylin", "default_vm_ssh_user parses cloud-init user-data");
     assert_true(build_config::map_job_key_to_gha_alias("package-linux-arm64") == "linux-arm64-verify", "package-linux-arm64 GHA alias");
 

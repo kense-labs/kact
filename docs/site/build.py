@@ -20,7 +20,7 @@ from kense_nav import minify_css, optimize_html_perf, PERF_EXTRA_CSS, render_bra
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_SRC = Path(__file__).resolve().parent
-VERSION = "v0.7.2"
+VERSION = "v0.8.0"
 GITHUB_URL = "https://github.com/kense-labs/kact"
 RELEASES_URL = "https://github.com/kense-labs/kact/releases"
 

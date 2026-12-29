@@ -28,7 +28,7 @@ fn render_builds_view(draft: kgpui::Elements&, page: i64, m: const dashboard_mod
     let btrow = draft.child(bhl, draft.keyed(bhl, "tr").flex_row().items_center().gap(9), "");
     let _ = draft.child(btrow, draft.keyed(btrow, "bar").w(3).h(18).rounded(2).bg(pal.brand).flex_none(), "");
     let _ = draft.child(btrow, draft.keyed(btrow, "t").text_left().text_color(pal.fg_default).text_size(17).line_height(22).font_weight(700), kstack_atoms::tr(en, "跨平台构建中心", "Cross-Platform Build Center"));
-    let _ = draft.child(bhl, draft.keyed(bhl, "s").text_left().text_color(pal.fg_subtle).text_size(11.5).line_height(16), kstack_atoms::tr(en, "在单台宿主机按 32 GiB 内存预算编排 6 架构跨平台矩阵构建与 QEMU 原生验证", "6-arch cross-platform matrix under 32 GiB TLA+ memory budget guard"));
+    let _ = draft.child(bhl, draft.keyed(bhl, "s").text_left().text_color(pal.fg_subtle).text_size(11.5).line_height(16), kstack_atoms::tr(en, "在单台宿主机按 32 GiB 内存预算编排 6 架构跨平台矩阵构建与纯 K KVMM 原生验证", "6-arch cross-platform matrix under 32 GiB TLA+ memory budget guard"));
 
     let bhr = draft.child(bhdr, draft.keyed(bhdr, "r").flex_row().items_center().gap(6), "");
     let presets: const u8[:][5] = [
@@ -96,21 +96,21 @@ fn render_builds_view(draft: kgpui::Elements&, page: i64, m: const dashboard_mod
 
     kstack_atoms::render_callout(
         draft, cfg, "warn", 1,
-        kstack_atoms::tr(en, "内存护栏提示：当 Host + Guest 接近 32 GiB 时，调度器自动分波次串行化重型 QEMU 节点并等待缓冲释放。", "Memory Guard: When Host + Guest nears 32 GiB, heavy QEMU waves serialize automatically."),
+        kstack_atoms::tr(en, "内存护栏提示：当 Host + Guest 接近 32 GiB 时，调度器自动分波次串行化重型 KVMM 节点并等待缓冲释放。", "Memory Guard: When Host + Guest nears 32 GiB, heavy KVMM waves serialize automatically."),
         pal,
     );
 
     // 3. 2x3 Selectable 6-Arch Target Matrix (exact builds.png)
     let targets: const u8[:][6] = ["macOS ARM64 ", "macOS Intel ", "Linux ARM64 ", "Linux x64 ", "Windows ARM64 ", "Windows x64 "];
     let os_tags: const u8[:][6] = ["MAC", "MAC", "LIN", "LIN", "WIN", "WIN"];
-    let engines: const u8[:][6] = ["Native ", "Cross ", "KRun HVF ", "KRun QEMU ", "Cross PE ", "QEMU TCG "];
+    let engines: const u8[:][6] = ["Native ", "Cross ", "KVMM HVF ", "KVMM TSO ", "KVMM Win ", "KVMM Prism "];
     let descs: const u8[:][6] = [
         "Apple Silicon 原生 Metal 编译与签名",
         "macOS x86_64 交叉编译与通用产物",
-        "KRun CRI / HVF 虚拟化原生编译打包",
-        "KRun / QEMU x86_64 交叉验证与打包",
-        "PE/COFF ARM64 交叉工具链构建",
-        "Windows x64 QEMU 原生安装包验证",
+        "KRun CRI / KVMM HVF 虚拟化原生编译打包",
+        "KVMM HVF + Hardware TSO x86_64 交叉验证与打包",
+        "PE/COFF ARM64 交叉工具链 + KVMM Win11 验证",
+        "Windows x64 经 KVMM Win11 ARM64 Prism 原生验证",
     ];
     let pkgs: const u8[:][6] = ["DMG · ZIP ", "DMG · ZIP ", "AppImage · tar.gz ", "AppImage · tar.gz ", "EXE · ZIP ", "EXE · ZIP "];
     let etas: const u8[:][6] = ["~4m", "~5m", "~6m", "~8m", "~9m", "~14m"];
@@ -222,7 +222,7 @@ fn render_detail_view(draft: kgpui::Elements&, page: i64, m: const dashboard_mod
 
     let run_idx = if m.detail_selected_run >= 0 && m.detail_selected_run < (m.builds.len as! i32) { m.detail_selected_run } else { 0 };
     let run_name = if m.builds.len > 0 { m.builds[run_idx].col1[..] } else { "kact-core" };
-    let run_ver = if m.builds.len > 0 { m.builds[run_idx].col2[..] } else { "0.7.2" };
+    let run_ver = if m.builds.len > 0 { m.builds[run_idx].col2[..] } else { "0.8.0" };
     let run_ok = m.builds.len == 0 || (m.builds[run_idx].status[..] != "error" && m.builds[run_idx].status[..] != "failed");
 
     // 1. Detail Header Row (exact build-detail.png)
@@ -241,7 +241,7 @@ fn render_detail_view(draft: kgpui::Elements&, page: i64, m: const dashboard_mod
     let dhdr = draft.child(dag_card, draft.keyed(dag_card, "h").flex_row().items_center().justify_between().w_full(), "");
     let dhl = draft.child(dhdr, draft.keyed(dhdr, "l").flex_col().gap(2), "");
     let _ = draft.child(dhl, draft.keyed(dhl, "t").text_left().text_color(pal.fg_default).text_size(14).line_height(19).font_weight(700), kstack_atoms::tr(en, "跨平台编译与原生验证 DAG", "Cross-Platform Build & Verify DAG"));
-    let _ = draft.child(dhl, draft.keyed(dhl, "s").text_left().text_color(pal.fg_subtle).text_size(11.5).line_height(15), kstack_atoms::tr(en, "展示交叉编译阶段与目标架构 QEMU 原生打包验证的依赖链路 · 点击节点筛选日志", "Shows cross-compile stages -> native QEMU package verification · Click node to filter logs"));
+    let _ = draft.child(dhl, draft.keyed(dhl, "s").text_left().text_color(pal.fg_subtle).text_size(11.5).line_height(15), kstack_atoms::tr(en, "展示交叉编译阶段与目标架构 KVMM 原生打包验证的依赖链路 · 点击节点筛选日志", "Shows cross-compile stages -> native KVMM package verification · Click node to filter logs"));
     let _ = draft.child(dhdr, draft.keyed(dhdr, "col").px(10).py(4).rounded(7).bg(pal.bg_raised).border_1().border_color(pal.border).text_color(pal.fg_muted).text_size(11.5).line_height(15).on_click(dashboard_model::ACT_DETAIL_OPT_BASE + 0), if m.detail_dag_collapsed { kstack_atoms::tr(en, "+ 展开 DAG", "+ Expand DAG") } else { kstack_atoms::tr(en, "- 折叠 DAG", "- Collapse DAG") });
 
     if !m.detail_dag_collapsed {

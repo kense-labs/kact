@@ -1,5 +1,5 @@
 // Infrastructure Layer: Build Environment & Toolchain Probe Manager.
-// Probes local host toolchains (k, rustc, cargo, zig, bun, node, qemu, swtpm, gh, codesign, xcrun, zstd, rsync),
+// Probes local host Pure-K runtimes (k, kvmm, knix, krun) and cross-compile toolchains (rustc, cargo, zig, bun, node, gh, codesign, xcrun, zstd, rsync),
 // checks version locks, highlights drift, and returns structured JSON for CLI (`kact env probe`) and Web UI.
 
 namespace env_manager;
@@ -246,16 +246,72 @@ fn probe_xwin_cache(warnings: u8[..255][>..]&) -> ToolProbe {
     return tp;
 }
 
+fn probe_sibling_tool(label: const u8[:], env_key: const u8[:], rel_repo: const u8[:], bin_name: const u8[:], arg1: const u8[:], locked: const u8[:], expected_sub: const u8[:]) -> ToolProbe {
+    var tp = ToolProbe {
+        name: kboot_ddd::clip(label, 31),
+        locked: kboot_ddd::clip(locked, 31),
+        ..
+    };
+    var bin_p: u8[>..] = [];
+    var ev: u8[>..] = [];
+    if env_key.len > 0 && env(env_key, ev) && ev.len > 0 && file_exists(ev[..]) {
+        bin_p.append(ev[..]);
+    } else {
+        var cur_wd: u8[>..] = [];
+        cwd(cur_wd);
+        if cur_wd.len > 0 {
+            let c1 = str(cur_wd[..], "/../", rel_repo, "/build/", bin_name);
+            if file_exists(c1[..]) { bin_p.append(c1[..]); }
+        }
+        if bin_p.len == 0 {
+            let ka = str("/Volumes/GXF-Q-8T/kense/", rel_repo, "/build/", bin_name);
+            if file_exists(ka[..]) { bin_p.append(ka[..]); }
+        }
+        if bin_p.len == 0 { let _ = find_bin(bin_name, bin_p); }
+    }
+    if bin_p.len == 0 {
+        tp.status = "missing";
+        tp.detected = "not found";
+        return tp;
+    }
+    var args: u8[>..] = [];
+    if arg1.len > 0 { k3s_admin::push_arg(args, arg1); }
+    var sout: u8[>..] = []; var serr: u8[>..] = [];
+    let rc = k3s_admin::run_bin(bin_p[..], args[..], "", sout, serr, 5000);
+    var ln: u8[>..] = [];
+    first_line(if sout.len > 0 { sout[..] } else { serr[..] }, ln);
+    if rc != 0 && ln.len == 0 {
+        tp.status = "missing";
+        tp.detected = "probe failed";
+        return tp;
+    }
+    tp.detected = kboot_ddd::clip(ln[..], 127);
+    if expected_sub.len > 0 && find_icase(ln[..], expected_sub) < 0 {
+        tp.status = "drift";
+    } else {
+        tp.status = "ok";
+    }
+    return tp;
+}
+
 fn probe_host_toolchains(out: ToolProbe[>..]&) {
     out.clear();
     out.push(probe_one("K / Klang", "k", "--version", ">=0.9.3", "k v"));
-    out.push(probe_one("QEMU aarch64", "qemu-system-aarch64", "--version", ">=11.0", "QEMU emulator"));
-    out.push(probe_one("QEMU x86_64", "qemu-system-x86_64", "--version", ">=11.0", "QEMU emulator"));
-    out.push(probe_one("qemu-img", "qemu-img", "--version", ">=11.0", "qemu-img version"));
-    out.push(probe_one("swtpm (TPM2)", "swtpm", "--version", ">=0.10", "0.10"));
-    out.push(probe_one("Zig", "zig", "version", "0.17.1 (proj)", "0.17.1"));
-    out.push(probe_one("Bun", "bun", "--version", "1.4.5 (proj)", "1.4.5"));
-    out.push(probe_one("Node.js", "node", "--version", ">=24.0", "v"));
+    out.push(probe_sibling_tool("KVMM (Pure-K HVF)", "KACT_KVMM_BIN", "kvmm", "kvmm", "doctor", "Pure-K v2", "kvmm"));
+    out.push(probe_sibling_tool("Knix (Zero-HV ELF)", "KACT_KNIX_BIN", "knix", "knix", "doctor", "zero-HV", "knix"));
+    out.push(probe_sibling_tool("KRun (Zero-HV OCI)", "KACT_KRUN_VM_BIN", "krun", "krun-vm", "backend", "knix+kvmm", "knix"));
+    var ros = ToolProbe { name: "RosettaLinux (x64)", locked: "optional", .. };
+    if file_exists("/Library/Apple/usr/libexec/oah/RosettaLinux/rosetta") {
+        ros.status = "ok";
+        ros.detected = "/Library/Apple/usr/libexec/oah/RosettaLinux/rosetta";
+    } else {
+        ros.status = "ok";
+        ros.detected = "not present (FEX/Box64 fallback)";
+    }
+    out.push(ros);
+    out.push(probe_one("Zig", "zig", "version", ">=0.16", "0."));
+    out.push(probe_one("Bun", "bun", "--version", ">=1.2", "1."));
+    out.push(probe_one("Node.js", "node", "--version", ">=20.0", "v"));
     out.push(probe_one("GitHub CLI", "gh", "--version", ">=2.0", "gh version"));
     out.push(probe_zstd());
     out.push(probe_one("rsync", "rsync", "--version", "installed", "rsync"));

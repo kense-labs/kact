@@ -132,17 +132,17 @@ KAct Unified Dashboard (:10350)
 
 ### 页面 4：虚拟机管理（Virtual Machines）
 
-![QEMU 虚拟机管理：运行实例与 Git 代码化蓝图](screenshots/vms.png)
+![Pure-K KVMM 虚拟机管理：运行实例与 Git 代码化蓝图](screenshots/vms.png)
 
 - **双子页签**：
-  - **运行实例（VM Fleet）**：支持卡片/列表切换；每张卡片展示 OS 图标、HVF/TCG 加速徽章、L1 模板哈希、SSH 端口、PID/TPM2/租约、一键复制 `kact vm ssh <name>`，以及 `启动` / `调配启动 (--ram/--wait)` / `停止` / `SSH / 日志` / `SSH 冒烟` / `快照` / `克隆` / `删除 (--purge)` 全套操作；启动命中 `HTTP 429` 内存预算拒绝时自动弹出含预算明细与一键建议降配值（`--ram`）的调配启动弹窗。
+  - **运行实例（VM Fleet）**：支持卡片/列表切换；每张卡片展示 OS 图标、KVMM HVF / Hardware-TSO / Zero-HV `knix` 加速徽章、L1 模板哈希、PID/vTPM2/租约、一键复制 `kact vm exec <name>`，以及 `启动` / `调配启动 (--ram auto|--ram MB/--wait)` / `停止` / `控制台/日志` / `Vsock 冒烟` / `KVMS v2 快照` / `克隆` / `删除 (--purge)` 全套操作；启动命中 `HTTP 429` 内存预算拒绝时自动弹出含预算明细与一键 `--ram auto` 调配启动弹窗。
   - **Git 代码化蓝图（Git VM-as-Code）**：实时展示 `.kact/vms.kcl` + `.kact/vms.lock` 的 L0→L1 漂移矩阵与 Git 卫生检查告警，支持 **Up 自动下载 cloudimg 与生成 SSH 密钥** 开关、单机 `Up` / `重烘焙 L1` / `<100ms 重置` / `导出 .kbox`（Windows 授权介质禁用并提示 403 合规红线）、`查看 vms.kcl`、`同步 Lock`、`反向导出蓝图`。
 - **顶部工具栏**：「创建虚拟机（9 步向导）」「Windows 向导（`init-windows` 合规向导）」「Win PE 预检（Tier-1）」「模板 GC（孤儿模板扫描与回收）」「导入目录」「回收空闲」「停止全部」。
 
 ### 页面 5：构建环境管理（Environments）
 
 - 顶部内置三档 Profile 分段切换器（`default` / `rust-cross` / `tauri-cross`），调用 `GET /api/envs?profile=...` 实时探测宿主机工具链：
-  - `default`：QEMU、`qemu-img`、`swtpm`、`zstd`、`7z`、`k`、`bun`、`node`、`cargo`、`rustc`、`zig`、`gh`、`ssh` 等基础工具；
+  - `default`：`kvmm`、`knix`、`krun-vm`、`zstd`、`7z`、`k`、`bun`、`node`、`cargo`、`rustc`、`zig`、`gh` 等纯 K 零 QEMU 基础工具；
   - `rust-cross` / `tauri-cross`：额外核验 `rustc`（检测 Homebrew 抢占 `rustup` 的 PATH 冲突并输出警告横幅）、`x86_64-pc-windows-msvc` rust-std、`cargo-xwin`、`lld-link` / `llvm-rc` / `clang-cl`、`makensis`（NSIS）、`xwin` CRT 缓存、`llvm-readobj` 与 UTF-8 Locale 护栏。
 
 ### 页面 6：发布管理（Releases）

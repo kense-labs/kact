@@ -79,8 +79,9 @@ fn classify_changed_path(rel: const u8[:]) -> i32 {
        starts_with(rel, "src/infrastructure/kcl_loader.k") {
         return UNIT_LOCK_AUDIT | UNIT_DEV_ENGINE | UNIT_AGENT_MCP | UNIT_TLA;
     }
-    if starts_with(rel, "src/application/build_orchestrator.k") || starts_with(rel, "src/infrastructure/qemu_") ||
-       starts_with(rel, "src/infrastructure/vm_") || starts_with(rel, "src/infrastructure/build_") {
+    if starts_with(rel, "src/application/build_orchestrator.k") ||
+       starts_with(rel, "src/infrastructure/kvmm_") || starts_with(rel, "src/infrastructure/vm_") ||
+       starts_with(rel, "src/infrastructure/build_") {
         return UNIT_LOCK_AUDIT | UNIT_LOCAL_BUILD | UNIT_TLA;
     }
     if starts_with(rel, "src/") || rel == "kact.k" || rel == "k.kcl" || rel == "k.lock" {

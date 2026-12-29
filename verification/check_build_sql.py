@@ -6,7 +6,7 @@ import re
 import subprocess
 
 STORE = Path(__file__).resolve().parents[1] / "src/infrastructure/build_store.k"
-PIN = "cffac7f9fa0471c23f16bfe415474a50d61fcba65832ff4609d909aa4a8032ee"
+PIN = "432c916e13a57fc1bb08de5dc94e644faec8ecea21c97ce776e9255b2e34c542"
 PRELUDE = """
 (set-logic QF_SLIA)
 (declare-const parent String)
