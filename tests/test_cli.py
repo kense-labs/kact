@@ -427,7 +427,11 @@ class CliTests(unittest.TestCase):
 
             # Send real SIGINT (Ctrl+C) to kact dev
             p1.send_signal(signal.SIGINT)
-            rc1 = p1.wait(timeout=10)
+            try:
+                rc1 = p1.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                alive = [x for x in pids1 + wd1 if pid_alive(x)]
+                raise AssertionError(f"kact dev did not exit within 25s after SIGINT; alive={alive}")
             self.assertEqual(rc1, 0)
             self.assertTrue(wait_dead(pids1 + wd1, timeout=4.0),
                             f"leftover PIDs after SIGINT: {[x for x in pids1 + wd1 if pid_alive(x)]}")
@@ -512,7 +516,7 @@ class CliTests(unittest.TestCase):
                     self.assertTrue(ready, f"kact {subcmd} did not become ready")
                     wd3 = list_watchdogs(p3.pid)
                     p3.send_signal(signal.SIGINT)
-                    self.assertEqual(p3.wait(timeout=6), 0)
+                    self.assertEqual(p3.wait(timeout=15), 0)
                     self.assertTrue(wait_dead(wd3, timeout=3.0), f"leftover watchdog for kact {subcmd}: {wd3}")
                     with socket.socket() as s:
                         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

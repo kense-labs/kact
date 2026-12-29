@@ -110,6 +110,7 @@ fn run_shell_sync(cmd: const u8[:], cwd_dir: const u8[:], extra_env_nul: const u
 fn start_background(resource_name: const u8[:], cmd: const u8[:], cwd_dir: const u8[:],
                     rp: RunningProc&, session_id: const u8[:] = "", pgid_file: const u8[:] = "", control_port: i32 = 0) -> bool {
     stop_background(rp);
+    if is_cancelled() { return false; }
     var argv: u8[>..] = [];
     build_sh_argv(cmd, pgid_file.len > 0, argv);
     var env_buf: u8[>..] = [];
