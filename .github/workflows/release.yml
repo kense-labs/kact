@@ -29,7 +29,7 @@ jobs:
           - os: macos-15
             platform: macos-arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.3'
       PLATFORM: ${{ matrix.platform }}
@@ -43,8 +43,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build pkg-config \
-            libx11-dev libxext-dev libxrandr-dev libxfixes-dev libxi-dev \
-            libxkbcommon-dev libwayland-dev wayland-protocols libvulkan-dev
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev libwayland-bin wayland-protocols libegl-dev \
+            libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
       - name: Build, test, and bundle kact + k3s
         run: bash .github/release.sh
       - uses: actions/upload-artifact@v4

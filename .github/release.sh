@@ -17,7 +17,9 @@ mkdir -p build dist
 export K_STDLIB="$work/$compiler/stdlib" K="$work/$compiler/k"
 "$K" build -O2 kact.k -o build/kact
 # Avoid inheriting the runner's event and actor in CLI fixture workflows.
-env -i HOME="$HOME" PATH="$PATH" K_STDLIB="$K_STDLIB" K="$K" make test
+env -i HOME="$HOME" PATH="$PATH" K_STDLIB="$K_STDLIB" K="$K" \
+  ${MACOSX_DEPLOYMENT_TARGET:+MACOSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"} \
+  make test
 # Bundle standalone k3s binary underneath kact (SHA-256 verified)
 PLATFORM="$PLATFORM" K3S_VERSION="$K3S_VERSION" OUT_DIR="$PWD/build" bash scripts/bundle_k3s.sh
 ./build/k3s version
