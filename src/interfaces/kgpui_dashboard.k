@@ -200,13 +200,10 @@ fn capture_snapshot_png_software(m: const dashboard_model::DashboardModel&, out_
     return write_file(out_png_path, png[..]);
 }
 
-// Capture a deterministic native PNG screenshot of any KGPUI Dashboard view in ~10ms (zero browser!).
-fn capture_snapshot_png(m: const dashboard_model::DashboardModel&, out_png_path: const u8[:],
-                        width: i32 = 1440, height: i32 = 900) -> bool {
+fn capture_snapshot_png_gpu(m: const dashboard_model::DashboardModel&, out_png_path: const u8[:],
+                            width: i32 = 1440, height: i32 = 900) -> bool {
     var host = desktop::Host { .. };
-    if !host.open("KAct Snapshot", width, height, true) {
-        return capture_snapshot_png_software(m, out_png_path, width, height);
-    }
+    if !host.open("KAct Snapshot", width, height, true) { return false; }
     var images = desktop::Images { .. };
     defer host.close(images);
 
@@ -245,6 +242,14 @@ fn capture_snapshot_png(m: const dashboard_model::DashboardModel&, out_png_path:
     var png: u8[>..] = [];
     if !png_encoder::encode_rgba_png(pixels, if pw > 0 { pw } else { width }, if ph > 0 { ph } else { height }, png) { return false; }
     return write_file(out_png_path, png[..]);
+}
+
+// Capture a deterministic native PNG screenshot of any KGPUI Dashboard view in ~10ms (zero browser!).
+// Falls back to Pure-K CPU Scene rasterization if any GPU / headless surface step is unavailable.
+fn capture_snapshot_png(m: const dashboard_model::DashboardModel&, out_png_path: const u8[:],
+                        width: i32 = 1440, height: i32 = 900) -> bool {
+    if capture_snapshot_png_gpu(m, out_png_path, width, height) { return true; }
+    return capture_snapshot_png_software(m, out_png_path, width, height);
 }
 
 // Launch interactive native KGPUI GPU window for the unified KAct Dashboard.

@@ -64,8 +64,10 @@ fn main() {
     // 4. Verify Pure-K CPU Scene fallback (used on headless Linux CI without VK_EXT_headless_surface)
     let sw_light = "/tmp/kact_kgpui_sw_light.png";
     let sw_dark = "/tmp/kact_kgpui_sw_dark.png";
+    let sw_diff = "/tmp/kact_kgpui_sw_diff.png";
     let _ = delete_file(sw_light);
     let _ = delete_file(sw_dark);
+    let _ = delete_file(sw_diff);
     m.nav.theme = dashboard_nav_ctx::THEME_LIGHT;
     dashboard_nav_ctx::nav_select_view(m.nav, dashboard_nav_ctx::VIEW_DEV);
     assert(kgpui_dashboard::capture_snapshot_png_software(m, sw_light, 960, 600));
@@ -78,7 +80,14 @@ fn main() {
     assert(read_file(sw_dark, sw_db));
     assert(sw_db.len > 10000 && sw_db[0] == 137 && sw_db[1] == 80 && sw_db[2] == 78 && sw_db[3] == 71);
     assert(sw_lb[..] != sw_db[..]);
+    m.nav.theme = dashboard_nav_ctx::THEME_LIGHT;
+    dashboard_nav_ctx::nav_select_view(m.nav, dashboard_nav_ctx::VIEW_CHANGES);
+    assert(kgpui_dashboard::capture_snapshot_png_software(m, sw_diff, 960, 600));
+    var sw_dfb: u8[>..] = [];
+    assert(read_file(sw_diff, sw_dfb));
+    assert(sw_dfb.len > 10000 && sw_dfb[..] != sw_lb[..]);
     let _ = delete_file(sw_light);
     let _ = delete_file(sw_dark);
+    let _ = delete_file(sw_diff);
     write_stdout(str("kgpui_gpu_smoke_tests: ALL PASSED (driver=", gfx::driver(), ", 3x 960x600 RGBA->PNG + CPU fallback verified)\n"));
 }
