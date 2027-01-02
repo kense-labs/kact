@@ -11,10 +11,14 @@ import kboot_ddd;
 import kgpui;
 import src.domain.dashboard_nav_ctx;
 import src.domain.agent_session_ctx;
+import src.domain.mobile_studio_ctx;
+import src.infrastructure.mobile_studio_bridge;
 import src.presentation.dashboard_model;
 import src.presentation.dashboard_view;
 import src.application.agent_runtime_service;
+import src.application.fleet.fleet_service;
 import src.interfaces.kgpui_dashboard;
+import src.interfaces.unified_mcp_gateway;
 
 fn jesc(out: u8[>..]&, s: const u8[:]) {
     agent_runtime_service::jesc(out, s);
@@ -181,6 +185,39 @@ fn handle_jsonrpc_line(model: dashboard_model::DashboardModel&, gate: agent_sess
     if method == "tools/call" {
         let params = json::member(root, "params");
         let tname, _ = json::as_string(json::member(params, "name"));
+        if tname == "fleet_status" || tname == "test_loop_run" || tname == "take_over" || tname == "hand_back" {
+            let targs = json::member(params, "arguments");
+            let tgt_s, _ = json::as_string(json::member(targs, "target"));
+            let os_s, _ = json::as_string(json::member(targs, "os"));
+            let st_v, _ = json::as_i64(json::member(targs, "steps"));
+            var fs = fleet_service::FleetState { .. };
+            fleet_service::init_fleet(fs, 32768);
+            var upayload: u8[>..] = [];
+            let uok = unified_mcp_gateway::dispatch_unified_tool(fs, tname, tgt_s, os_s, st_v, upayload);
+            reply_out.append("{\"jsonrpc\":\"2.0\",\"id\":"); reply_out.append(id_raw[..]);
+            reply_out.append(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"");
+            jesc(reply_out, upayload[..]);
+            reply_out.append("\"}],\"structuredContent\":");
+            reply_out.append(upayload[..]);
+            reply_out.append(",\"isError\":");
+            reply_out.append(if uok { "false" } else { "true" });
+            reply_out.append("}}");
+            return true;
+        }
+        // Forward KMobile Studio simulator tool calls to loopback `/mcp` when configured (agent-scoped, zero token).
+        if tname != "describe" && tname != "probe" && tname != "dry_run" && tname != "invoke" && tname != "query" {
+            var surl: u8[>..] = [];
+            var murl: u8[>..] = [];
+            var sport: i32 = 0;
+            if mobile_studio_bridge::probe_configured_studio(surl, murl, sport) {
+                var mcache = mobile_studio_ctx::StudioSessionCache { .. };
+                let _ = mobile_studio_bridge::refresh_sessions_from_studio(sport, mcache);
+                var mreply: u8[>..] = [];
+                let ok_m = mobile_studio_bridge::proxy_mcp_jsonrpc_line(sport, trimmed, mcache, mreply);
+                reply_out.append(mreply[..]);
+                return ok_m;
+            }
+        }
         let targs = json::member(params, "arguments");
         let sc_s, _ = json::as_string(json::member(targs, "scope"));
         let off_v, _ = json::as_i64(json::member(targs, "offset"));

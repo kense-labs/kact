@@ -168,6 +168,11 @@ root struct DashboardModel {
     releases: SimpleItemRow[>..] = [],
     cache_items: SimpleItemRow[>..] = [],
 
+    // Embedded KMobile Studio loopback preview metadata (never stores X-Studio-Token)
+    mobile_studio_ready: bool = false,
+    mobile_studio_url: u8[..127] = "",
+    mobile_mcp_url: u8[..127] = "",
+
     // Interactive KStack view controls (Builds, Detail, Dev, Diff/Graph, VMs, Releases)
     build_arch_mask: i32 = 63,
     build_mode_idx: i32 = 1, // 0=dev, 1=candidate, 2=release

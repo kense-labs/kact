@@ -33,6 +33,7 @@ import src.infrastructure.executor;
 import src.infrastructure.k3s_admin;
 import src.infrastructure.ci_scheduler;
 import src.infrastructure.ssh_runners;
+import src.infrastructure.mobile_studio_bridge;
 import src.application.build_orchestrator;
 import .diff_api;
 
@@ -237,9 +238,9 @@ fn is_control_post_authorized(hdr_block: const u8[:], bound_host: const u8[:], p
 }
 
 fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
-    let reason = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 403 { "Forbidden" } else if status == 404 { "Not Found" } else if status == 413 { "Payload Too Large" } else { "Internal Server Error" };
+    let reason = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 403 { "Forbidden" } else if status == 404 { "Not Found" } else if status == 413 { "Payload Too Large" } else if status == 503 { "Service Unavailable" } else { "Internal Server Error" };
     var resp: u8[>..] = [];
-    format(resp, "HTTP/1.1 ", status, " ", reason, "\r\nContent-Type: ", ctype, "\r\nContent-Length: ", body.len, "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
+    format(resp, "HTTP/1.1 ", status, " ", reason, "\r\nContent-Type: ", ctype, "\r\nContent-Length: ", body.len, "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
     resp.append(body);
     var off: i64 = 0;
     while off < resp.len {
@@ -252,13 +253,13 @@ fn send_http(fd: i64, status: i32, ctype: const u8[:], body: const u8[:]) {
 fn serve_dashboard_meta(fd: i64, hdr_block: const u8[:], init_mode: const u8[:]) {
     var body_out: u8[>..] = [];
     format(body_out, "{\"engine\":\"kgpui\",\"web\":false,\"mode\":\"", init_mode,
-           "\",\"views\":14,\"endpoints\":{\"healthz\":\"/healthz\",\"view\":\"/api/v1alpha1/view\",\"diff\":\"/api/diff/status\",\"mcp\":\"kact mcp\"}}");
+           "\",\"views\":14,\"endpoints\":{\"healthz\":\"/healthz\",\"readyz\":\"/readyz\",\"mobileStudio\":\"/api/mobile/studio\",\"view\":\"/api/v1alpha1/view\",\"diff\":\"/api/diff/status\",\"mcp\":\"kact mcp\"}}");
     var etag: u8[>..] = [];
     format(etag, "W/\"kact-kgpui-", init_mode, "-", body_out.len, "\"");
     var inm: u8[>..] = [];
     if get_hdr(hdr_block, "If-None-Match", inm) && trim(inm[..]) == etag[..] {
         var resp304: u8[>..] = [];
-        format(resp304, "HTTP/1.1 304 Not Modified\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        format(resp304, "HTTP/1.1 304 Not Modified\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         var off0: i64 = 0;
         while off0 < resp304.len {
             let n = net::write(fd, resp304[off0..]);
@@ -268,7 +269,7 @@ fn serve_dashboard_meta(fd: i64, hdr_block: const u8[:], init_mode: const u8[:])
         return;
     }
     var resp: u8[>..] = [];
-    format(resp, "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ", body_out.len, "\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
+    format(resp, "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ", body_out.len, "\r\nETag: ", etag[..], "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
     resp.append(body_out[..]);
     var off: i64 = 0;
     while off < resp.len {
@@ -312,9 +313,41 @@ fn handle_request(db: const kboot_orm::Db&, cfg: const ControlServerCfg&, hdr_bl
         return;
     }
 
-    // 2. Healthz
+    // 2. Healthz & Readyz
     if method == "GET" && path == "/healthz" {
         send_http(fd, 200, "application/json", "{\"status\":\"ok\"}");
+        return;
+    }
+    if method == "GET" && path == "/readyz" {
+        let ping_err = kboot_orm::db_exec(db, "SELECT 1;");
+        if kboot_ddd::is_err(ping_err) {
+            send_http(fd, 503, "application/json", "{\"status\":\"not_ready\",\"db\":\"error\"}");
+        } else {
+            send_http(fd, 200, "application/json", "{\"status\":\"ready\",\"db\":\"ok\"}");
+        }
+        return;
+    }
+    if method == "GET" && path == "/api/mobile/studio" {
+        var host_v: u8[>..] = [];
+        if !get_hdr(hdr_block, "Host", host_v) || !is_allowed_host(host_v[..], cfg.host[..]) {
+            send_http(fd, 403, "application/json", "{\"error\":\"forbidden: invalid Host header\"}");
+            return;
+        }
+        var surl: u8[>..] = [];
+        var murl: u8[>..] = [];
+        var sport: i32 = 0;
+        let ok = mobile_studio_bridge::probe_configured_studio(surl, murl, sport);
+        var resp_j: u8[>..] = [];
+        if ok {
+            resp_j.append("{\"ok\":true,\"ready\":true,\"studioUrl\":");
+            json::format_string(resp_j, surl[..]);
+            resp_j.append(",\"mcpUrl\":");
+            json::format_string(resp_j, murl[..]);
+            format(resp_j, ",\"port\":", sport, "}");
+        } else {
+            resp_j.append("{\"ok\":true,\"ready\":false,\"studioUrl\":\"\",\"mcpUrl\":\"\",\"hint\":\"Run `kact mobile studio --no-open` to start loopback multi-device Studio\"}");
+        }
+        send_http(fd, 200, "application/json", resp_j[..]);
         return;
     }
 

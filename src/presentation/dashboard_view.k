@@ -522,8 +522,14 @@ fn render_dev_view(draft: kgpui::Elements&, page: i64, m: const dashboard_model:
             let _ = draft.child(c1, draft.keyed(c1, "cmd").text_left().text_color(pal.badge_m).text_size(12).line_height(18).font_weight(600), "kact dev --dir .");
             let _ = draft.child(c1, draft.keyed(c1, "tip").text_color(pal.fg_subtle).text_size(11.5).line_height(18), tr(en, "启动多服务编排与热重载日志流", "Start multi-service dev orchestrator"));
             let c2 = draft.child(cmds, draft.keyed(cmds, "c2").flex_row().items_center().justify_between().w_full().px(14).py(12).rounded(8).bg(pal.bg_surface).border_1().border_color(pal.border), "");
-            let _ = draft.child(c2, draft.keyed(c2, "cmd").text_left().text_color(pal.ok_fg).text_size(12).line_height(18).font_weight(600), "kact mobile dev --device iphone-16-pro");
-            let _ = draft.child(c2, draft.keyed(c2, "tip").text_color(pal.fg_subtle).text_size(11.5).line_height(18), tr(en, "进入 KUI + KGPUI 纯 K 移动端实时预览", "Launch KUI + KGPUI Mobile Studio"));
+            let mob_cmd = if m.mobile_studio_ready && m.mobile_studio_url.len > 0 { m.mobile_studio_url[..] } else { "kact mobile studio --no-open" };
+            let mob_tip = if m.mobile_studio_ready {
+                tr(en, "KMobile 多端并排预览已就绪 · 浏览器打开并可随时 Take Over 接管", "KMobile Studio Live · Open side-by-side grid & Take Over")
+            } else {
+                tr(en, "启动 KMobile 多端模拟器（Android/iOS/KUI 并排预览 + MCP + Take Over）", "Launch KMobile Studio (Android/iOS/KUI side-by-side grid + MCP)")
+            };
+            let _ = draft.child(c2, draft.keyed(c2, "cmd").text_left().text_color(pal.ok_fg).text_size(12).line_height(18).font_weight(600), mob_cmd);
+            let _ = draft.child(c2, draft.keyed(c2, "tip").text_color(pal.fg_subtle).text_size(11.5).line_height(18), mob_tip);
             let c3 = draft.child(cmds, draft.keyed(cmds, "c3").flex_row().items_center().justify_between().w_full().px(14).py(12).rounded(8).bg(pal.bg_surface).border_1().border_color(pal.border), "");
             let _ = draft.child(c3, draft.keyed(c3, "cmd").text_left().text_color(pal.warn_fg).text_size(12).line_height(18).font_weight(600), "kact diff");
             let _ = draft.child(c3, draft.keyed(c3, "tip").text_color(pal.fg_subtle).text_size(11.5).line_height(18), tr(en, "打开 JetBrains 级分栏代码变更审查器", "Open JetBrains-grade Split Diff Editor"));

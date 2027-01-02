@@ -102,12 +102,17 @@ fn set_err(ps: KclParser&, msg: const u8[:]) {
     }
 }
 
-fn is_ident_start(c: u8) -> bool {
+fn is_ident_start(c: u8) -> bool
+    ensures ascii_alpha_or_underscore: result == ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_')
+{
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
-fn is_ident_char(c: u8) -> bool {
-    return is_ident_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.';
+fn is_ident_char(c: u8) -> bool
+    ensures rejects_control_and_space: !(c <= ' ') || !result
+    ensures exact_ident_char: result == ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9') || c == '-' || c == '.')
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9') || c == '-' || c == '.';
 }
 
 fn skip_ws_comments(src: const u8[:], ps: KclParser&) {
@@ -363,10 +368,16 @@ recursive fn parse_block_body(src: const u8[:], ps: KclParser&, doc: KclDoc&, pa
     return true;
 }
 
+fn can_accept_source_len(len: i64) -> bool
+    ensures bounded_1mib: result == (len >= 0 && len <= 1048576)
+{
+    return len >= 0 && len <= 1048576;
+}
+
 fn parse(src: const u8[:], doc: KclDoc&) -> kboot_ddd::DomainError {
     doc.nodes.clear();
     doc.text.clear();
-    if src.len > 1048576 {
+    if !can_accept_source_len(src.len) {
         return kboot_ddd::err_validation("kcl", "KCL file exceeds 1 MiB safety limit");
     }
     doc.root = new_node(doc, KCL_BLOCK, 1);

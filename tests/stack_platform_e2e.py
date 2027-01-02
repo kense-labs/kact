@@ -12,7 +12,14 @@ import urllib.error
 import urllib.request
 
 KACT = Path(os.environ.get("KACT_BIN", "build/kact")).resolve()
-SERVER = Path(os.environ["KSTACK_BIN"]).resolve()
+_default_kstack = Path(__file__).resolve().parents[2] / "kstack" / "build" / "kstack"
+_kstack_env = os.environ.get("KSTACK_BIN")
+SERVER = Path(_kstack_env).resolve() if _kstack_env else _default_kstack
+if not SERVER.is_file():
+    raise SystemExit(
+        f"KStack server binary not found at {SERVER}. "
+        "Build ../kstack or set KSTACK_BIN=/path/to/kstack before running `make e2e-stack`."
+    )
 http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

@@ -205,6 +205,15 @@ fn test_live_update_policy_and_session_state() {
     assert_true(session_ctx::local_budget_ms(true, 9900, 10000) == 100, "CI short deadline");
     assert_true(session_ctx::local_budget_ms(true, 10000, 10000) == 0, "CI deadline reached");
     assert_true(session_ctx::local_budget_ms(true, 10001, 10000) == 0, "CI deadline expired");
+    // Overflow & boundary regression tests for local_budget_ms + scheduler/kcl domain guards
+    assert_true(session_ctx::local_budget_ms(false, 0, 0, 2147483647) == 2147483647, "large command_sec clamps without i32 overflow");
+    assert_true(session_ctx::local_budget_ms(false, 0, 0, 3000000) == 2147483647, "over-i32-ms command_sec clamps safely");
+    assert_true(session_ctx::local_budget_ms(false, 0, 0, -5) == 120000, "negative command_sec falls back to default");
+    assert_true(scheduler_ctx::should_live_update(true, false, true, true, true, false, true) == scheduler_ctx::DECISION_LIVE_UPDATE, "should_live_update fast path");
+    assert_true(scheduler_ctx::should_live_update(true, false, true, true, true, true, true) == scheduler_ctx::DECISION_FULL_REBUILD, "should_live_update fallback forces full");
+    assert_true(!scheduler_ctx::can_launch_slot(true, session_ctx::UPD_PENDING, 0, 4), "disabled slot cannot launch");
+    assert_true(!scheduler_ctx::can_launch_slot(false, session_ctx::UPD_PENDING, 4, 4), "full parallel cap blocks launch");
+    assert_true(kcl_ctx::can_accept_source_len(1048576) && !kcl_ctx::can_accept_source_len(1048577), "kcl 1 MiB source limit");
     assert_true(session_ctx::evaluate_ci_verdict(ws, states[..], 350, 10000) == session_ctx::CI_PASS, "CI PASS");
 
     // Disable api -> trigger must return conflict

@@ -77,6 +77,14 @@ run_one_pass() {
   python3 -B "$ROOT/tests/verify_native_console.py" "$KACT" "$port" "$tmp"
   echo "  [OK] KGPUI 14 views, six target cards and 1440x900 GPU capture"
 
+  # 1b. Verify enterprise /readyz probe and X-Frame-Options security header
+  local readyz hdrs
+  readyz="$(curl -sf "http://127.0.0.1:$port/readyz")"
+  echo "$readyz" | grep -q '"status":"ready"' || { echo "FAIL: /readyz unexpected body: $readyz"; exit 1; }
+  hdrs="$(curl -sI "http://127.0.0.1:$port/healthz")"
+  echo "$hdrs" | grep -qi 'X-Frame-Options: DENY' || { echo "FAIL: missing X-Frame-Options: DENY header"; exit 1; }
+  echo "  [OK] GET /readyz reports DB readiness and HTTP responses include X-Frame-Options: DENY"
+
   # 2. Verify live host telemetry & 32 GiB budget policy
   local metrics
   metrics="$(curl -sf "http://127.0.0.1:$port/api/metrics/host")"
@@ -117,15 +125,18 @@ run_one_pass() {
   fi
 
   # 5b. Verify workspace project discovery, workflows, unified runners, cache telemetry, and artifact registration
-  local projs wfs runners cache_res
+  local projs wfs runners cache_res sample_proj="kcode"
+  if [[ ! -f "$ROOT/../kcode/.github/workflows/cross-build.yml" && -f "$ROOT/../kchat/.github/workflows/cross-build.yml" ]]; then
+    sample_proj="kchat"
+  fi
   projs="$(curl -sf "http://127.0.0.1:$port/api/projects")"
-  echo "$projs" | grep -q '"kcode"' || { echo "FAIL: /api/projects missing kcode: $projs"; exit 1; }
-  wfs="$(curl -sf "http://127.0.0.1:$port/api/workflows?project=kcode")"
+  echo "$projs" | grep -q "\"$sample_proj\"" || { echo "FAIL: /api/projects missing $sample_proj: $projs"; exit 1; }
+  wfs="$(curl -sf "http://127.0.0.1:$port/api/workflows?project=$sample_proj")"
   echo "$wfs" | grep -q '"cross-build.yml"' || { echo "FAIL: /api/workflows missing cross-build.yml: $wfs"; exit 1; }
   local wfy wf_bad
-  wfy="$(curl -sf "http://127.0.0.1:$port/api/workflows/yaml?project=kcode&file=cross-build.yml")"
+  wfy="$(curl -sf "http://127.0.0.1:$port/api/workflows/yaml?project=$sample_proj&file=cross-build.yml")"
   echo "$wfy" | grep -q '"yaml":' || { echo "FAIL: /api/workflows/yaml missing yaml body: $wfy"; exit 1; }
-  wf_bad="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/api/workflows/yaml?project=kcode&file=../secret.yml")"
+  wf_bad="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/api/workflows/yaml?project=$sample_proj&file=../secret.yml")"
   [[ "$wf_bad" == "400" ]] || { echo "FAIL: expected 400 on workflow path traversal, got $wf_bad"; exit 1; }
   runners="$(curl -sf "http://127.0.0.1:$port/api/runners")"
   echo "$runners" | grep -q '"macos-local"' || { echo "FAIL: /api/runners missing macos-local: $runners"; exit 1; }
@@ -140,7 +151,7 @@ run_one_pass() {
   echo "  [OK] Projects, Workflows, Runners, Cache telemetry & SHA-256 Artifact registration verified"
 
   # 6. Pure-K kvmm img raw-cow CoW overlay & snapshot clone on disposable temp disk (ZERO qemu-img)
-  local kvmm_bin="${KACT_KVMM_BIN:-$ROOT/../kvmm/build/kvmm}"
+  local kvmm_bin="${KACT_KVMM_BIN:-$ROOT/../krun/subrepos/kvmm/build/kvmm}"
   if [[ -x "$kvmm_bin" ]]; then
     mkdir -p "$tmp/disp-vm"
     "$kvmm_bin" img create-raw "$tmp/disp-vm/base.raw" 1 >/dev/null
@@ -162,7 +173,16 @@ assert disk["backing_chain"] == [sys.argv[1]]
     -d '{"project":"kcode","version":"0.3.33","gitRef":"main","mode":"candidate","targets":"darwin-arm64,darwin-x64,win32-arm64,win32-x64,linux-arm64,linux-x64","concurrency":4,"dryRun":true}' \
     "http://127.0.0.1:$port/api/build/start")"
   echo "$start_res" | grep -q '"jobsPlanned":9' || { echo "FAIL: expected 9 planned DAG jobs, got $start_res"; exit 1; }
-  echo "$start_res" | grep -q '"safeConcurrency":2' || { echo "FAIL: 32 GiB budget should clamp concurrency 4->2, got $start_res"; exit 1; }
+  python3 -c '
+import json, sys
+metrics = json.loads(sys.argv[1])
+start = json.loads(sys.argv[2])
+pol = metrics.get("policy", {})
+ram = metrics.get("totalRamMb")
+cap = max(1, min(4, int(pol["maxParallelVms"])))
+got = int(start["safeConcurrency"])
+assert got == cap, f"expected host-RAM-adaptive safeConcurrency={cap} (totalRamMb={ram}), got {got}: {start}"
+' "$metrics" "$start_res" || exit 1
 
   local rid
   rid="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$start_res")"
@@ -267,9 +287,11 @@ sys.exit(0 if valid else 1)
 
   # Verify live .kact/build.kcl parsed config endpoint + CLI kact vm probe
   local kcfg
-  kcfg="$(curl -sf "http://127.0.0.1:$port/api/projects/config?project=kcode")"
-  echo "$kcfg" | grep -q '"loaded":true' || { echo "FAIL: /api/projects/config?project=kcode not loaded: $kcfg"; exit 1; }
-  echo "$kcfg" | grep -q '"compileRunner":"krun-arm64"' || { echo "FAIL: kcode crossRoutes missing: $kcfg"; exit 1; }
+  kcfg="$(curl -sf "http://127.0.0.1:$port/api/projects/config?project=$sample_proj")"
+  echo "$kcfg" | grep -q '"loaded":true' || { echo "FAIL: /api/projects/config?project=$sample_proj not loaded: $kcfg"; exit 1; }
+  if [[ "$sample_proj" == "kcode" ]]; then
+    echo "$kcfg" | grep -q '"compileRunner":"krun-arm64"' || { echo "FAIL: kcode crossRoutes missing: $kcfg"; exit 1; }
+  fi
   if [[ -d "$VM_ROOT" ]]; then
     "$KACT" vm probe krun-arm64 | check_vm_probe || { echo "FAIL: CLI kact vm probe failed"; exit 1; }
   fi
@@ -327,6 +349,7 @@ host {
   ram_limit_gb = 32
   reserve_host_gb = 2
   max_parallel_vms = 2
+  swap_pause_gb = 16
 }
 KCLEOF
   local real_targets="darwin-arm64"

@@ -10,6 +10,7 @@ import .session_ctx;
 let DECISION_NONE: i32         = 0;
 let DECISION_LIVE_UPDATE: i32  = 1;
 let DECISION_FULL_REBUILD: i32 = 2;
+let SLOT_UPD_PENDING: i32      = 1; // mirrors session_ctx::UPD_PENDING for native contract scope
 
 root struct UpdateDecision {
     mode: i32 = 0, // DECISION_NONE | DECISION_LIVE_UPDATE | DECISION_FULL_REBUILD
@@ -196,8 +197,31 @@ fn classify_image_changes(ws: const workspace_ctx::DevWorkspace&, img: const wor
         }
     }
 
-    dec.mode = DECISION_LIVE_UPDATE;
+    dec.mode = should_live_update(has_initialized, force_full, img.live_update.enabled,
+                                  img.live_update.syncs.len > 0, pod_running, false, true);
     dec.reason = "live_update sync fast path";
+}
+
+fn should_live_update(has_initialized: bool, force_full: bool, live_enabled: bool,
+                      has_syncs: bool, pod_running: bool, hit_fallback: bool, all_synced: bool) -> i32
+    ensures valid_mode: result == DECISION_LIVE_UPDATE || result == DECISION_FULL_REBUILD
+    ensures fallback_forces_full: !(force_full || !has_initialized || hit_fallback || !all_synced || !live_enabled || !has_syncs || !pod_running) || result == DECISION_FULL_REBUILD
+    ensures live_update_exact: (result == DECISION_LIVE_UPDATE) == (has_initialized && !force_full && live_enabled && has_syncs && pod_running && !hit_fallback && all_synced)
+{
+    if has_initialized && !force_full && live_enabled && has_syncs && pod_running && !hit_fallback && all_synced {
+        return DECISION_LIVE_UPDATE;
+    }
+    return DECISION_FULL_REBUILD;
+}
+
+fn can_launch_slot(disabled: bool, update_status: i32, active_builds: i32, max_parallel: i32) -> bool
+    ensures disabled_blocked: !disabled || !result
+    ensures requires_pending: !result || update_status == SLOT_UPD_PENDING
+    ensures respects_parallel_cap: !result || active_builds < max_parallel
+{
+    if disabled { return false; }
+    if update_status != SLOT_UPD_PENDING { return false; }
+    return active_builds < max_parallel;
 }
 
 // Decide whether resource `res_idx` is eligible to launch right now under DAG + concurrency + trigger policies
@@ -208,15 +232,12 @@ fn check_resource_runnable(ws: const workspace_ctx::DevWorkspace&, states: const
     let r = ws.resources[res_idx];
     let st = states[res_idx];
 
-    if st.disabled {
-        hold_out.append("disabled");
-        return false;
-    }
-    if st.update_status != session_ctx::UPD_PENDING {
-        return false;
-    }
-    if active_builds >= ws.settings.max_parallel_updates {
-        hold_out.append("waiting for build slot");
+    if !can_launch_slot(st.disabled, st.update_status, active_builds, ws.settings.max_parallel_updates) {
+        if st.disabled {
+            hold_out.append("disabled");
+        } else if st.update_status == session_ctx::UPD_PENDING && active_builds >= ws.settings.max_parallel_updates {
+            hold_out.append("waiting for build slot");
+        }
         return false;
     }
     // Check all upstream resource_deps

@@ -22,6 +22,7 @@ import src.infrastructure.ssh_runners;
 import src.infrastructure.git_diff;
 import src.infrastructure.git_diff_ops;
 import src.infrastructure.host_metrics;
+import src.infrastructure.mobile_studio_bridge;
 import src.presentation.dashboard_model;
 import src.presentation.dashboard_view;
 
@@ -70,6 +71,20 @@ fn refresh_host_and_builds(m: dashboard_model::DashboardModel&) {
     m.ram_used_mb = ht.used_ram_mb;
     m.ram_total_mb = if ht.total_ram_mb > 0 { ht.total_ram_mb } else { 32768 };
     m.ram_pressure = ht.vm_pressure_level;
+
+    // Probe loopback KMobile Studio URL if configured (never stores X-Studio-Token)
+    var ms_url: u8[>..] = [];
+    var ms_mcp: u8[>..] = [];
+    var ms_port: i32 = 0;
+    if mobile_studio_bridge::probe_configured_studio(ms_url, ms_mcp, ms_port) {
+        m.mobile_studio_ready = true;
+        m.mobile_studio_url = kboot_ddd::clip(ms_url[..], 127);
+        m.mobile_mcp_url = kboot_ddd::clip(ms_mcp[..], 127);
+    } else {
+        m.mobile_studio_ready = false;
+        m.mobile_studio_url = "";
+        m.mobile_mcp_url = "";
+    }
 
     var bdb, berr = build_store::open_build_db();
     if kboot_ddd::is_err(berr) { return; }

@@ -252,10 +252,22 @@ fn capture_snapshot_png(m: const dashboard_model::DashboardModel&, out_png_path:
     return capture_snapshot_png_software(m, out_png_path, width, height);
 }
 
+// Detect host OS/POSIX locale (LC_ALL -> LC_MESSAGES -> LANG) for interactive dashboard startup.
+fn detect_host_locale() -> i32 {
+    var tag: u8[>..] = [];
+    if env("LC_ALL", tag) && tag.len >= 2 { return dashboard_nav_ctx::detect_locale_from_env_tag(tag[..]); }
+    tag.clear();
+    if env("LC_MESSAGES", tag) && tag.len >= 2 { return dashboard_nav_ctx::detect_locale_from_env_tag(tag[..]); }
+    tag.clear();
+    if env("LANG", tag) && tag.len >= 2 { return dashboard_nav_ctx::detect_locale_from_env_tag(tag[..]); }
+    return dashboard_nav_ctx::LOCALE_EN;
+}
+
 // Launch interactive native KGPUI GPU window for the unified KAct Dashboard.
 fn run_interactive(initial_view: i32, repo_dir: const u8[:], dev_db_path: const u8[:]) -> i32 {
     var m = dashboard_model::DashboardModel { .. };
     m.repo_dir = kboot_ddd::clip(repo_dir, 255);
+    m.nav.locale = detect_host_locale();
     dashboard_nav_ctx::nav_select_view(m.nav, dashboard_nav_ctx::clamp_view(initial_view));
     var last_log_seq: i64 = 0;
 

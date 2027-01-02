@@ -6,8 +6,7 @@ import src.interfaces.cli_router;
 extern fn c_exit(code: i32) = "exit";
 
 fn main() {
-    let argv = args();
-    let code = cli_router::run_main(argv);
+    let code = cli_router::run_os_main();
     krun_rt::shutdown_managed();
     flush_stdout();
     flush_stderr();

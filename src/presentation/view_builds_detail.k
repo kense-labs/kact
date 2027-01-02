@@ -66,7 +66,7 @@ fn render_builds_view(draft: kgpui::Elements&, page: i64, m: const dashboard_mod
     let conc_lbl = str(m.build_concurrency, if m.build_concurrency == 2 { " (推荐 / 32 GiB 平衡)" } else { " (自定义并发)" });
     kstack_atoms::render_form_field(draft, frow, "f0", kstack_atoms::tr(en, "项目", "Project"), proj_name, 0, pal);
     kstack_atoms::render_form_field(draft, frow, "f1", kstack_atoms::tr(en, "分支 / Tag / Commit", "Branch / Tag"), m.diff_branch[..], 0, pal);
-    kstack_atoms::render_form_field(draft, frow, "f2", kstack_atoms::tr(en, "构建版本号", "Version"), "0.7.3-rc1", 0, pal);
+    kstack_atoms::render_form_field(draft, frow, "f2", kstack_atoms::tr(en, "构建版本号", "Version"), "0.8.0", 0, pal);
     kstack_atoms::render_form_field(draft, frow, "f3", kstack_atoms::tr(en, "构建模式", "Build Mode"), mode_lbl, dashboard_model::ACT_BUILD_TOGGLE_BASE + 4, pal);
     kstack_atoms::render_form_field(draft, frow, "f4", kstack_atoms::tr(en, "最大并发度", "Concurrency"), conc_lbl[..], dashboard_model::ACT_BUILD_TOGGLE_BASE + 5, pal);
 

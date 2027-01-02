@@ -30,7 +30,7 @@ from pathlib import Path
 
 KACT_ROOT = Path(__file__).resolve().parents[1]
 KACT_BIN = KACT_ROOT / "build" / "kact"
-KVMM_BIN = KACT_ROOT.parent / "kvmm" / "build" / "kvmm"
+KVMM_BIN = KACT_ROOT.parent / "krun" / "subrepos" / "kvmm" / "build" / "kvmm"
 KNIX_BIN = KACT_ROOT.parent / "knix" / "build" / "knix"
 KRUN_VM_BIN = KACT_ROOT.parent / "krun" / "build" / "krun-vm"
 UBUNTU_IMG = Path("/Volumes/GXF-Q-8T/kact-vms/images/noble-server-cloudimg-arm64.img")
@@ -97,7 +97,7 @@ def parse_json_stdout(cp, label):
 
 def main():
     assert KACT_BIN.is_file(), f"missing {KACT_BIN}; run make all first"
-    assert KVMM_BIN.is_file(), f"missing {KVMM_BIN}; build ../kvmm first"
+    assert KVMM_BIN.is_file(), f"missing {KVMM_BIN}; build ../krun/subrepos/kvmm first"
     assert UBUNTU_IMG.is_file(), f"missing real Ubuntu 24.04 image at {UBUNTU_IMG}"
 
     tmp = Path(tempfile.mkdtemp(dir="/tmp", prefix="kact-zq-"))

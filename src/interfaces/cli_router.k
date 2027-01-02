@@ -34,6 +34,7 @@ import src.infrastructure.executor;
 import src.infrastructure.krun_builder;
 import src.infrastructure.k8s_adapter;
 import src.infrastructure.process_guard;
+import src.infrastructure.mobile_studio_bridge;
 import src.application.dev_engine_service;
 import src.application.actions_service;
 import src.application.build_orchestrator;
@@ -41,6 +42,13 @@ import .control_api;
 import .remote_client;
 import .stack_cli;
 import .cloud_deploy_api;
+import .hypervisor_cli;
+import .mobile_cli;
+import .simulator_sample;
+import .unified_mcp_gateway;
+import src.application.fleet.fleet_service;
+import src.application.test_loop.ai_dev_test_loop_service;
+import src.domain.fleet.unified_device;
 
 // Shared option structs registered per subcommand scope (no flag leakage across unrelated commands).
 struct DevWorkspaceFlags {
@@ -1565,18 +1573,20 @@ fn run_dev_cli(args: const u8[:][:]) -> i32 {
     return 0;
 }
 
-fn run_mcp_cli(args: const u8[:][:]) -> i32 {
+fn run_mcp_cli(args: const u8[:][:], exe_path: const u8[:]) -> i32 {
     var dir: u8[..255] = ".";
     var view_id: i32 = dashboard_nav_ctx::VIEW_DEV;
     var budget: i64 = 500;
     var dev_db: u8[..255] = "";
+    var unified = false;
     var i: i64 = 0;
     while i < args.len {
         let a = args[i];
         if a == "-h" || a == "--help" {
-            write_stdout("Start pure-K 5-primitive Agent MCP server over stdio (describe, probe, dry_run, invoke, query).\nUsage:\n  kact mcp [--dir DIR] [--view VIEW] [--budget N] [--dev-db PATH]\n");
+            write_stdout("Start pure-K Agent MCP server over stdio.\nUsage:\n  kact mcp [--unified] [--dir DIR] [--view VIEW] [--budget N] [--dev-db PATH]\n");
             return 0;
         }
+        if a == "--unified" || a == "--fleet" { unified = true; i += 1; continue; }
         if (a == "-C" || a == "--dir") && i + 1 < args.len { dir = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
         if a == "--view" && i + 1 < args.len {
             let v = dashboard_nav_ctx::view_from_name(args[i + 1]);
@@ -1590,6 +1600,9 @@ fn run_mcp_cli(args: const u8[:][:]) -> i32 {
         }
         if a == "--dev-db" && i + 1 < args.len { dev_db = kboot_ddd::clip(args[i + 1], 255); i += 2; continue; }
         i += 1;
+    }
+    if unified {
+        return unified_mcp_gateway::run_unified_stdio_server(dir[..], exe_path);
     }
     install_cancel_handlers();
     return agent_mcp::run_stdio_server(dir[..], view_id, budget, dev_db[..]);
@@ -1708,11 +1721,76 @@ fn run_gate_cli(args: const u8[:][:], default_changed_only: bool) -> i32 {
     return gate_service::run_gate(dir[..], changed_only, as_json);
 }
 
-fn run_mobile_cli(args: const u8[:][:]) -> i32 {
-    let _ = args;
-    write_stderr("kact mobile and the Sideload Store have moved to the standalone `kmobile` project (../kmobile).\n");
-    write_stderr("Run `kmobile --help` for Mobile Studio, iOS/Android builds, usbmuxd, and Sideload Store.\n");
-    return 1;
+fn run_test_loop_cli(sub_args: const u8[:][:]) -> i32 {
+    var target: u8[..48] = "kui-ios";
+    var os_id: i32 = unified_device::OS_IOS;
+    var max_steps: i64 = 32;
+    var fault_inj = false;
+    var i: i64 = 0;
+    while i < sub_args.len {
+        let a = sub_args[i];
+        if a == "-h" || a == "--help" {
+            write_stdout("Run cross-6-OS Bombadil LTL AI Dev & Test Loop.\nUsage:\n  kact test-loop [--target NAME] [--os windows|macos|linux|openkylin|android|ios] [--steps N] [--fault-inject]\n");
+            return 0;
+        }
+        if a == "--target" && i + 1 < sub_args.len { target = kboot_ddd::clip(sub_args[i + 1], 48); i += 2; continue; }
+        if a == "--os" && i + 1 < sub_args.len {
+            let parsed = unified_device::parse_os_name(sub_args[i + 1]);
+            if parsed >= 0 { os_id = parsed; }
+            i += 2; continue;
+        }
+        if a == "--steps" && i + 1 < sub_args.len {
+            let v, ok = parse_int(sub_args[i + 1]);
+            if ok && v >= 1 && v <= 100000 { max_steps = v; }
+            i += 2; continue;
+        }
+        if a == "--fault-inject" { fault_inj = true; i += 1; continue; }
+        i += 1;
+    }
+    var cfg = ai_dev_test_loop_service::TestLoopConfig {
+        target_device: target,
+        os_family: os_id,
+        max_steps: max_steps,
+        enable_fault_injection: fault_inj,
+        ..
+    };
+    var rep = ai_dev_test_loop_service::TestLoopReport { .. };
+    let ok = ai_dev_test_loop_service::run_exploration_loop(cfg, rep);
+    var out: u8[>..] = [];
+    ai_dev_test_loop_service::format_report_json(cfg, rep, out);
+    out.push('\n');
+    write_stdout(out[..]);
+    return if ok { 0 } else { 1 };
+}
+
+fn run_fleet_cli(sub_args: const u8[:][:]) -> i32 {
+    let _ = sub_args;
+    var fs = fleet_service::FleetState { .. };
+    fleet_service::init_fleet(fs, 32768);
+    var out: u8[>..] = [];
+    fleet_service::format_fleet_json(fs, out);
+    out.push('\n');
+    write_stdout(out[..]);
+    return 0;
+}
+
+fn run_os_main() -> i32 {
+    let raw = args();
+    let is_kact_ipc = raw.len >= 2 && raw[1] == "--kact-ipc";
+    let is_mobile = raw.len >= 2 && (raw[1] == "mobile" || raw[1] == "device");
+    let is_scenario = raw.len >= 2 && raw[1] == "scenario";
+    let is_studio = raw.len >= 2 && raw[1] == "studio";
+    if is_kact_ipc || is_mobile || is_scenario || is_studio {
+        var owned: u8[..512][>..] = [];
+        for i in raw.len {
+            owned.push(kboot_ddd::clip(raw[i], 512));
+        }
+        if is_kact_ipc { return studio_sample::run(); }
+        if is_studio { return mobile_cli::launch_kstudio_kact_panel("."); }
+        let start_idx: i64 = if is_scenario { 1 } else { 2 };
+        return mobile_cli::dispatch_owned(owned[..], start_idx);
+    }
+    return run_main(raw);
 }
 
 fn run_main(argv: const u8[:][:]) -> i32 {
@@ -1722,14 +1800,19 @@ fn run_main(argv: const u8[:][:]) -> i32 {
     if argv.len >= 2 && argv[1] == "stack" { return stack_cli::run(argv[2..]); }
     if argv.len >= 2 && argv[1] == "diff" { return run_diff_cli(argv[2..]); }
     if argv.len >= 2 && argv[1] == "dev" { return run_dev_cli(argv[2..]); }
-    if argv.len >= 2 && argv[1] == "mobile" { return run_mobile_cli(argv[2..]); }
-    if argv.len >= 2 && argv[1] == "mcp" { return run_mcp_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "test-loop" { return run_test_loop_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "fleet" { return run_fleet_cli(argv[2..]); }
+    if argv.len >= 2 && argv[1] == "mcp" { return run_mcp_cli(argv[2..], argv[0]); }
     if argv.len >= 2 && argv[1] == "snap" { return run_snap_cli(argv[2..]); }
     if argv.len >= 2 && argv[1] == "ui-tree" { return run_ui_tree_cli(argv[2..]); }
     if argv.len >= 2 && argv[1] == "check" { return run_gate_cli(argv[2..], true); }
     if argv.len >= 2 && argv[1] == "gate" { return run_gate_cli(argv[2..], false); }
-    // 0. Intercept `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
+    // 0. Intercept direct hypervisor engine commands (`kact vm boot|run|restore|doctor|img|_worker`)
+    //    plus `kact vm --help`, `kact vm <subcmd> --help`, `kact vm ssh ...`, and `kact vm cp ...`
     if argv.len >= 3 && argv[1] == "vm" {
+        if hypervisor_cli::is_direct_hv_subcmd(argv[2]) {
+            return hypervisor_cli::dispatch(argv[2..]);
+        }
         let pt = handle_vm_passthrough(argv);
         if pt >= 0 { return pt; }
     }

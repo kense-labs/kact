@@ -220,6 +220,13 @@ fn begin_build(rs: ResourceState&, now_ms: i64) {
     rs.version += 1;
 }
 
+fn needs_requeue_after_build(disabled: bool, pending_gen: i64, active_gen: i64) -> bool
+    ensures disabled_never_requeues: !disabled || !result
+    ensures exact_requeue: result == (!disabled && pending_gen > active_gen)
+{
+    return (!disabled) && (pending_gen > active_gen);
+}
+
 // Complete build/deploy/live-update; returns true if a newer file change arrived mid-build and must re-run
 fn finish_build(rs: ResourceState&, ok: bool, is_live_update: bool, err_msg: const u8[:], now_ms: i64) -> bool {
     rs.completed_gen = rs.active_gen;
@@ -242,7 +249,7 @@ fn finish_build(rs: ResourceState&, ok: bool, is_live_update: bool, err_msg: con
         rs.last_error = kboot_ddd::clip(err_msg, 255);
     }
 
-    let needs_requeue = (!rs.disabled) && (rs.pending_gen > rs.active_gen);
+    let needs_requeue = needs_requeue_after_build(rs.disabled, rs.pending_gen, rs.active_gen);
     if needs_requeue {
         rs.update_status = UPD_PENDING;
     } else {
@@ -252,24 +259,62 @@ fn finish_build(rs: ResourceState&, ok: bool, is_live_update: bool, err_msg: con
     return needs_requeue;
 }
 
+fn is_ready_state(disabled: bool, update_status: i32, runtime_status: i32) -> bool
+    ensures disabled_never_ready: !disabled || !result
+    ensures requires_upd_ok: !result || update_status == UPD_OK
+    ensures exact_ready: result == (!disabled && update_status == UPD_OK && (runtime_status == RT_NOT_APPLICABLE || runtime_status == RT_OK))
+{
+    if disabled { return false; }
+    if update_status != UPD_OK { return false; }
+    if runtime_status == RT_NOT_APPLICABLE { return true; }
+    return runtime_status == RT_OK;
+}
+
 // Check whether a single resource satisfies downstream dependency readiness
 fn is_resource_ready(rs: const ResourceState&) -> bool {
-    if rs.disabled { return false; }
-    if rs.update_status != UPD_OK { return false; }
-    if rs.runtime_status == RT_NOT_APPLICABLE { return true; }
-    return rs.runtime_status == RT_OK;
+    return is_ready_state(rs.disabled, rs.update_status, rs.runtime_status);
+}
+
+// Pure overflow-safe command_sec -> ms conversion, clamped to [0, 2147483647].
+fn clamp_command_ms(command_sec: i64) -> i64
+    requires bounded_cmd: command_sec >= -2147483648 && command_sec <= 2147483647
+    ensures non_negative_cap: result >= 0 && result <= 2147483647
+    ensures non_positive_zero: !(command_sec <= 0) || result == 0
+    ensures large_clamped: !(command_sec > 2147483) || result == 2147483647
+    ensures exact_scaled: !(command_sec > 0 && command_sec <= 2147483) || result == command_sec * 1000
+{
+    if command_sec <= 0 { return 0; }
+    if command_sec > 2147483 { return 2147483647; }
+    return command_sec * 1000;
+}
+
+// Pure overflow-safe budget calculation in i64, clamped to [0, 2147483647].
+fn compute_budget_ms(ci: bool, elapsed: i64, timeout: i64, limit: i64) -> i64
+    requires valid_limit: limit >= 0 && limit <= 2147483647
+    requires bounded_elapsed: elapsed >= -2147483648 && elapsed <= 1000000000000
+    requires bounded_timeout: timeout >= -2147483648 && timeout <= 1000000000000
+    ensures in_i32_range: result >= 0 && result <= 2147483647
+    ensures expired_zero: !(ci && timeout > 0 && elapsed >= timeout) || result == 0
+    ensures default_non_ci: !(!ci && limit == 0) || result == 120000
+    ensures respects_limit: !(limit > 0) || result <= limit
+{
+    if !ci || timeout <= 0 {
+        if limit > 0 { return limit; }
+        return 120000;
+    }
+    if elapsed >= timeout { return 0; }
+    let eff_elapsed: i64 = if elapsed > 0 { elapsed } else { 0 };
+    let remaining = timeout - eff_elapsed;
+    if limit > 0 && remaining > limit { return limit; }
+    if remaining > 2147483647 { return 2147483647; }
+    return remaining;
 }
 
 // A synchronous local build can use the remaining CI time. Zero means
 // the session expired and no further resource should be launched.
 fn local_budget_ms(ci: bool, elapsed: i64, timeout: i64, command_sec: i32 = 0) -> i32 {
-    let limit = command_sec * 1000;
-    if !ci || timeout <= 0 { return if limit > 0 { limit } else { 120000 }; }
-    if elapsed >= timeout { return 0; }
-    let remaining = timeout - (if elapsed > 0 { elapsed } else { 0 });
-    if limit > 0 && remaining > limit { return limit; }
-    if remaining > 2147483647 { return 2147483647; }
-    return remaining as! i32;
+    let limit = clamp_command_ms(command_sec);
+    return compute_budget_ms(ci, elapsed, timeout, limit) as! i32;
 }
 
 // Evaluate `kact ci` terminal verdict across all auto_init enabled resources

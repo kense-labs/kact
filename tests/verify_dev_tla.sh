@@ -5,7 +5,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SCRIPTS="${DMOKA_TLA_SCRIPTS:-/Users/roylin/.gemini/config/plugins/dmoka-skills/skills/model-check-design/scripts}"
-export PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
+export PATH="/opt/homebrew/opt/openjdk@21/bin:/opt/homebrew/opt/openjdk/bin:$PATH"
+if [[ -x "/opt/homebrew/opt/openjdk@21/bin/java" ]]; then
+    export JAVA="/opt/homebrew/opt/openjdk@21/bin/java"
+fi
 BASE_REF="${BASE_REF:-22f804f6bc14}"
 
 SPECS=(

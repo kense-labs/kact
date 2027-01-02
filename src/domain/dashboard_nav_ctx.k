@@ -206,6 +206,23 @@ fn view_to_name(v: i32) -> const u8[:] {
     return "dev";
 }
 
+fn resolve_system_locale(zh_flag: i32) -> i32
+    requires flag_bin: zh_flag == 0 || zh_flag == 1
+    ensures valid_locale: result == LOCALE_ZH || result == LOCALE_EN
+    ensures zh_maps: zh_flag != 1 || result == LOCALE_ZH
+    ensures en_maps: zh_flag != 0 || result == LOCALE_EN
+{
+    if zh_flag == 1 { return LOCALE_ZH; }
+    return LOCALE_EN;
+}
+
+fn detect_locale_from_env_tag(tag: const u8[:]) -> i32 {
+    if tag.len >= 2 && ((tag[0] == 'z' || tag[0] == 'Z') && (tag[1] == 'h' || tag[1] == 'H')) {
+        return resolve_system_locale(1);
+    }
+    return resolve_system_locale(0);
+}
+
 fn view_label(v: i32, en: bool) -> const u8[:] {
     if v == VIEW_DEV { return if en { "Dev" } else { "开发运行" }; }
     if v == VIEW_CHANGES { return if en { "Diff" } else { "代码变更" }; }

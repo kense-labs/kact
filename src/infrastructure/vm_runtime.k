@@ -399,9 +399,13 @@ fn start_kvmm_vm_opts(db: const kboot_orm::Db&, v: build_store::QemuVmRecord&,
         }
     }
 
-    // 3. Build argv for `kvmm run|restore --daemon`
+    // 3. Build argv for isolated per-VM worker (`kact vm _worker run|restore --daemon`)
     var argv: u8[>..] = [];
     k3s_admin::push_arg(argv, kvmm_bin[..]);
+    if !ends_with(kvmm_bin[..], "/kvmm") && kvmm_bin[..] != "kvmm" {
+        k3s_admin::push_arg(argv, "vm");
+        k3s_admin::push_arg(argv, "_worker");
+    }
     if use_restore {
         k3s_admin::push_arg(argv, "restore");
         k3s_admin::push_arg(argv, v.snapshot_path[..]);
@@ -1261,7 +1265,7 @@ fn vm_ssh_exec(db: const kboot_orm::Db&, name: const u8[:], user_override: const
         var vsock_p: u8[>..] = []; effective_vsock_sock(v, vsock_p);
         var ec: i32 = 1;
         var so: u8[>..] = []; var se: u8[>..] = []; var err: u8[>..] = [];
-        if !kvmm_vsock_client::exec_cmd(vsock_p[..], cmd[..], "", 180000, ec, so, se, err) {
+        if !kvmm_vsock_client::exec_cmd(vsock_p[..], cmd[..], "", 1800000, ec, so, se, err) {
             write_stderr(str("kact vm exec error: ", err[..], "\n")[..]);
             return 1;
         }
